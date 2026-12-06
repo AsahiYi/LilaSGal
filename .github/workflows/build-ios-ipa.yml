@@ -61,6 +61,15 @@ jobs:
           chmod +x scripts/build_rust_ios.sh scripts/build_ipa_macos.sh
           ./scripts/build_ipa_macos.sh "${{ inputs.mode || 'device' }}"
 
+      - name: Upload xcodebuild log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-failure-log
+          path: out/xcodebuild.log
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Upload unsigned IPA artifact
         if: (inputs.mode || 'device') == 'device'
         uses: actions/upload-artifact@v4

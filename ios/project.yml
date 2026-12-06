@@ -24,23 +24,31 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - path: LilaSGal
-    info:
-      path: LilaSGal/Info.plist
+        excludes:
+          - "Info.plist"
+          - "LilaSGal-Bridging-Header.h"
     dependencies:
       - framework: Vendor/LilaSCore.xcframework
         embed: false
+        link: true
+        codeSign: false
       - sdk: Metal.framework
       - sdk: MetalKit.framework
+      - sdk: QuartzCore.framework
       - sdk: WebKit.framework
       - sdk: AVFoundation.framework
       - sdk: UniformTypeIdentifiers.framework
-      - sdk: Compression.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.lilasgal.app
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: LilaSGal/Info.plist
+        SWIFT_OBJC_BRIDGING_HEADER: LilaSGal/LilaSGal-Bridging-Header.h
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(PROJECT_DIR)/../rust/lilas-core/include"
         LD_RUNPATH_SEARCH_PATHS:
           - "$(inherited)"
           - "@executable_path/Frameworks"

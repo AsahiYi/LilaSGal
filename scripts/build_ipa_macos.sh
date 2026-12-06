@@ -14,6 +14,30 @@ BUILD_DIR="${IOS_DIR}/build/${MODE}"
 
 mkdir -p "${OUT_DIR}" "${BUILD_DIR}"
 
+run_xcodebuild() {
+  local log_file="${OUT_DIR}/xcodebuild.log"
+  rm -f "${log_file}"
+  set +e
+  xcodebuild "$@" 2>&1 | tee "${log_file}"
+  local rc="${PIPESTATUS[0]}"
+  set -e
+  if [[ "${rc}" -ne 0 ]]; then
+    echo "xcodebuild failed with exit code ${rc}. Extracting key diagnostics:" >&2
+    local err_lines
+    err_lines="$(grep -E "(^| )(error:|fatal error:|ld: |Undefined symbol|Multiple commands produce|clang: error:|Command .* failed)" "${log_file}" | head -n 30 || true)"
+    if [[ -n "${err_lines}" ]]; then
+      while IFS= read -r line; do
+        echo "::error::${line}"
+      done <<< "${err_lines}"
+    else
+      tail -n 40 "${log_file}" | while IFS= read -r line; do
+        echo "::error::${line}"
+      done
+    fi
+    return "${rc}"
+  fi
+}
+
 echo "[1/4] Building Rust core (mode=${MODE})..."
 bash "${ROOT_DIR}/scripts/build_rust_ios.sh" "${MODE}"
 
@@ -26,7 +50,7 @@ fi
 
 if [[ "${MODE}" == "device" ]]; then
   echo "[3/4] Compiling iOS Release .app (unsigned)..."
-  xcodebuild \
+  run_xcodebuild \
     -project "${IOS_DIR}/LilaSGal.xcodeproj" \
     -scheme LilaSGal \
     -configuration Release \
@@ -44,6 +68,10 @@ if [[ "${MODE}" == "device" ]]; then
     exit 1
   fi
 
+  echo "[Verify] Checking packaged Info.plist Files-sharing flags..."
+  /usr/libexec/PlistBuddy -c "Print :UIFileSharingEnabled" "${APP_PATH}/Info.plist" || true
+  /usr/libexec/PlistBuddy -c "Print :LSSupportsOpeningDocumentsInPlace" "${APP_PATH}/Info.plist" || true
+
   echo "[4/4] Packaging unsigned IPA..."
   STAGE_DIR="${BUILD_DIR}/ipa_stage"
   rm -rf "${STAGE_DIR}"
@@ -58,7 +86,7 @@ if [[ "${MODE}" == "device" ]]; then
 
 elif [[ "${MODE}" == "simulator" ]]; then
   echo "[3/4] Compiling iOS Simulator Debug .app..."
-  xcodebuild \
+  run_xcodebuild \
     -project "${IOS_DIR}/LilaSGal.xcodeproj" \
     -scheme LilaSGal \
     -configuration Debug \

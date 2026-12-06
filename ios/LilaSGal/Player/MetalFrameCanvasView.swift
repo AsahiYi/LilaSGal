@@ -1,5 +1,6 @@
 import Metal
 import MetalKit
+import QuartzCore
 import SwiftUI
 import UIKit
 
