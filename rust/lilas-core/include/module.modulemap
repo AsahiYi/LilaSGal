@@ -1,0 +1,4 @@
+module LilaSCore {
+    header "lilas_core.h"
+    export *
+}

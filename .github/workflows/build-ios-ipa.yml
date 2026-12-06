@@ -1,0 +1,72 @@
+name: Build iOS Unsigned IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Build target (device IPA or simulator app)"
+        required: true
+        default: "device"
+        type: choice
+        options:
+          - device
+          - simulator
+  push:
+    branches:
+      - main
+    paths:
+      - "rust/**"
+      - "ios/**"
+      - "scripts/**"
+      - ".github/workflows/build-ios-ipa.yml"
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+
+      - name: Cache Cargo registry & build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: ${{ runner.os }}-lilas-core-${{ hashFiles('rust/**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-lilas-core-
+
+      - name: Run Rust unit tests (host)
+        run: cargo test --manifest-path rust/Cargo.toml
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodebuild -version
+          xcodegen --version
+
+      - name: Build LilaSGal iOS
+        run: |
+          chmod +x scripts/build_rust_ios.sh scripts/build_ipa_macos.sh
+          ./scripts/build_ipa_macos.sh "${{ inputs.mode || 'device' }}"
+
+      - name: Upload unsigned IPA artifact
+        if: (inputs.mode || 'device') == 'device'
+        uses: actions/upload-artifact@v4
+        with:
+          name: LilaSGal-ios-unsigned-ipa
+          path: |
+            out/LilaSGal-unsigned.ipa
+            out/LilaSGal-unsigned.ipa.sha256
+          retention-days: 30

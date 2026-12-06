@@ -1,0 +1,15 @@
+[package]
+name = "lilas-core"
+version.workspace = true
+edition.workspace = true
+description = "LilaSGal clean-room core: bounded binary engine detector, save snapshot guard, startup.tjs helper, and C ABI v1."
+
+[lib]
+name = "lilas_core"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+# Zero third-party dependencies in Stage 0:
+# - Instant offline cross-compilation for aarch64-apple-ios & simulator
+# - Minimal binary footprint (<300 KB)
+# - Zero third-party license risk

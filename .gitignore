@@ -1,0 +1,34 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Rust
+/rust/target/
+**/*.rs.bk
+
+# Xcode & iOS build outputs
+/ios/LilaSGal.xcodeproj/
+/ios/Vendor/*.xcframework/
+/ios/Frameworks/*.framework/
+/ios/build/
+/build/
+/out/
+*.ipa
+*.dSYM.zip
+*.dSYM
+*.xcarchive
+DerivedData/
+xcuserdata/
+
+# Local test games & temporary archives
+/test_games/
+*.xp3
+*.arc
+*.pck
+*.zip
+*.7z
+*.rar

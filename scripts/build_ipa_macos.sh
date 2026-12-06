@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Build LilaSGal unsigned IPA (device) or simulator .app on macOS (local VM or GitHub Actions).
+# Usage:
+#   ./scripts/build_ipa_macos.sh device
+#   ./scripts/build_ipa_macos.sh simulator
+
+MODE="${1:-device}"
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+IOS_DIR="${ROOT_DIR}/ios"
+OUT_DIR="${ROOT_DIR}/out"
+BUILD_DIR="${IOS_DIR}/build/${MODE}"
+
+mkdir -p "${OUT_DIR}" "${BUILD_DIR}"
+
+echo "[1/4] Building Rust core (mode=${MODE})..."
+bash "${ROOT_DIR}/scripts/build_rust_ios.sh" "${MODE}"
+
+echo "[2/4] Generating Xcode project via XcodeGen..."
+if ! command -v xcodegen >/dev/null 2>&1; then
+  echo "xcodegen not found. Install via: brew install xcodegen" >&2
+  exit 1
+fi
+(cd "${IOS_DIR}" && xcodegen generate)
+
+if [[ "${MODE}" == "device" ]]; then
+  echo "[3/4] Compiling iOS Release .app (unsigned)..."
+  xcodebuild \
+    -project "${IOS_DIR}/LilaSGal.xcodeproj" \
+    -scheme LilaSGal \
+    -configuration Release \
+    -sdk iphoneos \
+    -destination "generic/platform=iOS" \
+    -derivedDataPath "${BUILD_DIR}/DerivedData" \
+    CODE_SIGNING_ALLOWED=NO \
+    CODE_SIGNING_REQUIRED=NO \
+    CODE_SIGN_IDENTITY="" \
+    clean build
+
+  APP_PATH="${BUILD_DIR}/DerivedData/Build/Products/Release-iphoneos/LilaSGal.app"
+  if [[ ! -d "${APP_PATH}" ]]; then
+    echo "Expected app bundle not found at ${APP_PATH}" >&2
+    exit 1
+  fi
+
+  echo "[4/4] Packaging unsigned IPA..."
+  STAGE_DIR="${BUILD_DIR}/ipa_stage"
+  rm -rf "${STAGE_DIR}"
+  mkdir -p "${STAGE_DIR}/Payload"
+  cp -R "${APP_PATH}" "${STAGE_DIR}/Payload/"
+
+  IPA_PATH="${OUT_DIR}/LilaSGal-unsigned.ipa"
+  rm -f "${IPA_PATH}" "${IPA_PATH}.sha256"
+  (cd "${STAGE_DIR}" && zip -qry "${IPA_PATH}" Payload)
+  shasum -a 256 "${IPA_PATH}" | tee "${IPA_PATH}.sha256"
+  echo "SUCCESS: ${IPA_PATH}"
+
+elif [[ "${MODE}" == "simulator" ]]; then
+  echo "[3/4] Compiling iOS Simulator Debug .app..."
+  xcodebuild \
+    -project "${IOS_DIR}/LilaSGal.xcodeproj" \
+    -scheme LilaSGal \
+    -configuration Debug \
+    -sdk iphonesimulator \
+    -destination "generic/platform=iOS Simulator" \
+    -derivedDataPath "${BUILD_DIR}/DerivedData" \
+    CODE_SIGNING_ALLOWED=NO \
+    CODE_SIGNING_REQUIRED=NO \
+    build
+
+  APP_PATH="${BUILD_DIR}/DerivedData/Build/Products/Debug-iphonesimulator/LilaSGal.app"
+  echo "[4/4] Simulator bundle ready: ${APP_PATH}"
+else
+  echo "Unknown mode: ${MODE} (expected: device | simulator)" >&2
+  exit 1
+fi
