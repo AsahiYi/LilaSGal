@@ -334,23 +334,11 @@ struct PlayerContainerView: View {
     @ViewBuilder
     private var liveEngineOverlay: some View {
         switch shinkiSession.phase {
-        case .idle, .loading(let msg):
-            VStack(spacing: 14) {
-                ProgressView()
-                    .controlSize(.large)
-                    .tint(LilaSTheme.lilacBright)
-                Text(msg.isEmpty ? "正在启动游戏引擎…" : msg)
-                    .font(.system(size: 15, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white)
-                Text(game.title)
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.72))
-                    .lineLimit(2)
-            }
-            .padding(.horizontal, 28)
-            .padding(.vertical, 24)
-            .lilasGlassCard(cornerRadius: 26)
-            .allowsHitTesting(false)
+        case .idle:
+            loadingEngineCard(message: "正在启动游戏引擎…")
+
+        case .loading(let msg):
+            loadingEngineCard(message: msg.isEmpty ? "正在启动游戏引擎…" : msg)
 
         case .failed(let reason):
             VStack(spacing: 14) {
@@ -399,6 +387,25 @@ struct PlayerContainerView: View {
         case .running, .paused:
             EmptyView()
         }
+    }
+
+    private func loadingEngineCard(message: String) -> some View {
+        VStack(spacing: 14) {
+            ProgressView()
+                .controlSize(.large)
+                .tint(LilaSTheme.lilacBright)
+            Text(message)
+                .font(.system(size: 15, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white)
+            Text(game.title)
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.72))
+                .lineLimit(2)
+        }
+        .padding(.horizontal, 28)
+        .padding(.vertical, 24)
+        .lilasGlassCard(cornerRadius: 26)
+        .allowsHitTesting(false)
     }
 
     @ViewBuilder
