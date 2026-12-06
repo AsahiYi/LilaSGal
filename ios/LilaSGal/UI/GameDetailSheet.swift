@@ -3,79 +3,233 @@ import SwiftUI
 struct GameDetailSheet: View {
     @State var game: GameItem
     @ObservedObject var store: GameLibraryStore
+    var onLaunch: ((GameItem) -> Void)? = nil
+
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+
+    @State private var artwork: LoadedArtwork?
+    @State private var snapshots: [SaveSnapshotInfo] = []
+    @State private var pendingRestoreSnapshot: SaveSnapshotInfo?
     @State private var showDeleteAlert = false
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section("基础信息") {
-                    TextField("显示名称", text: $game.title)
-                    LabeledContent("识别引擎", value: game.engineName)
-                    LabeledContent("识别置信度", value: "\(game.confidence)%")
-                    LabeledContent("渲染模式", value: game.renderMode.label)
-                    LabeledContent("导入方式", value: game.importMode.badgeText)
-                    if !game.entryFile.isEmpty {
-                        LabeledContent("入口文件", value: game.entryFile)
-                    }
-                }
+            ZStack {
+                AmbientBackdropView(accentColor: artwork?.dominantColor ?? LilaSTheme.lilac)
 
-                Section("中文汉化与字体适配") {
-                    Picker("文本编码", selection: $game.encoding) {
-                        ForEach(TextEncodingOption.allCases) { opt in
-                            Text(opt.displayName).tag(opt)
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 18) {
+                        detailHeroHeader
+
+                        // Basic Info & Title Edit
+                        detailSectionCard(title: "作品信息") {
+                            VStack(spacing: 12) {
+                                HStack {
+                                    Text("显示名称")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                    TextField("作品名称", text: $game.title)
+                                        .multilineTextAlignment(.trailing)
+                                        .font(.subheadline.weight(.medium))
+                                }
+                                Divider().opacity(0.35)
+                                infoRow("识别引擎", game.engineName)
+                                Divider().opacity(0.35)
+                                infoRow("渲染管线", game.renderMode.label)
+                                Divider().opacity(0.35)
+                                infoRow("导入方式", game.importMode.badgeText)
+                                if !game.entryFile.isEmpty {
+                                    Divider().opacity(0.35)
+                                    infoRow("入口文件", game.entryFile, monospaced: true)
+                                }
+                            }
                         }
-                    }
 
-                    if game.engineId == "krkr" {
-                        Button {
-                            store.fixStartupTjs(for: game)
+                        // Localization & Font Card
+                        detailSectionCard(title: "中文汉化与字体") {
+                            VStack(spacing: 12) {
+                                HStack {
+                                    Text("文本编码")
+                                        .font(.subheadline)
+                                    Spacer()
+                                    Picker("文本编码", selection: $game.encoding) {
+                                        ForEach(TextEncodingOption.allCases) { opt in
+                                            Text(opt.displayName).tag(opt)
+                                        }
+                                    }
+                                    .labelsHidden()
+                                }
+
+                                Divider().opacity(0.35)
+
+                                HStack {
+                                    Text("指定字体")
+                                        .font(.subheadline)
+                                    Spacer()
+                                    Picker("指定字体", selection: Binding(
+                                        get: { game.customFontFileName ?? "" },
+                                        set: { game.customFontFileName = $0.isEmpty ? nil : $0 }
+                                    )) {
+                                        Text("跟随全局默认").tag("")
+                                        ForEach(store.installedFonts) { font in
+                                            Text(font.displayName).tag(font.fileName)
+                                        }
+                                    }
+                                    .labelsHidden()
+                                }
+
+                                if game.engineId == "krkr" {
+                                    Divider().opacity(0.35)
+                                    Button {
+                                        LilaSHaptics.light()
+                                        store.fixStartupTjs(for: game)
+                                    } label: {
+                                        HStack {
+                                            Image(systemName: "wrench.and.screwdriver.fill")
+                                                .foregroundStyle(LilaSTheme.lilac)
+                                            Text(game.needsStartupTjs ? "检测到缺 startup.tjs，一键补全" : "检查 / 补全 startup.tjs")
+                                                .font(.subheadline.weight(.medium))
+                                            Spacer()
+                                            Image(systemName: "chevron.right")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(.tertiary)
+                                        }
+                                    }
+                                    .foregroundStyle(.primary)
+                                }
+                            }
+                        }
+
+                        // Save Snapshots Time Machine Card
+                        detailSectionCard(title: "存档时光机") {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Button {
+                                    LilaSHaptics.medium()
+                                    store.backupSaves(for: game)
+                                    snapshots = store.backupSnapshots(for: game)
+                                } label: {
+                                    HStack {
+                                        Image(systemName: "externaldrive.badge.plus")
+                                            .foregroundStyle(LilaSTheme.lilac)
+                                        Text("立即备份当前 savedata 存档快照")
+                                            .font(.subheadline.weight(.semibold))
+                                        Spacer()
+                                    }
+                                    .padding(.vertical, 4)
+                                }
+                                .foregroundStyle(.primary)
+
+                                if !snapshots.isEmpty {
+                                    Divider().opacity(0.35)
+                                    ForEach(snapshots) { snap in
+                                        HStack(spacing: 10) {
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(snap.name)
+                                                    .font(.caption.monospaced().weight(.medium))
+                                                Text(snap.formattedSize)
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                            Spacer()
+                                            Button("恢复") {
+                                                LilaSHaptics.light()
+                                                pendingRestoreSnapshot = snap
+                                            }
+                                            .font(.caption.weight(.semibold))
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 6)
+                                            .background(LilaSTheme.lilac.opacity(0.16), in: Capsule())
+                                            .foregroundStyle(LilaSTheme.lilac)
+                                        }
+                                    }
+                                } else {
+                                    Text("暂无历史快照；备份会安全存入本机隔离目录，不覆盖原档。")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+
+                        // Rust Core Detection Confidence & Signals
+                        detailSectionCard(title: "Rust 内核识别报告") {
+                            VStack(alignment: .leading, spacing: 12) {
+                                HStack {
+                                    Text("识别置信度")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Text("\(game.confidence)%")
+                                        .font(.subheadline.monospaced().weight(.semibold))
+                                        .foregroundStyle(LilaSTheme.lilac)
+                                }
+
+                                GeometryReader { geo in
+                                    ZStack(alignment: .leading) {
+                                        Capsule().fill(.secondary.opacity(0.18))
+                                        Capsule()
+                                            .fill(
+                                                LinearGradient(
+                                                    colors: [LilaSTheme.lilac, LilaSTheme.roseMist],
+                                                    startPoint: .leading,
+                                                    endPoint: .trailing
+                                                )
+                                            )
+                                            .frame(width: geo.size.width * CGFloat(max(0, min(game.confidence, 100))) / 100.0)
+                                    }
+                                }
+                                .frame(height: 6)
+
+                                if !game.signals.isEmpty {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        ForEach(game.signals, id: \.self) { sig in
+                                            Text(sig)
+                                                .font(.caption2.monospaced())
+                                                .foregroundStyle(.secondary)
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 5)
+                                                .background(.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                        }
+                                    }
+                                    .padding(.top, 2)
+                                }
+                            }
+                        }
+
+                        // Destructive Action
+                        Button(role: .destructive) {
+                            LilaSHaptics.light()
+                            showDeleteAlert = true
                         } label: {
-                            Label(
-                                game.needsStartupTjs ? "检测到缺 startup.tjs，一键自动补全" : "检查 / 补全 startup.tjs",
-                                systemImage: "wrench.and.screwdriver"
-                            )
+                            HStack {
+                                Image(systemName: "trash")
+                                Text("从游戏库移除此作品")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                         }
-                    }
-                }
+                        .padding(.horizontal, 18)
 
-                Section("存档保护") {
-                    Button {
-                        store.backupSaves(for: game)
-                    } label: {
-                        Label("备份当前 savedata 存档快照", systemImage: "externaldrive.badge.plus")
+                        Spacer().frame(height: 24)
                     }
                 }
-
-                if !game.signals.isEmpty {
-                    Section("Rust 内核识别特征") {
-                        ForEach(game.signals, id: \.self) { sig in
-                            Text(sig)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-
-                Section {
-                    Button(role: .destructive) {
-                        showDeleteAlert = true
-                    } label: {
-                        Label("移除游戏", systemImage: "trash")
-                    }
-                }
+                .lilasSoftScrollEdges()
             }
-            .navigationTitle("游戏配置")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button("关闭") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
+                        LilaSHaptics.light()
                         store.updateGame(game)
                         dismiss()
                     }
+                    .fontWeight(.semibold)
                 }
             }
             .confirmationDialog("确认移除 \(game.title)？", isPresented: $showDeleteAlert, titleVisibility: .visible) {
@@ -91,6 +245,119 @@ struct GameDetailSheet: View {
                 }
                 Button("取消", role: .cancel) {}
             }
+            .alert("确认恢复存档快照？", isPresented: Binding(
+                get: { pendingRestoreSnapshot != nil },
+                set: { if !$0 { pendingRestoreSnapshot = nil } }
+            )) {
+                Button("恢复并覆盖当前 savedata", role: .destructive) {
+                    if let snap = pendingRestoreSnapshot {
+                        store.restoreSaveSnapshot(snap, for: game)
+                    }
+                    pendingRestoreSnapshot = nil
+                }
+                Button("取消", role: .cancel) {
+                    pendingRestoreSnapshot = nil
+                }
+            } message: {
+                if let snap = pendingRestoreSnapshot {
+                    Text("将把快照 \(snap.name)（\(snap.formattedSize)）写回游戏目录的 savedata。")
+                }
+            }
+            .task {
+                artwork = await CoverArtworkCache.shared.load(for: game, store: store)
+                store.refreshInstalledFonts()
+                snapshots = store.backupSnapshots(for: game)
+            }
+        }
+    }
+
+    private var detailHeroHeader: some View {
+        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+        return ZStack(alignment: .bottomLeading) {
+            GamePosterArtworkView(game: game, image: artwork?.image)
+                .frame(height: 240)
+                .frame(maxWidth: .infinity)
+                .overlay {
+                    LinearGradient(
+                        colors: [.clear, .black.opacity(0.45), .black.opacity(0.86)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
+                .clipShape(shape)
+                .overlay {
+                    shape.strokeBorder(.white.opacity(0.22), lineWidth: 0.7)
+                }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text(game.engineName)
+                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(.white.opacity(0.20), in: Capsule())
+
+                Text(game.title)
+                    .font(.system(size: 22, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+
+                if let onLaunch {
+                    Button {
+                        LilaSHaptics.medium()
+                        store.updateGame(game)
+                        onLaunch(game)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "play.fill")
+                            Text("开始游玩")
+                                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 10)
+                        .lilasGlassCapsule(tint: artwork?.dominantColor ?? LilaSTheme.lilac, interactive: true)
+                    }
+                    .buttonStyle(ScalePressButtonStyle())
+                    .padding(.top, 2)
+                }
+            }
+            .padding(18)
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 6)
+    }
+
+    private func detailSectionCard<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title)
+                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+
+            content()
+                .padding(16)
+                .background(
+                    LilaSTheme.cardFill(for: colorScheme),
+                    in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .strokeBorder(LilaSTheme.hairline(for: colorScheme), lineWidth: 0.6)
+                }
+        }
+        .padding(.horizontal, 18)
+    }
+
+    private func infoRow(_ label: String, _ value: String, monospaced: Bool = false) -> some View {
+        HStack {
+            Text(label)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(value)
+                .font(monospaced ? .caption.monospaced() : .subheadline.weight(.medium))
+                .multilineTextAlignment(.trailing)
         }
     }
 }

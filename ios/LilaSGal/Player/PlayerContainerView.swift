@@ -172,18 +172,22 @@ struct PlayerContainerView: View {
                 .ignoresSafeArea()
             }
 
-            // Discreet corner trigger fallback (always reachable even in WebView mode)
+            // Discreet Liquid Glass corner trigger fallback (always reachable even in WebView mode)
             VStack {
                 HStack {
                     Spacer()
                     Button {
+                        LilaSHaptics.light()
                         showInGameMenu = true
                     } label: {
-                        Image(systemName: "ellipsis.circle.fill")
-                            .font(.title2)
-                            .foregroundStyle(.white.opacity(0.65))
-                            .padding(12)
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 40, height: 40)
+                            .lilasGlassCapsule(tint: nil, interactive: true)
                     }
+                    .buttonStyle(ScalePressButtonStyle(pressedScale: 0.90))
+                    .padding(14)
                 }
                 Spacer()
             }
@@ -191,6 +195,7 @@ struct PlayerContainerView: View {
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
         .onAppear {
+            store.markPlayed(game)
             if let resolved = store.resolveGameURL(for: game) {
                 resolvedRootURL = resolved.url
                 stopScopeHandler = resolved.stopScope
@@ -248,31 +253,37 @@ struct PlayerContainerView: View {
         VStack(spacing: 14) {
             Text(badge)
                 .font(.caption.weight(.semibold))
-                .padding(.horizontal, 12)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
                 .padding(.vertical, 6)
-                .background(.ultraThinMaterial, in: Capsule())
+                .lilasGlassCapsule(tint: LilaSTheme.lilac, interactive: false)
 
             Text(game.title)
-                .font(.title2.weight(.semibold))
+                .font(.system(size: 22, weight: .bold, design: .rounded))
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.center)
 
             Text("\(game.engineName) · 编码 \(game.encoding.displayName)")
                 .font(.subheadline)
-                .foregroundStyle(.white.opacity(0.78))
+                .foregroundStyle(.white.opacity(0.80))
 
             Text(note)
                 .font(.footnote)
-                .foregroundStyle(.white.opacity(0.65))
+                .foregroundStyle(.white.opacity(0.68))
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 340)
+                .frame(maxWidth: 320)
 
             Text(lastGestureHint)
                 .font(.caption2.monospaced())
-                .foregroundStyle(.teal)
+                .foregroundStyle(LilaSTheme.lilacBright)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(.white.opacity(0.08), in: Capsule())
                 .padding(.top, 4)
         }
-        .padding(24)
+        .padding(26)
+        .lilasGlassCard(cornerRadius: 28, tint: nil, interactive: false)
+        .padding(.horizontal, 24)
     }
 
     private var inGameControlSheet: some View {

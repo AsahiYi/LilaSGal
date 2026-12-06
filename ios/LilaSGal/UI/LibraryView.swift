@@ -2,121 +2,147 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+private enum LibraryLayoutMode: String {
+    case grid
+    case list
+}
+
 struct LibraryView: View {
     @ObservedObject var store: GameLibraryStore
+    @Environment(\.colorScheme) private var colorScheme
+
+    @AppStorage("lilas.libraryLayout") private var layoutRaw: String = LibraryLayoutMode.grid.rawValue
     @State private var showFolderImporter = false
     @State private var showZipImporter = false
     @State private var selectedGameForDetail: GameItem?
     @State private var activeGameForPlay: GameItem?
     @State private var searchText = ""
+    @State private var selectedEngineFilter: String = "all"
+    @State private var heroSelectionID: UUID?
+    @State private var ambientColor: Color = LilaSTheme.lilac
+    @State private var emptyStagePulse = false
 
-    private let columns = [
-        GridItem(.adaptive(minimum: 158, maximum: 220), spacing: 16)
+    @Namespace private var filterNamespace
+
+    private var layoutMode: LibraryLayoutMode {
+        LibraryLayoutMode(rawValue: layoutRaw) ?? .grid
+    }
+
+    private let gridColumns = [
+        GridItem(.adaptive(minimum: 156, maximum: 210), spacing: 16)
     ]
 
-    private var filteredGames: [GameItem] {
-        guard !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return store.games
+    private var heroGames: [GameItem] {
+        Array(store.sortedGamesForCarousel.prefix(5))
+    }
+
+    private var availableEngineFilters: [(id: String, name: String, count: Int)] {
+        var counts: [String: (name: String, count: Int)] = [:]
+        for g in store.games {
+            if let existing = counts[g.engineId] {
+                counts[g.engineId] = (existing.name, existing.count + 1)
+            } else {
+                counts[g.engineId] = (g.engineName, 1)
+            }
         }
-        return store.games.filter {
-            $0.title.localizedCaseInsensitiveContains(searchText)
-                || $0.engineName.localizedCaseInsensitiveContains(searchText)
-                || $0.engineId.localizedCaseInsensitiveContains(searchText)
+        var items: [(String, String, Int)] = [("all", "全部", store.games.count)]
+        let sorted = counts
+            .map { (id: $0.key, name: $0.value.name, count: $0.value.count) }
+            .sorted { $0.count > $1.count }
+        items.append(contentsOf: sorted)
+        return items
+    }
+
+    private var filteredGames: [GameItem] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return store.games.filter { game in
+            let matchesEngine = (selectedEngineFilter == "all") || (game.engineId == selectedEngineFilter)
+            guard matchesEngine else { return false }
+            if query.isEmpty { return true }
+            return game.title.localizedCaseInsensitiveContains(query)
+                || game.engineName.localizedCaseInsensitiveContains(query)
+                || game.engineId.localizedCaseInsensitiveContains(query)
         }
     }
 
     var body: some View {
         NavigationStack {
-            Group {
+            ZStack(alignment: .top) {
+                AmbientBackdropView(accentColor: ambientColor)
+
                 if store.games.isEmpty {
-                    emptyStateView
+                    immersiveEmptyStage
                 } else {
-                    ScrollView {
-                        if let banner = store.statusBanner {
-                            statusBannerView(banner)
-                                .padding(.horizontal)
-                                .padding(.top, 8)
-                        }
-                        LazyVGrid(columns: columns, spacing: 18) {
-                            ForEach(filteredGames) { game in
-                                GameCardView(game: game, store: store)
-                                    .onTapGesture {
-                                        activeGameForPlay = game
-                                    }
-                                    .contextMenu {
-                                        Button {
-                                            activeGameForPlay = game
-                                        } label: {
-                                            Label("启动游戏", systemImage: "play.fill")
-                                        }
-                                        Button {
-                                            selectedGameForDetail = game
-                                        } label: {
-                                            Label("引擎与中文编码设置", systemImage: "slider.horizontal.3")
-                                        }
-                                        Button {
-                                            store.backupSaves(for: game)
-                                        } label: {
-                                            Label("备份存档快照", systemImage: "externaldrive.badge.plus")
-                                        }
-                                        Divider()
-                                        Button(role: .destructive) {
-                                            store.removeGame(game, deleteManagedFiles: false)
-                                        } label: {
-                                            Label("仅从列表移除", systemImage: "trash")
-                                        }
-                                    }
-                            }
-                        }
-                        .padding(.horizontal)
-                        .padding(.vertical, 12)
-                    }
-                    .refreshable {
-                        store.refreshManagedDocumentsGames()
-                    }
+                    immersiveLibraryScroll
+                }
+
+                // Floating Liquid Glass Toast Notification
+                if let banner = store.statusBanner {
+                    floatingToast(banner)
+                        .padding(.top, 10)
+                        .padding(.horizontal, 18)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .zIndex(30)
+                }
+
+                // Busy ZIP Extraction Modal
+                if store.isBusy {
+                    busyExtractionOverlay
+                        .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                        .zIndex(40)
                 }
             }
-            .navigationTitle("LilaSGal")
-            .searchable(text: $searchText, prompt: "搜索标题或引擎")
+            .animation(LilaSMotion.fluid, value: store.statusBanner)
+            .animation(LilaSMotion.snappy, value: store.isBusy)
+            .navigationTitle(store.games.isEmpty ? "" : "游戏库")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "搜索标题或引擎")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
+                        LilaSHaptics.light()
                         store.refreshManagedDocumentsGames()
-                        store.statusBanner = "已重新扫描「文件 → LilaSGal → Games」目录"
+                        store.refreshInstalledFonts()
+                        store.showToast("已重新扫描「文件 → LilaSGal」目录")
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
+                    .accessibilityLabel("重新扫描目录")
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if !store.games.isEmpty {
+                        Button {
+                            LilaSHaptics.selection()
+                            withAnimation(LilaSMotion.fluid) {
+                                layoutRaw = (layoutMode == .grid)
+                                    ? LibraryLayoutMode.list.rawValue
+                                    : LibraryLayoutMode.grid.rawValue
+                            }
+                        } label: {
+                            Image(systemName: layoutMode == .grid ? "list.bullet" : "square.grid.2x2")
+                        }
+                        .accessibilityLabel("切换视图布局")
+                    }
+
                     Menu {
                         Button {
+                            LilaSHaptics.light()
                             showFolderImporter = true
                         } label: {
                             Label("原地选择游戏目录（不复制省空间）", systemImage: "folder.badge.plus")
                         }
                         Button {
+                            LilaSHaptics.light()
                             showZipImporter = true
                         } label: {
-                            Label("导入 ZIP 压缩包并自动解压", systemImage: "doc.zipper")
+                            Label("导入中文 ZIP 压缩包并自动解压", systemImage: "doc.zipper")
                         }
                     } label: {
-                        Label("导入", systemImage: "plus")
+                        Image(systemName: "plus")
                     }
-                }
-            }
-            .overlay {
-                if store.isBusy {
-                    ZStack {
-                        Color.black.opacity(0.35).ignoresSafeArea()
-                        VStack(spacing: 12) {
-                            ProgressView()
-                                .controlSize(.large)
-                            Text("正在解压并识别引擎…")
-                                .font(.subheadline.weight(.medium))
-                        }
-                        .padding(24)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
-                    }
+                    .accessibilityLabel("导入游戏")
                 }
             }
             .fileImporter(
@@ -138,150 +164,734 @@ struct LibraryView: View {
                 }
             }
             .sheet(item: $selectedGameForDetail) { item in
-                GameDetailSheet(game: item, store: store)
+                GameDetailSheet(game: item, store: store) { gameToPlay in
+                    selectedGameForDetail = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        activeGameForPlay = gameToPlay
+                    }
+                }
             }
             .fullScreenCover(item: $activeGameForPlay) { item in
                 PlayerContainerView(game: item, store: store)
             }
+            .onAppear {
+                if heroSelectionID == nil {
+                    heroSelectionID = heroGames.first?.id
+                }
+                syncAmbientColorWithHero()
+            }
+            .onChange(of: heroSelectionID) { _, _ in
+                syncAmbientColorWithHero()
+            }
+            .onChange(of: store.games.count) { _, _ in
+                if !heroGames.contains(where: { $0.id == heroSelectionID }) {
+                    heroSelectionID = heroGames.first?.id
+                }
+                if !availableEngineFilters.contains(where: { $0.id == selectedEngineFilter }) {
+                    selectedEngineFilter = "all"
+                }
+                syncAmbientColorWithHero()
+            }
         }
     }
 
-    private var emptyStateView: some View {
-        VStack(spacing: 18) {
-            Image(systemName: "books.vertical.fill")
-                .font(.system(size: 52))
-                .foregroundStyle(.tint)
+    // MARK: - Immersive Cinema Library Scroll
 
-            Text("还没有导入 Galgame")
-                .font(.title3.weight(.semibold))
+    private var immersiveLibraryScroll: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 22) {
+                // Full-bleed Cinema Hero Carousel (hidden during active search)
+                if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !heroGames.isEmpty {
+                    cinemaHeroSection
+                } else {
+                    Spacer().frame(height: 8)
+                }
 
-            Text("支持从系统「文件」原地直玩（省一半手机空间），或直接导入中文汉化 ZIP 自动解压识别。")
-                .font(.subheadline)
+                // Engine Filter Capsules
+                if availableEngineFilters.count > 2 {
+                    engineFilterBar
+                }
+
+                // Section Header
+                HStack(alignment: .firstTextBaseline) {
+                    Text(selectedEngineFilter == "all" ? "全部收藏" : currentFilterTitle)
+                        .font(.system(size: 22, weight: .bold, design: .rounded))
+                    Text("\(filteredGames.count)")
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(LilaSTheme.cardFill(for: colorScheme), in: Capsule())
+                    Spacer()
+                }
+                .padding(.horizontal, 18)
+
+                // Shelf Grid or Editorial List
+                if filteredGames.isEmpty {
+                    noFilterMatchView
+                        .padding(.horizontal, 18)
+                } else if layoutMode == .grid {
+                    LazyVGrid(columns: gridColumns, spacing: 20) {
+                        ForEach(filteredGames) { game in
+                            CinemaPosterCard(
+                                game: game,
+                                store: store,
+                                onPlay: { launch(game) },
+                                onDetail: { openDetail(game) }
+                            )
+                            .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                    .animation(LilaSMotion.fluid, value: filteredGames.map(\.id))
+                } else {
+                    LazyVStack(spacing: 12) {
+                        ForEach(filteredGames) { game in
+                            EditorialGameRow(
+                                game: game,
+                                store: store,
+                                onPlay: { launch(game) },
+                                onDetail: { openDetail(game) }
+                            )
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                    .animation(LilaSMotion.fluid, value: filteredGames.map(\.id))
+                }
+
+                Spacer().frame(height: 44)
+            }
+        }
+        .ignoresSafeArea(edges: .top)
+        .lilasSoftScrollEdges()
+        .refreshable {
+            LilaSHaptics.light()
+            store.refreshManagedDocumentsGames()
+        }
+    }
+
+    private var currentFilterTitle: String {
+        availableEngineFilters.first(where: { $0.id == selectedEngineFilter })?.name ?? "全部收藏"
+    }
+
+    // MARK: - Full-Bleed Apple TV Hero Carousel
+
+    private var cinemaHeroSection: some View {
+        ZStack(alignment: .bottom) {
+            TabView(selection: Binding(
+                get: { heroSelectionID ?? heroGames.first?.id ?? UUID() },
+                set: { newID in
+                    withAnimation(LilaSMotion.fluid) {
+                        heroSelectionID = newID
+                    }
+                }
+            )) {
+                ForEach(heroGames) { game in
+                    CinemaHeroSlide(
+                        game: game,
+                        store: store,
+                        onPlay: { launch(game) },
+                        onDetail: { openDetail(game) },
+                        onColorLoaded: { color in
+                            if heroSelectionID == game.id || heroSelectionID == nil {
+                                withAnimation(.easeInOut(duration: 0.7)) {
+                                    ambientColor = color
+                                }
+                            }
+                        }
+                    )
+                    .tag(game.id)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: heroGames.count > 1 ? .automatic : .never))
+            .frame(height: 430)
+            .visualEffect { content, proxy in
+                let minY = proxy.frame(in: .scrollView(axis: .vertical)).minY
+                let pullScale = minY > 0 ? 1.0 + min(minY / 520.0, 0.08) : 1.0
+                return content.scaleEffect(pullScale, anchor: .bottom)
+            }
+        }
+    }
+
+    // MARK: - Morphing Engine Filter Bar
+
+    private var engineFilterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LilaSGlassGroup(spacing: 8) {
+                HStack(spacing: 8) {
+                    ForEach(availableEngineFilters, id: \.id) { item in
+                        let isSelected = (selectedEngineFilter == item.id)
+                        Button {
+                            LilaSHaptics.selection()
+                            withAnimation(LilaSMotion.snappy) {
+                                selectedEngineFilter = item.id
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Text(item.name)
+                                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium, design: .rounded))
+                                Text("\(item.count)")
+                                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                    .opacity(isSelected ? 0.92 : 0.62)
+                            }
+                            .foregroundStyle(isSelected ? .white : .primary)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .lilasGlassCapsule(
+                                tint: isSelected ? LilaSTheme.lilac : nil,
+                                interactive: true
+                            )
+                            .lilasGlassID("filter-\(item.id)", in: filterNamespace)
+                        }
+                        .buttonStyle(ScalePressButtonStyle(pressedScale: 0.95))
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
+    // MARK: - Immersive Empty State Showcase (First-Launch Stage)
+
+    private var immersiveEmptyStage: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(spacing: 28) {
+                Spacer().frame(height: 54)
+
+                // Floating fanned editorial book-cover illustration
+                ZStack {
+                    emptyStageMockPoster(
+                        colors: [Color(red: 0.46, green: 0.22, blue: 0.42), Color(red: 0.14, green: 0.08, blue: 0.18)],
+                        glyph: "桜",
+                        tag: "KRKR"
+                    )
+                    .rotationEffect(.degrees(emptyStagePulse ? -11 : -8))
+                    .offset(x: -54, y: emptyStagePulse ? 10 : 16)
+                    .opacity(0.88)
+
+                    emptyStageMockPoster(
+                        colors: [Color(red: 0.13, green: 0.28, blue: 0.46), Color(red: 0.06, green: 0.10, blue: 0.20)],
+                        glyph: "蒼",
+                        tag: "SIGLUS"
+                    )
+                    .rotationEffect(.degrees(emptyStagePulse ? 11 : 8))
+                    .offset(x: 54, y: emptyStagePulse ? 12 : 18)
+                    .opacity(0.88)
+
+                    emptyStageMockPoster(
+                        colors: [Color(red: 0.30, green: 0.19, blue: 0.58), Color(red: 0.10, green: 0.08, blue: 0.22)],
+                        glyph: "紫",
+                        tag: "LILAS"
+                    )
+                    .offset(y: emptyStagePulse ? -6 : 2)
+                    .shadow(color: LilaSTheme.lilac.opacity(colorScheme == .dark ? 0.42 : 0.26), radius: 24, x: 0, y: 14)
+                }
+                .frame(height: 196)
+                .onAppear {
+                    withAnimation(.easeInOut(duration: 3.6).repeatForever(autoreverses: true)) {
+                        emptyStagePulse = true
+                    }
+                }
+
+                // Editorial Welcome Title
+                VStack(spacing: 10) {
+                    Text("LilaSGal")
+                        .font(.system(size: 34, weight: .bold, design: .rounded))
+                        .tracking(-0.5)
+
+                    Text("私人视觉小说影院书架")
+                        .font(.system(size: 16, weight: .medium, design: .rounded))
+                        .foregroundStyle(.secondary)
+
+                    Text("支持从系统「文件」原地直玩不占双倍空间，或直接导入汉化 ZIP 自动识别 23 种引擎。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 310)
+                        .padding(.top, 2)
+                }
+
+                // Primary Liquid Glass Action Pills
+                LilaSGlassGroup(spacing: 12) {
+                    VStack(spacing: 12) {
+                        Button {
+                            LilaSHaptics.medium()
+                            showFolderImporter = true
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "folder.badge.plus")
+                                    .font(.system(size: 16, weight: .semibold))
+                                Text("原地选择游戏目录")
+                                    .font(.system(size: 16, weight: .semibold, design: .rounded))
+                            }
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: 270)
+                            .padding(.vertical, 15)
+                            .lilasGlassCapsule(tint: LilaSTheme.lilac, interactive: true)
+                        }
+                        .buttonStyle(ScalePressButtonStyle())
+
+                        Button {
+                            LilaSHaptics.light()
+                            showZipImporter = true
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "doc.zipper")
+                                    .font(.system(size: 15, weight: .semibold))
+                                Text("导入中文 ZIP 自动解压")
+                                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                            }
+                            .foregroundStyle(.primary)
+                            .frame(maxWidth: 270)
+                            .padding(.vertical, 14)
+                            .lilasGlassCapsule(tint: nil, interactive: true)
+                        }
+                        .buttonStyle(ScalePressButtonStyle())
+                    }
+                }
+
+                // Refined Quick-Start Glass Card
+                VStack(alignment: .leading, spacing: 14) {
+                    quickTipRow(
+                        icon: "folder.fill",
+                        tint: LilaSTheme.lilac,
+                        title: "文件 App 直通目录",
+                        subtitle: "把游戏拖入「我的 iPhone → LilaSGal → Games」下拉即可识别"
+                    )
+                    Divider().opacity(0.35)
+                    quickTipRow(
+                        icon: "cpu.fill",
+                        tint: .teal,
+                        title: "Rust 核心极速探测",
+                        subtitle: "二进制魔数识别引擎、自动匹配中文 GBK / Shift-JIS 编码"
+                    )
+                    Divider().opacity(0.35)
+                    quickTipRow(
+                        icon: "hand.tap.fill",
+                        tint: .pink,
+                        title: "极简全屏多指手势",
+                        subtitle: "单指推进 · 双指右键与滚轮 · 三指呼出控制菜单"
+                    )
+                }
+                .padding(18)
+                .lilasGlassCard(cornerRadius: 24)
+                .padding(.horizontal, 20)
+                .padding(.top, 4)
+
+                Spacer().frame(height: 36)
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .lilasSoftScrollEdges()
+    }
+
+    private func emptyStageMockPoster(colors: [Color], glyph: String, tag: String) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        return ZStack {
+            LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+            Text(glyph)
+                .font(.system(size: 56, weight: .ultraLight, design: .serif))
+                .foregroundStyle(.white.opacity(0.22))
+                .offset(x: 12, y: -6)
+            VStack(alignment: .leading) {
+                Spacer()
+                Text(tag)
+                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .tracking(1.4)
+                    .foregroundStyle(.white.opacity(0.82))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
+        }
+        .frame(width: 110, height: 150)
+        .clipShape(shape)
+        .overlay {
+            shape.strokeBorder(.white.opacity(0.28), lineWidth: 0.7)
+        }
+    }
+
+    private func quickTipRow(icon: String, tint: Color, title: String, subtitle: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 32, height: 32)
+                .background(tint.opacity(0.15), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var noFilterMatchView: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "magnifyingglass")
+                .font(.title2)
                 .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 320)
-
-            HStack(spacing: 12) {
-                Button {
-                    showFolderImporter = true
-                } label: {
-                    Label("原地选目录", systemImage: "folder.badge.plus")
-                }
-                .buttonStyle(.borderedProminent)
-
-                Button {
-                    showZipImporter = true
-                } label: {
-                    Label("导入 ZIP", systemImage: "doc.zipper")
-                }
-                .buttonStyle(.bordered)
-            }
-
-            if let banner = store.statusBanner {
-                statusBannerView(banner)
-                    .padding(.top, 8)
-            }
+            Text("没有匹配的作品")
+                .font(.headline)
+            Text("试试清空关键词，或切回「全部」引擎查看。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
-        .padding(28)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 44)
+        .lilasGlassCard(cornerRadius: 22)
     }
 
-    private func statusBannerView(_ text: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "info.circle.fill")
-                .foregroundStyle(.tint)
+    private func floatingToast(_ text: String) -> some View {
+        HStack(spacing: 9) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(LilaSTheme.lilacBright)
             Text(text)
-                .font(.footnote)
+                .font(.system(size: 13, weight: .medium, design: .rounded))
                 .lineLimit(2)
-            Spacer()
             Button {
-                store.statusBanner = nil
+                withAnimation(LilaSMotion.snappy) {
+                    store.statusBanner = nil
+                }
             } label: {
                 Image(systemName: "xmark")
-                    .font(.caption.weight(.semibold))
+                    .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .lilasGlassCapsule(tint: nil, interactive: true)
+    }
+
+    private var busyExtractionOverlay: some View {
+        ZStack {
+            Color.black.opacity(0.42).ignoresSafeArea()
+            VStack(spacing: 14) {
+                ProgressView()
+                    .controlSize(.large)
+                    .tint(LilaSTheme.lilacBright)
+                Text("正在解压并识别引擎…")
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                Text("支持 GBK / Shift-JIS 中文文件名防乱码")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 28)
+            .padding(.vertical, 24)
+            .lilasGlassCard(cornerRadius: 26)
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func launch(_ game: GameItem) {
+        LilaSHaptics.medium()
+        activeGameForPlay = game
+    }
+
+    private func openDetail(_ game: GameItem) {
+        LilaSHaptics.light()
+        selectedGameForDetail = game
+    }
+
+    private func syncAmbientColorWithHero() {
+        guard let target = heroGames.first(where: { $0.id == heroSelectionID }) ?? heroGames.first else {
+            ambientColor = LilaSTheme.lilac
+            return
+        }
+        if let cached = CoverArtworkCache.shared.cached(for: target.id) {
+            ambientColor = cached.dominantColor
+        } else {
+            ambientColor = CoverArtworkCache.shared.fallbackColor(for: target)
+        }
     }
 }
 
-private struct GameCardView: View {
+// MARK: - Cinema Hero Slide
+
+private struct CinemaHeroSlide: View {
     let game: GameItem
     @ObservedObject var store: GameLibraryStore
-    @State private var coverImage: UIImage?
+    let onPlay: () -> Void
+    let onDetail: () -> Void
+    let onColorLoaded: (Color) -> Void
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ZStack(alignment: .topLeading) {
-                RoundedRectangle(cornerRadius: 14)
-                    .fill(
-                        LinearGradient(
-                            colors: [.indigo.opacity(0.45), .purple.opacity(0.28)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .aspectRatio(3.0 / 4.0, contentMode: .fit)
-                    .overlay {
-                        if let img = coverImage {
-                            Image(uiImage: img)
-                                .resizable()
-                                .scaledToFill()
-                        } else {
-                            VStack(spacing: 8) {
-                                Image(systemName: "sparkles.rectangle.stack")
-                                    .font(.title)
-                                    .foregroundStyle(.white.opacity(0.85))
-                                Text(game.engineId.uppercased())
-                                    .font(.caption2.weight(.bold).monospaced())
-                                    .foregroundStyle(.white.opacity(0.75))
-                            }
-                        }
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
+    @State private var artwork: LoadedArtwork?
 
-                Text(game.engineName)
-                    .font(.caption2.weight(.semibold))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .padding(8)
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(game.title)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(2)
-
-                HStack(spacing: 6) {
-                    Text(game.importMode.badgeText)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Text("·")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Text(game.encoding.rawValue.uppercased())
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
-                }
-            }
+    private var recencyBadge: String {
+        if let played = game.lastPlayedAt {
+            let rel = RelativeDateTimeFormatter()
+            rel.unitsStyle = .short
+            rel.locale = Locale(identifier: "zh_CN")
+            return "最近游玩 · \(rel.localizedString(for: played, relativeTo: Date()))"
         }
-        .task(id: game.coverRelPath) {
-            await loadCoverIfPresent()
-        }
+        return "新收录 · \(game.importMode.badgeText)"
     }
 
-    private func loadCoverIfPresent() async {
-        guard !game.coverRelPath.isEmpty,
-              let resolved = store.resolveGameURL(for: game) else {
-            return
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            // Full-bleed poster image / artbook backdrop
+            GamePosterArtworkView(game: game, image: artwork?.image)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay {
+                    // Subtle top scrim for floating status bar & glass buttons
+                    LinearGradient(
+                        colors: [.black.opacity(0.42), .clear],
+                        startPoint: .top,
+                        endPoint: .center
+                    )
+                }
+                .overlay {
+                    // Cinema bottom scrim blending into shelf
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.25),
+                            .init(color: .black.opacity(0.48), location: 0.62),
+                            .init(color: .black.opacity(0.88), location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
+
+            // Editorial foreground typography & Liquid Glass CTA
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Text(game.engineName)
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(.white.opacity(0.18), in: Capsule())
+
+                    Text(recencyBadge)
+                        .font(.system(size: 12, weight: .medium, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.78))
+                }
+
+                Text(game.title)
+                    .font(.system(size: 28, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                    .shadow(color: .black.opacity(0.45), radius: 8, x: 0, y: 3)
+
+                LilaSGlassGroup(spacing: 10) {
+                    HStack(spacing: 10) {
+                        Button(action: onPlay) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 14, weight: .bold))
+                                Text(game.lastPlayedAt == nil ? "开始游玩" : "继续游玩")
+                                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 22)
+                            .padding(.vertical, 12)
+                            .lilasGlassCapsule(tint: artwork?.dominantColor ?? LilaSTheme.lilac, interactive: true)
+                        }
+                        .buttonStyle(ScalePressButtonStyle())
+
+                        Button(action: onDetail) {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 44, height: 44)
+                                .lilasGlassCapsule(tint: nil, interactive: true)
+                        }
+                        .buttonStyle(ScalePressButtonStyle())
+
+                        Spacer()
+                    }
+                }
+                .padding(.top, 2)
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 34)
         }
-        defer { resolved.stopScope() }
-        let fileURL = resolved.url.appendingPathComponent(game.coverRelPath)
-        if let data = try? Data(contentsOf: fileURL), let image = UIImage(data: data) {
-            coverImage = image
+        .clipped()
+        .task(id: "\(game.id)-\(game.coverRelPath)") {
+            let loaded = await CoverArtworkCache.shared.load(for: game, store: store)
+            artwork = loaded
+            onColorLoaded(loaded.dominantColor)
+        }
+    }
+}
+
+// MARK: - Cinema 3:4 Poster Grid Card
+
+private struct CinemaPosterCard: View {
+    let game: GameItem
+    @ObservedObject var store: GameLibraryStore
+    let onPlay: () -> Void
+    let onDetail: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var artwork: LoadedArtwork?
+
+    private let cornerRadius: CGFloat = 18
+
+    var body: some View {
+        Button(action: onPlay) {
+            VStack(alignment: .leading, spacing: 9) {
+                let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+
+                ZStack(alignment: .topLeading) {
+                    GamePosterArtworkView(game: game, image: artwork?.image)
+                        .aspectRatio(3.0 / 4.0, contentMode: .fill)
+                        .clipShape(shape)
+                        .overlay {
+                            shape.strokeBorder(
+                                LinearGradient(
+                                    colors: [.white.opacity(colorScheme == .dark ? 0.24 : 0.55), .white.opacity(0.05)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 0.7
+                            )
+                        }
+                        .shadow(
+                            color: (artwork?.dominantColor ?? .black).opacity(colorScheme == .dark ? 0.28 : 0.16),
+                            radius: 12,
+                            x: 0,
+                            y: 7
+                        )
+
+                    // Compact glass engine badge
+                    Text(game.engineName)
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(.black.opacity(0.45), in: Capsule())
+                        .overlay {
+                            Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.5)
+                        }
+                        .padding(9)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(game.title)
+                        .font(.system(size: 14, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+
+                    HStack(spacing: 5) {
+                        Text(game.importMode.badgeText)
+                        Text("·")
+                        Text(game.encoding.rawValue.uppercased())
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 2)
+            }
+        }
+        .buttonStyle(ScalePressButtonStyle(pressedScale: 0.96))
+        .contextMenu {
+            Button(action: onPlay) {
+                Label("启动游戏", systemImage: "play.fill")
+            }
+            Button(action: onDetail) {
+                Label("详情与汉化设置", systemImage: "slider.horizontal.3")
+            }
+            Button {
+                store.backupSaves(for: game)
+            } label: {
+                Label("备份存档快照", systemImage: "externaldrive.badge.plus")
+            }
+            Divider()
+            Button(role: .destructive) {
+                store.removeGame(game, deleteManagedFiles: false)
+            } label: {
+                Label("仅从列表移除", systemImage: "trash")
+            }
+        }
+        .task(id: "\(game.id)-\(game.coverRelPath)") {
+            artwork = await CoverArtworkCache.shared.load(for: game, store: store)
+        }
+    }
+}
+
+// MARK: - Editorial List Row
+
+private struct EditorialGameRow: View {
+    let game: GameItem
+    @ObservedObject var store: GameLibraryStore
+    let onPlay: () -> Void
+    let onDetail: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var artwork: LoadedArtwork?
+
+    var body: some View {
+        Button(action: onDetail) {
+            HStack(spacing: 14) {
+                let thumbShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+                GamePosterArtworkView(game: game, image: artwork?.image, compact: true)
+                    .frame(width: 58, height: 76)
+                    .clipShape(thumbShape)
+                    .overlay {
+                        thumbShape.strokeBorder(.white.opacity(0.22), lineWidth: 0.6)
+                    }
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(game.title)
+                        .font(.system(size: 16, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    HStack(spacing: 6) {
+                        Text(game.engineName)
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .foregroundStyle(LilaSTheme.lilac)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(LilaSTheme.lilac.opacity(0.14), in: Capsule())
+
+                        Text(game.encoding.rawValue.uppercased())
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Text("\(game.importMode.badgeText) · \(game.renderMode.label)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                Button(action: onPlay) {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 38, height: 38)
+                        .lilasGlassCapsule(tint: artwork?.dominantColor ?? LilaSTheme.lilac, interactive: true)
+                }
+                .buttonStyle(ScalePressButtonStyle(pressedScale: 0.90))
+            }
+            .padding(12)
+            .background(
+                LilaSTheme.cardFill(for: colorScheme),
+                in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(LilaSTheme.hairline(for: colorScheme), lineWidth: 0.6)
+            }
+        }
+        .buttonStyle(ScalePressButtonStyle(pressedScale: 0.98))
+        .task(id: "\(game.id)-\(game.coverRelPath)") {
+            artwork = await CoverArtworkCache.shared.load(for: game, store: store)
         }
     }
 }

@@ -1,14 +1,63 @@
 import Foundation
 import SwiftUI
 
+struct SaveSnapshotInfo: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let url: URL
+    let createdAt: Date
+    let sizeBytes: Int64
+
+    var formattedSize: String {
+        ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file)
+    }
+}
+
 @MainActor
 final class GameLibraryStore: ObservableObject {
     @Published var games: [GameItem] = []
     @Published var defaultEncoding: TextEncodingOption = .gbk
+    @Published var defaultFontFileName: String? = nil
+    @Published var installedFonts: [InstalledFontInfo] = []
     @Published var statusBanner: String?
     @Published var isBusy: Bool = false
 
     private let fm = FileManager.default
+    private var bannerDismissTask: Task<Void, Never>?
+
+    var featuredGame: GameItem? {
+        games.max { lhs, rhs in
+            let lDate = lhs.lastPlayedAt ?? lhs.addedAt
+            let rDate = rhs.lastPlayedAt ?? rhs.addedAt
+            return lDate < rDate
+        }
+    }
+
+    var sortedGamesForCarousel: [GameItem] {
+        games.sorted { lhs, rhs in
+            let lDate = lhs.lastPlayedAt ?? lhs.addedAt
+            let rDate = rhs.lastPlayedAt ?? rhs.addedAt
+            return lDate > rDate
+        }
+    }
+
+    func showToast(_ message: String) {
+        bannerDismissTask?.cancel()
+        withAnimation(LilaSMotion.snappy) {
+            statusBanner = message
+        }
+        bannerDismissTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 3_800_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(LilaSMotion.snappy) {
+                    if self?.statusBanner == message {
+                        self?.statusBanner = nil
+                    }
+                }
+            }
+        }
+    }
 
     var documentsGamesDir: URL {
         let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -41,8 +90,95 @@ final class GameLibraryStore: ObservableObject {
     init() {
         _ = documentsGamesDir
         _ = fontsDir
+        defaultFontFileName = UserDefaults.standard.string(forKey: "lilas.defaultFontFileName")
         loadCatalog()
         refreshManagedDocumentsGames()
+        refreshInstalledFonts()
+    }
+
+    func refreshInstalledFonts() {
+        let exts: Set<String> = ["ttf", "otf", "ttc"]
+        guard let urls = try? fm.contentsOfDirectory(
+            at: fontsDir,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            installedFonts = []
+            return
+        }
+        let valid = urls
+            .filter { exts.contains($0.pathExtension.lowercased()) }
+            .sorted { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }
+        installedFonts = valid.map { FontRegistryHelper.inspectAndRegister(url: $0) }
+    }
+
+    func setDefaultFont(_ fileName: String?) {
+        defaultFontFileName = fileName
+        if let fileName {
+            UserDefaults.standard.set(fileName, forKey: "lilas.defaultFontFileName")
+        } else {
+            UserDefaults.standard.removeObject(forKey: "lilas.defaultFontFileName")
+        }
+    }
+
+    func markPlayed(_ game: GameItem) {
+        if let idx = games.firstIndex(where: { $0.id == game.id }) {
+            games[idx].lastPlayedAt = Date()
+            saveCatalog()
+        }
+    }
+
+    func backupSnapshots(for item: GameItem) -> [SaveSnapshotInfo] {
+        let dir = saveBackupsRootDir.appendingPathComponent(item.id.uuidString, isDirectory: true)
+        guard let children = try? fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.isDirectoryKey, .creationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+        return children.compactMap { url -> SaveSnapshotInfo? in
+            let vals = try? url.resourceValues(forKeys: [.isDirectoryKey, .creationDateKey])
+            guard vals?.isDirectory == true else { return nil }
+            let created = vals?.creationDate ?? Date()
+            let size = directorySize(at: url)
+            return SaveSnapshotInfo(
+                id: url.lastPathComponent,
+                name: url.lastPathComponent,
+                url: url,
+                createdAt: created,
+                sizeBytes: size
+            )
+        }
+        .sorted { $0.name > $1.name }
+    }
+
+    func restoreSaveSnapshot(_ snapshot: SaveSnapshotInfo, for item: GameItem) {
+        guard let resolved = resolveGameURL(for: item) else {
+            showToast("无法访问游戏目录，请重新授权。")
+            return
+        }
+        defer { resolved.stopScope() }
+        let saveDir = resolved.url.appendingPathComponent("savedata", isDirectory: true)
+        let rc = LilaSCoreBridge.restoreSaveDir(from: snapshot.url, to: saveDir)
+        showToast(rc == 0 ? "已恢复存档快照（\(snapshot.name)）" : "恢复存档失败（错误码 \(rc)）")
+    }
+
+    private func directorySize(at url: URL) -> Int64 {
+        guard let enumerator = fm.enumerator(
+            at: url,
+            includingPropertiesForKeys: [.fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return 0
+        }
+        var total: Int64 = 0
+        for case let fileURL as URL in enumerator {
+            if let size = try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                total += Int64(size)
+            }
+        }
+        return total
     }
 
     func loadCatalog() {
@@ -111,11 +247,11 @@ final class GameLibraryStore: ObservableObject {
             games[idx].coverRelPath = report.coverRelPath
             games[idx].needsStartupTjs = report.needsStartupTjs
             games[idx].signals = report.signals
-            statusBanner = "已刷新原地目录：\(games[idx].title)（\(report.engineName)）"
+            showToast("已刷新原地目录：\(games[idx].title)（\(report.engineName)）")
         } else {
             let item = makeGameItem(from: report, mode: .inPlaceBookmark, storedPath: pathDisplay, bookmark: bookmark)
             games.insert(item, at: 0)
-            statusBanner = "已原地导入：\(item.title)（\(report.engineName)）"
+            showToast("已原地导入：\(item.title)（\(report.engineName)）")
         }
         saveCatalog()
     }
@@ -144,10 +280,10 @@ final class GameLibraryStore: ObservableObject {
                 let item = makeGameItem(from: report, mode: .managedDocuments, storedPath: relPath, bookmark: nil)
                 games.insert(item, at: 0)
                 saveCatalog()
-                statusBanner = "解压完成（\(count) 个文件）：\(item.title) → \(report.engineName)"
+                showToast("解压完成（\(count) 个文件）：\(item.title) → \(report.engineName)")
             } catch {
                 try? fm.removeItem(at: targetDir)
-                statusBanner = "解压失败：\(error.localizedDescription)"
+                showToast("解压失败：\(error.localizedDescription)")
             }
         }
     }
@@ -189,12 +325,12 @@ final class GameLibraryStore: ObservableObject {
         }
         games.removeAll { $0.id == item.id }
         saveCatalog()
-        statusBanner = deleteManagedFiles ? "已删除游戏与本地文件：\(item.title)" : "已从游戏库移除：\(item.title)"
+        showToast(deleteManagedFiles ? "已删除游戏与本地文件：\(item.title)" : "已从游戏库移除：\(item.title)")
     }
 
     func fixStartupTjs(for item: GameItem) {
         guard let resolved = resolveGameURL(for: item) else {
-            statusBanner = "无法访问游戏目录，请重新授权。"
+            showToast("无法访问游戏目录，请重新授权。")
             return
         }
         defer { resolved.stopScope() }
@@ -204,24 +340,24 @@ final class GameLibraryStore: ObservableObject {
             var copy = item
             copy.needsStartupTjs = false
             updateGame(copy)
-            statusBanner = "已自动补全 startup.tjs：\(item.title)"
+            showToast("已自动补全 startup.tjs：\(item.title)")
         case -6:
-            statusBanner = "目录中已存在 startup.tjs，未覆盖原文件。"
+            showToast("目录中已存在 startup.tjs，未覆盖原文件。")
         default:
-            statusBanner = "写入 startup.tjs 失败（错误码 \(rc)），请确认目录可写。"
+            showToast("写入 startup.tjs 失败（错误码 \(rc)），请确认目录可写。")
         }
     }
 
     func backupSaves(for item: GameItem) {
         guard let resolved = resolveGameURL(for: item) else {
-            statusBanner = "无法访问游戏目录，请重新授权。"
+            showToast("无法访问游戏目录，请重新授权。")
             return
         }
         defer { resolved.stopScope() }
 
         let saveDir = resolved.url.appendingPathComponent("savedata", isDirectory: true)
         guard fm.fileExists(atPath: saveDir.path) else {
-            statusBanner = "当前游戏目录下暂无 savedata 存档目录。"
+            showToast("当前游戏目录下暂无 savedata 存档目录。")
             return
         }
 
@@ -233,7 +369,7 @@ final class GameLibraryStore: ObservableObject {
             .appendingPathComponent(stamp, isDirectory: true)
 
         let rc = LilaSCoreBridge.backupSaveDir(from: saveDir, to: dst)
-        statusBanner = rc == 0 ? "存档快照已备份（\(stamp)）" : "存档备份失败（错误码 \(rc)）"
+        showToast(rc == 0 ? "存档快照已备份（\(stamp)）" : "存档备份失败（错误码 \(rc)）")
     }
 
     private func makeGameItem(
