@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Build compliant BSD/MIT KiriKiri2 (`krkr2.framework`) for iOS arm64 from pinned
+# `engines/manifest.json` entry (Project-Shinkirou/krkr2, zero GPL, zero FMOD).
+#
+# Output:
+#   - ios/Vendor/Frameworks/krkr2.framework/
+#   - out/engines/krkr2-ios-arm64.tar.gz (+ .sha256)
+
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+MANIFEST="${ROOT_DIR}/engines/manifest.json"
+WORK_DIR="${LILAS_ENGINE_WORK_DIR:-${ROOT_DIR}/build/engines/krkr2}"
+SRC_DIR="${WORK_DIR}/src"
+REPORT_DIR="${WORK_DIR}/report"
+OUT_ENGINES_DIR="${ROOT_DIR}/out/engines"
+VENDOR_FW_DIR="${ROOT_DIR}/ios/Vendor/Frameworks"
+
+mkdir -p "${WORK_DIR}" "${OUT_ENGINES_DIR}" "${VENDOR_FW_DIR}"
+
+read -r REPO COMMIT ASSET_NAME < <(python3 -c '
+import json, sys
+m = json.load(open(sys.argv[1], encoding="utf-8"))
+e = next(x for x in m["engines"] if x["id"] == "krkr")
+print(e["repo"], e["commit"], e["asset_name"])
+' "${MANIFEST}")
+
+echo "[krkr2] Repo:   ${REPO}"
+echo "[krkr2] Commit: ${COMMIT}"
+
+if [[ ! -d "${SRC_DIR}/.git" ]]; then
+  echo "[krkr2] Cloning upstream repository with submodules..."
+  git clone --no-checkout "${REPO}" "${SRC_DIR}"
+fi
+
+(
+  cd "${SRC_DIR}"
+  git fetch --depth 1 origin "${COMMIT}" || git fetch origin "${COMMIT}"
+  git checkout --force "${COMMIT}"
+  git submodule sync --recursive
+  git submodule update --init --recursive --depth 1 || git submodule update --init --recursive
+)
+
+echo "[krkr2] Running upstream verified iOS arm64 build (.shinki/core-ci.py)..."
+rm -rf "${REPORT_DIR}"
+mkdir -p "${REPORT_DIR}"
+
+(
+  cd "${SRC_DIR}"
+  python3 -B .shinki/core-ci.py \
+    --target aarch64-apple-ios \
+    --mode signed-input \
+    --out "${REPORT_DIR}"
+)
+
+DYLIB_PATH="$(python3 -c '
+import json, pathlib, sys
+jsonl = pathlib.Path(sys.argv[1]) / "cargo.jsonl"
+dylibs = []
+for line in jsonl.read_text(encoding="utf-8").splitlines():
+    msg = json.loads(line)
+    if msg.get("reason") == "compiler-artifact" and "cdylib" in msg.get("target", {}).get("crate_types", []):
+        dylibs.extend(p for p in msg.get("filenames", []) if p.endswith(".dylib"))
+if len(dylibs) != 1:
+    raise SystemExit(f"Expected 1 cdylib, got: {dylibs}")
+print(dylibs[0])
+' "${REPORT_DIR}")"
+
+echo "[krkr2] Built dylib: ${DYLIB_PATH}"
+xcrun otool -D "${DYLIB_PATH}"
+
+FW_DIR="${VENDOR_FW_DIR}/krkr2.framework"
+rm -rf "${FW_DIR}"
+mkdir -p "${FW_DIR}/cores/krkr2/Resources"
+
+cp "${DYLIB_PATH}" "${FW_DIR}/krkr2"
+chmod 0755 "${FW_DIR}/krkr2"
+
+# NativeOwner.cpp (SHINKI_EMU_STATIC_CORE && __APPLE__) resolves:
+#   module_path.parent_path() / "cores/krkr2/Resources"
+if [[ ! -d "${SRC_DIR}/ui/cocos-studio" ]]; then
+  echo "Expected ui/cocos-studio resources missing in ${SRC_DIR}" >&2
+  exit 1
+fi
+cp -R "${SRC_DIR}/ui/cocos-studio/." "${FW_DIR}/cores/krkr2/Resources/"
+
+# Preserve upstream license notices inside the framework bundle
+cp "${SRC_DIR}/LICENSE" "${FW_DIR}/LICENSE-KRKR2"
+if [[ -f "${SRC_DIR}/MODIFICATIONS.md" ]]; then
+  cp "${SRC_DIR}/MODIFICATIONS.md" "${FW_DIR}/MODIFICATIONS.md"
+fi
+
+cat > "${FW_DIR}/Info.plist" << 'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleExecutable</key>
+    <string>krkr2</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.lilasgal.engine.krkr2</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>krkr2</string>
+    <key>CFBundlePackageType</key>
+    <string>FMWK</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.5.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>MinimumOSVersion</key>
+    <string>16.0</string>
+    <key>CFBundleSupportedPlatforms</key>
+    <array>
+        <string>iPhoneOS</string>
+    </array>
+</dict>
+</plist>
+EOF
+
+echo "[krkr2] Verifying packaged framework..."
+xcrun otool -D "${FW_DIR}/krkr2"
+xcrun nm -gUj "${FW_DIR}/krkr2" | grep -q "^_shinki_emu_query$"
+test -d "${FW_DIR}/cores/krkr2/Resources"
+plutil -lint "${FW_DIR}/Info.plist"
+
+ARCHIVE_PATH="${OUT_ENGINES_DIR}/${ASSET_NAME}"
+rm -f "${ARCHIVE_PATH}" "${ARCHIVE_PATH}.sha256"
+tar -C "${VENDOR_FW_DIR}" -czf "${ARCHIVE_PATH}" krkr2.framework
+shasum -a 256 "${ARCHIVE_PATH}" | tee "${ARCHIVE_PATH}.sha256"
+ls -lh "${ARCHIVE_PATH}"
+echo "[krkr2] SUCCESS: ${ARCHIVE_PATH}"

@@ -35,8 +35,7 @@ struct NativeMetalHostView: UIViewRepresentable {
     var onSurfaceReady: ((UIView, CGSize, CGFloat) -> Void)?
 
     func makeUIView(context: Context) -> NativeMetalLayerUIView {
-        let view = NativeMetalLayerUIView()
-        return view
+        NativeMetalLayerUIView()
     }
 
     func updateUIView(_ uiView: NativeMetalLayerUIView, context: Context) {
@@ -48,17 +47,25 @@ struct NativeMetalHostView: UIViewRepresentable {
     }
 }
 
-/// Mode B host view: Metal renderer uploading RGBA8 CPU frames into a GPU texture
-/// with aspect-fit letterboxing (ready for Stage 3 MetalFX / Anime4K upscaling).
+/// Mode B host view: Metal renderer uploading RGBA8 / BGRA8 CPU frames into a GPU texture
+/// with exact aspect-fit letterboxing and inverse coordinate mapping for touch input.
 final class MetalFrameRenderer: NSObject, MTKViewDelegate {
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
     private var pipelineState: MTLRenderPipelineState?
     private var frameTexture: MTLTexture?
-    private var sourceSize: CGSize = .zero
+    private var texturePixelFormat: MTLPixelFormat = .rgba8Unorm
+    private var forceOpaqueAlpha: Bool = true
+    private var flipYAxis: Bool = false
+
+    private(set) var sourceSize: CGSize = .zero
+    var onFrameTick: ((MetalFrameRenderer) -> Void)?
+    var onDrawableResize: ((CGSize, CGFloat) -> Void)?
 
     struct ViewportUniforms {
         var scale: SIMD2<Float>
+        var alphaMode: UInt32
+        var flipY: UInt32
     }
 
     init?(mtkView: MTKView) {
@@ -93,19 +100,34 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate {
         pipelineState = try? device.makeRenderPipelineState(descriptor: desc)
     }
 
-    func uploadRGBA8Frame(pixels: UnsafeRawPointer, width: Int, height: Int, strideBytes: Int) {
+    func uploadFrame(
+        pixels: UnsafeRawPointer,
+        width: Int,
+        height: Int,
+        strideBytes: Int,
+        isBGRA: Bool = false,
+        forceOpaque: Bool = true,
+        flipY: Bool = false
+    ) {
         guard width > 0, height > 0 else { return }
-        if frameTexture == nil || frameTexture?.width != width || frameTexture?.height != height {
+        let desiredFormat: MTLPixelFormat = isBGRA ? .bgra8Unorm : .rgba8Unorm
+        if frameTexture == nil
+            || frameTexture?.width != width
+            || frameTexture?.height != height
+            || texturePixelFormat != desiredFormat {
             let desc = MTLTextureDescriptor.texture2DDescriptor(
-                pixelFormat: .rgba8Unorm,
+                pixelFormat: desiredFormat,
                 width: width,
                 height: height,
                 mipmapped: false
             )
             desc.usage = [.shaderRead]
             frameTexture = device.makeTexture(descriptor: desc)
+            texturePixelFormat = desiredFormat
             sourceSize = CGSize(width: width, height: height)
         }
+        forceOpaqueAlpha = forceOpaque
+        flipYAxis = flipY
         frameTexture?.replace(
             region: MTLRegionMake2D(0, 0, width, height),
             mipmapLevel: 0,
@@ -114,9 +136,45 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate {
         )
     }
 
-    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+    /// Maps a point in UIKit view points into exact displayed frame pixel coordinates.
+    func mapViewPointToFramePixel(_ point: CGPoint, in viewSize: CGSize) -> CGPoint? {
+        guard sourceSize.width > 0, sourceSize.height > 0,
+              viewSize.width > 0, viewSize.height > 0 else {
+            return nil
+        }
+        let srcAspect = sourceSize.width / sourceSize.height
+        let dstAspect = viewSize.width / viewSize.height
+
+        let renderW: CGFloat
+        let renderH: CGFloat
+        let offsetX: CGFloat
+        let offsetY: CGFloat
+
+        if srcAspect > dstAspect {
+            renderW = viewSize.width
+            renderH = viewSize.width / srcAspect
+            offsetX = 0
+            offsetY = (viewSize.height - renderH) * 0.5
+        } else {
+            renderH = viewSize.height
+            renderW = viewSize.height * srcAspect
+            offsetX = (viewSize.width - renderW) * 0.5
+            offsetY = 0
+        }
+
+        let u = min(max((point.x - offsetX) / renderW, 0), 1)
+        let v = min(max((point.y - offsetY) / renderH, 0), 1)
+        return CGPoint(x: u * sourceSize.width, y: v * sourceSize.height)
+    }
+
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        let scale = view.window?.screen.scale ?? UIScreen.main.scale
+        onDrawableResize?(size, scale)
+    }
 
     func draw(in view: MTKView) {
+        onFrameTick?(self)
+
         guard let drawable = view.currentDrawable,
               let renderPass = view.currentRenderPassDescriptor,
               let cmdBuf = commandQueue.makeCommandBuffer(),
@@ -135,9 +193,14 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate {
             } else {
                 scale.x = srcAspect / dstAspect
             }
-            var uniforms = ViewportUniforms(scale: scale)
+            var uniforms = ViewportUniforms(
+                scale: scale,
+                alphaMode: forceOpaqueAlpha ? 1 : 0,
+                flipY: flipYAxis ? 1 : 0
+            )
             encoder.setRenderPipelineState(pipeline)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 0)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<ViewportUniforms>.stride, index: 0)
             encoder.setFragmentTexture(tex, index: 0)
             encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
@@ -149,19 +212,35 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate {
 }
 
 struct MetalFrameCanvasView: UIViewRepresentable {
+    var onRendererReady: ((MetalFrameRenderer, CGSize, CGFloat) -> Void)?
+    var onFrameTick: ((MetalFrameRenderer) -> Void)?
+    var onDrawableResize: ((CGSize, CGFloat) -> Void)?
+
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> MTKView {
         let view = MTKView()
         view.backgroundColor = .black
         if let renderer = MetalFrameRenderer(mtkView: view) {
+            renderer.onFrameTick = onFrameTick
+            renderer.onDrawableResize = onDrawableResize
             context.coordinator.renderer = renderer
             view.delegate = renderer
+            let scale = UIScreen.main.scale
+            let initialSize = view.drawableSize.width > 0
+                ? view.drawableSize
+                : CGSize(width: UIScreen.main.bounds.width * scale, height: UIScreen.main.bounds.height * scale)
+            DispatchQueue.main.async {
+                onRendererReady?(renderer, initialSize, scale)
+            }
         }
         return view
     }
 
-    func updateUIView(_ uiView: MTKView, context: Context) {}
+    func updateUIView(_ uiView: MTKView, context: Context) {
+        context.coordinator.renderer?.onFrameTick = onFrameTick
+        context.coordinator.renderer?.onDrawableResize = onDrawableResize
+    }
 
     final class Coordinator {
         var renderer: MetalFrameRenderer?

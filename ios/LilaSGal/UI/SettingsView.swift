@@ -29,6 +29,7 @@ struct SettingsView: View {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 20) {
                         appearanceCard
+                        bundledEnginesCard
                         fontWorkshopCard
                         localizationCard
                         gesturesGuideCard
@@ -141,6 +142,46 @@ struct SettingsView: View {
             }
         }
         .clipShape(shape)
+    }
+
+    // MARK: - 1b. Bundled Dynamic Engine Frameworks
+
+    private var bundledEnginesCard: some View {
+        settingsCard(title: "内置运行引擎", subtitle: "每个引擎独立隔离为嵌入式 .framework，按需动态加载") {
+            VStack(spacing: 11) {
+                ForEach(Array(EngineRegistry.allDescriptors.enumerated()), id: \.element.id) { idx, eng in
+                    if idx > 0 {
+                        Divider().opacity(0.30)
+                    }
+                    HStack(spacing: 10) {
+                        Circle()
+                            .fill(eng.isInstalled ? Color.green : Color.secondary.opacity(0.35))
+                            .frame(width: 8, height: 8)
+                            .shadow(color: eng.isInstalled ? .green.opacity(0.6) : .clear, radius: 4)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(eng.displayName)
+                                .font(.subheadline.weight(.medium))
+                            Text(eng.licenseSummary)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        Text(eng.isInstalled ? "已内置就绪" : "规划中")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(eng.isInstalled ? Color.green : .secondary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(
+                                (eng.isInstalled ? Color.green : Color.secondary).opacity(0.14),
+                                in: Capsule()
+                            )
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - 2. Live Chinese Font Workshop (Galgame Dialogue Preview)

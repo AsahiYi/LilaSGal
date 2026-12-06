@@ -23,99 +23,130 @@ struct TyranoWebPlayerView: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
 
-/// Full-screen minimalist gesture overlay:
-/// - 1-finger tap: advance / primary click
-/// - 2-finger tap: right-click (game menu)
-/// - 2-finger vertical drag: mouse wheel (backlog)
-/// - 3-finger tap: open LilaSGal in-game control menu
-struct MinimalGestureCaptureView: UIViewRepresentable {
-    var onPrimaryTap: (CGPoint) -> Void
-    var onSecondaryTap: (CGPoint) -> Void
-    var onWheelDelta: (CGFloat) -> Void
-    var onOpenMenu: () -> Void
+/// Interactive touch & gesture overlay:
+/// - 1-finger touch down / drag / up -> real primary pointer (click, hover, drag sliders)
+/// - 2-finger tap -> secondary click (right-click game menu)
+/// - 2-finger vertical drag -> mouse wheel (backlog scroll)
+/// - 3-finger tap -> open LilaSGal in-game control menu
+final class TouchOverlayUIView: UIView {
+    var onPrimaryDown: ((CGPoint, CGSize) -> Void)?
+    var onPrimaryMove: ((CGPoint, CGSize) -> Void)?
+    var onPrimaryUp: ((CGPoint, CGSize) -> Void)?
+    var onPrimaryCancel: (() -> Void)?
+    var onSecondaryTap: ((CGPoint, CGSize) -> Void)?
+    var onWheelDelta: ((CGFloat, CGPoint, CGSize) -> Void)?
+    var onOpenMenu: (() -> Void)?
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(
-            onPrimaryTap: onPrimaryTap,
-            onSecondaryTap: onSecondaryTap,
-            onWheelDelta: onWheelDelta,
-            onOpenMenu: onOpenMenu
-        )
-    }
+    private var activeSingleTouch: UITouch?
+    private var lastPanY: CGFloat = 0
 
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        view.backgroundColor = .clear
-        view.isMultipleTouchEnabled = true
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isMultipleTouchEnabled = true
 
-        let tap1 = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap1(_:)))
-        tap1.numberOfTouchesRequired = 1
-
-        let tap2 = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap2(_:)))
+        let tap2 = UITapGestureRecognizer(target: self, action: #selector(handleTap2(_:)))
         tap2.numberOfTouchesRequired = 2
+        tap2.cancelsTouchesInView = true
 
-        let tap3 = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap3(_:)))
+        let tap3 = UITapGestureRecognizer(target: self, action: #selector(handleTap3(_:)))
         tap3.numberOfTouchesRequired = 3
+        tap3.cancelsTouchesInView = true
 
-        let pan2 = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan2(_:)))
+        let pan2 = UIPanGestureRecognizer(target: self, action: #selector(handlePan2(_:)))
         pan2.minimumNumberOfTouches = 2
         pan2.maximumNumberOfTouches = 2
+        pan2.cancelsTouchesInView = true
 
-        tap1.require(toFail: tap2)
         tap2.require(toFail: tap3)
+        addGestureRecognizer(tap2)
+        addGestureRecognizer(tap3)
+        addGestureRecognizer(pan2)
+    }
 
-        view.addGestureRecognizer(tap1)
-        view.addGestureRecognizer(tap2)
-        view.addGestureRecognizer(tap3)
-        view.addGestureRecognizer(pan2)
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let allCount = event?.allTouches?.count ?? touches.count
+        if allCount > 1 {
+            if activeSingleTouch != nil {
+                activeSingleTouch = nil
+                onPrimaryCancel?()
+            }
+            return
+        }
+        guard let touch = touches.first else { return }
+        activeSingleTouch = touch
+        onPrimaryDown?(touch.location(in: self), bounds.size)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let tracked = activeSingleTouch, touches.contains(tracked) else { return }
+        onPrimaryMove?(tracked.location(in: self), bounds.size)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let tracked = activeSingleTouch, touches.contains(tracked) else { return }
+        activeSingleTouch = nil
+        onPrimaryUp?(tracked.location(in: self), bounds.size)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard activeSingleTouch != nil else { return }
+        activeSingleTouch = nil
+        onPrimaryCancel?()
+    }
+
+    @objc private func handleTap2(_ g: UITapGestureRecognizer) {
+        onSecondaryTap?(g.location(in: self), bounds.size)
+    }
+
+    @objc private func handleTap3(_ g: UITapGestureRecognizer) {
+        onOpenMenu?()
+    }
+
+    @objc private func handlePan2(_ g: UIPanGestureRecognizer) {
+        let y = g.translation(in: self).y
+        if g.state == .began {
+            lastPanY = y
+        } else if g.state == .changed {
+            let dy = y - lastPanY
+            if abs(dy) >= 16 {
+                onWheelDelta?(dy, g.location(in: self), bounds.size)
+                lastPanY = y
+            }
+        }
+    }
+}
+
+struct MinimalGestureCaptureView: UIViewRepresentable {
+    var onPrimaryDown: (CGPoint, CGSize) -> Void
+    var onPrimaryMove: (CGPoint, CGSize) -> Void
+    var onPrimaryUp: (CGPoint, CGSize) -> Void
+    var onPrimaryCancel: () -> Void
+    var onSecondaryTap: (CGPoint, CGSize) -> Void
+    var onWheelDelta: (CGFloat, CGPoint, CGSize) -> Void
+    var onOpenMenu: () -> Void
+
+    func makeUIView(context: Context) -> TouchOverlayUIView {
+        let view = TouchOverlayUIView()
+        applyCallbacks(to: view)
         return view
     }
 
-    func updateUIView(_ uiView: UIView, context: Context) {}
+    func updateUIView(_ uiView: TouchOverlayUIView, context: Context) {
+        applyCallbacks(to: uiView)
+    }
 
-    final class Coordinator: NSObject {
-        let onPrimaryTap: (CGPoint) -> Void
-        let onSecondaryTap: (CGPoint) -> Void
-        let onWheelDelta: (CGFloat) -> Void
-        let onOpenMenu: () -> Void
-        private var lastPanY: CGFloat = 0
-
-        init(
-            onPrimaryTap: @escaping (CGPoint) -> Void,
-            onSecondaryTap: @escaping (CGPoint) -> Void,
-            onWheelDelta: @escaping (CGFloat) -> Void,
-            onOpenMenu: @escaping () -> Void
-        ) {
-            self.onPrimaryTap = onPrimaryTap
-            self.onSecondaryTap = onSecondaryTap
-            self.onWheelDelta = onWheelDelta
-            self.onOpenMenu = onOpenMenu
-        }
-
-        @objc func handleTap1(_ g: UITapGestureRecognizer) {
-            onPrimaryTap(g.location(in: g.view))
-        }
-
-        @objc func handleTap2(_ g: UITapGestureRecognizer) {
-            onSecondaryTap(g.location(in: g.view))
-        }
-
-        @objc func handleTap3(_ g: UITapGestureRecognizer) {
-            onOpenMenu()
-        }
-
-        @objc func handlePan2(_ g: UIPanGestureRecognizer) {
-            let y = g.translation(in: g.view).y
-            if g.state == .began {
-                lastPanY = y
-            } else if g.state == .changed {
-                let dy = y - lastPanY
-                if abs(dy) >= 18 {
-                    onWheelDelta(dy)
-                    lastPanY = y
-                }
-            }
-        }
+    private func applyCallbacks(to view: TouchOverlayUIView) {
+        view.onPrimaryDown = onPrimaryDown
+        view.onPrimaryMove = onPrimaryMove
+        view.onPrimaryUp = onPrimaryUp
+        view.onPrimaryCancel = onPrimaryCancel
+        view.onSecondaryTap = onSecondaryTap
+        view.onWheelDelta = onWheelDelta
+        view.onOpenMenu = onOpenMenu
     }
 }
 
@@ -123,11 +154,23 @@ struct PlayerContainerView: View {
     let game: GameItem
     @ObservedObject var store: GameLibraryStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
+    @StateObject private var shinkiSession = ShinkiEngineSession()
+    @State private var metalRenderer: MetalFrameRenderer?
     @State private var showInGameMenu = false
     @State private var resolvedRootURL: URL?
     @State private var stopScopeHandler: (() -> Void)?
     @State private var lastGestureHint: String = "三指轻点呼出菜单"
+    @State private var hasStartedEngine = false
+
+    private var bundledDescriptor: BundledEngineDescriptor? {
+        EngineRegistry.descriptor(for: game.engineId)
+    }
+
+    private var usesLiveShinkiCore: Bool {
+        game.renderMode != .webview && (bundledDescriptor?.isInstalled == true)
+    }
 
     var body: some View {
         ZStack {
@@ -153,23 +196,58 @@ struct PlayerContainerView: View {
                 .padding()
             }
 
-            // For Mode A / B, capture full-screen minimalist gestures on top of canvas
+            // Full-screen touch & minimalist gesture overlay for Mode A / B
             if game.renderMode != .webview {
                 MinimalGestureCaptureView(
-                    onPrimaryTap: { pt in
+                    onPrimaryDown: { pt, viewSize in
+                        lastGestureHint = "左键按下 (\(Int(pt.x)), \(Int(pt.y)))"
+                        if let fp = mappedPixel(pt, in: viewSize) {
+                            shinkiSession.sendPointerMove(framePixel: fp)
+                            shinkiSession.sendPointerButton(framePixel: fp, secondary: false, pressed: true)
+                        }
+                    },
+                    onPrimaryMove: { pt, viewSize in
+                        if let fp = mappedPixel(pt, in: viewSize) {
+                            shinkiSession.sendPointerMove(framePixel: fp)
+                        }
+                    },
+                    onPrimaryUp: { pt, viewSize in
                         lastGestureHint = "左键推进 (\(Int(pt.x)), \(Int(pt.y)))"
+                        if let fp = mappedPixel(pt, in: viewSize) {
+                            shinkiSession.sendPointerMove(framePixel: fp)
+                            shinkiSession.sendPointerButton(framePixel: fp, secondary: false, pressed: false)
+                        }
                     },
-                    onSecondaryTap: { _ in
+                    onPrimaryCancel: {
+                        shinkiSession.sendPointerCancel(secondary: false)
+                    },
+                    onSecondaryTap: { pt, viewSize in
+                        LilaSHaptics.light()
                         lastGestureHint = "右键菜单"
+                        if let fp = mappedPixel(pt, in: viewSize) {
+                            shinkiSession.sendPointerMove(framePixel: fp)
+                            shinkiSession.sendPointerButton(framePixel: fp, secondary: true, pressed: true)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.045) {
+                                shinkiSession.sendPointerButton(framePixel: fp, secondary: true, pressed: false)
+                            }
+                        }
                     },
-                    onWheelDelta: { dy in
+                    onWheelDelta: { dy, pt, viewSize in
                         lastGestureHint = dy > 0 ? "滚轮向上（历史记录）" : "滚轮向下"
+                        let fp = mappedPixel(pt, in: viewSize) ?? .zero
+                        shinkiSession.sendWheel(deltaLines: dy > 0 ? 1.0 : -1.0, framePixel: fp)
                     },
                     onOpenMenu: {
+                        LilaSHaptics.light()
                         showInGameMenu = true
                     }
                 )
                 .ignoresSafeArea()
+            }
+
+            // Live engine status overlays (loading / failed / finished)
+            if usesLiveShinkiCore {
+                liveEngineOverlay
             }
 
             // Discreet Liquid Glass corner trigger fallback (always reachable even in WebView mode)
@@ -199,11 +277,54 @@ struct PlayerContainerView: View {
             if let resolved = store.resolveGameURL(for: game) {
                 resolvedRootURL = resolved.url
                 stopScopeHandler = resolved.stopScope
+                if game.engineId == "krkr" && game.needsStartupTjs {
+                    _ = LilaSCoreBridge.ensureStartupTjs(at: resolved.url)
+                }
             }
         }
         .onDisappear {
+            shinkiSession.stop()
             stopScopeHandler?()
             stopScopeHandler = nil
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            guard usesLiveShinkiCore else { return }
+            switch newPhase {
+            case .active:
+                shinkiSession.setPaused(false)
+            case .inactive, .background:
+                shinkiSession.setPaused(true)
+            @unknown default:
+                break
+            }
+        }
+        .onChange(of: showInGameMenu) { _, showing in
+            if usesLiveShinkiCore {
+                shinkiSession.setPaused(showing)
+            }
+        }
+        .alert(
+            shinkiSession.activeModal?.title ?? "游戏提示",
+            isPresented: Binding(
+                get: { shinkiSession.activeModal != nil },
+                set: { isPresented in
+                    if !isPresented, let first = shinkiSession.activeModal?.buttons.first {
+                        shinkiSession.answerModal(buttonId: first.id)
+                    }
+                }
+            )
+        ) {
+            if let modal = shinkiSession.activeModal {
+                ForEach(modal.buttons) { btn in
+                    Button(btn.label) {
+                        shinkiSession.answerModal(buttonId: btn.id)
+                    }
+                }
+            }
+        } message: {
+            if let modal = shinkiSession.activeModal {
+                Text(modal.message)
+            }
         }
         .sheet(isPresented: $showInGameMenu) {
             inGameControlSheet
@@ -211,42 +332,140 @@ struct PlayerContainerView: View {
     }
 
     @ViewBuilder
+    private var liveEngineOverlay: some View {
+        switch shinkiSession.phase {
+        case .idle, .loading(let msg):
+            VStack(spacing: 14) {
+                ProgressView()
+                    .controlSize(.large)
+                    .tint(LilaSTheme.lilacBright)
+                Text(msg.isEmpty ? "正在启动游戏引擎…" : msg)
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
+                Text(game.title)
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.72))
+                    .lineLimit(2)
+            }
+            .padding(.horizontal, 28)
+            .padding(.vertical, 24)
+            .lilasGlassCard(cornerRadius: 26)
+            .allowsHitTesting(false)
+
+        case .failed(let reason):
+            VStack(spacing: 14) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.largeTitle)
+                    .foregroundStyle(.orange)
+                Text("引擎启动遇到问题")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                Text(reason)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.white.opacity(0.82))
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 320)
+                HStack(spacing: 12) {
+                    if game.engineId == "krkr" {
+                        Button("补全 startup.tjs") {
+                            store.fixStartupTjs(for: game)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    Button("返回游戏库") {
+                        shinkiSession.stop()
+                        dismiss()
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+            .padding(24)
+            .lilasGlassCard(cornerRadius: 26)
+            .padding(.horizontal, 24)
+
+        case .finished:
+            VStack(spacing: 14) {
+                Text("游戏已结束")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                Button("返回游戏库") {
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .padding(24)
+            .lilasGlassCard(cornerRadius: 24)
+
+        case .running, .paused:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
     private func playerSurface(rootURL: URL) -> some View {
-        switch game.renderMode {
-        case .webview:
+        if game.renderMode == .webview {
             let entry = game.entryFile.isEmpty ? "index.html" : game.entryFile
             TyranoWebPlayerView(
                 entryURL: rootURL.appendingPathComponent(entry),
                 readAccessRoot: rootURL
             )
             .ignoresSafeArea()
-
-        case .nativeView:
-            ZStack {
-                NativeMetalHostView()
-                    .ignoresSafeArea()
-                stagePlaceholderOverlay(
-                    badge: "Mode A · CAMetalLayer 直绘就绪",
-                    note: "阶段 1 接入 \(game.engineName) Framework 后将直接在此视图输出游戏画面与音频。"
-                )
-            }
-
-        case .cpuRgba8:
-            ZStack {
-                MetalFrameCanvasView()
-                    .ignoresSafeArea()
-                stagePlaceholderOverlay(
-                    badge: "Mode B · Metal 帧画布就绪",
-                    note: "阶段 1/2 接入 \(game.engineName) Framework 后将通过 Metal 纹理管线实时绘制。"
-                )
-            }
-
-        case .unknown:
-            stagePlaceholderOverlay(
-                badge: "未识别引擎",
-                note: "当前目录未匹配到已知引擎文件头，请确认已选择游戏根目录。"
+        } else if let desc = bundledDescriptor, desc.isInstalled, let binURL = desc.binaryURL {
+            MetalFrameCanvasView(
+                onRendererReady: { renderer, initialSize, scale in
+                    metalRenderer = renderer
+                    if !hasStartedEngine {
+                        hasStartedEngine = true
+                        shinkiSession.start(
+                            frameworkName: desc.frameworkName,
+                            binaryURL: binURL,
+                            gameRootURL: rootURL,
+                            drawableSize: initialSize,
+                            scaleFactor: scale
+                        )
+                    }
+                },
+                onFrameTick: { renderer in
+                    shinkiSession.pollAndUploadFrame(into: renderer)
+                },
+                onDrawableResize: { newSize, scale in
+                    shinkiSession.updateDrawableSize(newSize, scaleFactor: scale)
+                }
             )
+            .ignoresSafeArea()
+        } else {
+            switch game.renderMode {
+            case .nativeView:
+                ZStack {
+                    NativeMetalHostView()
+                        .ignoresSafeArea()
+                    stagePlaceholderOverlay(
+                        badge: "Mode A · CAMetalLayer 直绘就绪",
+                        note: "此包暂未内置 \(game.engineName) 引擎框架，等待对应 .framework 构建完成后即可直接运行。"
+                    )
+                }
+
+            case .cpuRgba8:
+                ZStack {
+                    MetalFrameCanvasView()
+                        .ignoresSafeArea()
+                    stagePlaceholderOverlay(
+                        badge: "Mode B · Metal 帧画布就绪",
+                        note: "此包暂未内置 \(game.engineName) 引擎框架，等待对应 .framework 构建完成后即可直接运行。"
+                    )
+                }
+
+            case .unknown, .webview:
+                stagePlaceholderOverlay(
+                    badge: "未识别引擎",
+                    note: "当前目录未匹配到已知引擎文件头，请确认已选择游戏根目录。"
+                )
+            }
         }
+    }
+
+    private func mappedPixel(_ pt: CGPoint, in viewSize: CGSize) -> CGPoint? {
+        metalRenderer?.mapViewPointToFramePixel(pt, in: viewSize)
     }
 
     private func stagePlaceholderOverlay(badge: String, note: String) -> some View {
@@ -290,9 +509,9 @@ struct PlayerContainerView: View {
         NavigationStack {
             List {
                 Section("当前会话") {
-                    LabeledContent("游戏", value: game.title)
+                    LabeledContent("游戏", value: shinkiSession.windowTitle.isEmpty ? game.title : shinkiSession.windowTitle)
                     LabeledContent("识别引擎", value: game.engineName)
-                    LabeledContent("渲染模式", value: game.renderMode.label)
+                    LabeledContent("渲染模式", value: usesLiveShinkiCore ? "Metal 实机渲染（运行中）" : game.renderMode.label)
                     LabeledContent("文本编码", value: game.encoding.displayName)
                 }
 
@@ -312,7 +531,7 @@ struct PlayerContainerView: View {
                 }
 
                 Section("极简全屏手势说明") {
-                    LabeledContent("单指轻点", value: "推进剧情 / 左键点击")
+                    LabeledContent("单指轻点 / 滑动", value: "左键点击 / 推进剧情 / 拖拽")
                     LabeledContent("双指轻点", value: "右键菜单")
                     LabeledContent("双指上下滑", value: "鼠标滚轮 / 查看历史记录")
                     LabeledContent("三指轻点", value: "呼出本控制面板")
@@ -321,6 +540,7 @@ struct PlayerContainerView: View {
                 Section {
                     Button(role: .destructive) {
                         showInGameMenu = false
+                        shinkiSession.stop()
                         dismiss()
                     } label: {
                         Label("退出当前游戏", systemImage: "rectangle.portrait.and.arrow.right")

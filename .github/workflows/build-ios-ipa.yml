@@ -58,6 +58,32 @@ jobs:
           xcodebuild -version
           xcodegen --version
 
+      - name: Fetch prebuilt iOS engine frameworks (engines-v1)
+        if: (inputs.mode || 'device') == 'device'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p out/engines ios/Vendor/Frameworks
+          if gh release view engines-v1 >/dev/null 2>&1; then
+            python3 -c '
+          import json
+          m = json.load(open("engines/manifest.json", encoding="utf-8"))
+          for e in m["engines"]:
+              if e.get("enabled"):
+                  print(e["asset_name"])
+          ' | while IFS= read -r asset; do
+              echo "Fetching engine asset: ${asset}"
+              if gh release download engines-v1 -p "${asset}" -D out/engines --clobber; then
+                tar -xzf "out/engines/${asset}" -C ios/Vendor/Frameworks
+              else
+                echo "Note: ${asset} not published in engines-v1 yet; building shell without it."
+              fi
+            done
+          else
+            echo "Note: engines-v1 release not created yet; building shell without embedded engines."
+          fi
+          ls -la ios/Vendor/Frameworks || true
+
       - name: Build LilaSGal iOS
         run: |
           chmod +x scripts/build_rust_ios.sh scripts/build_ipa_macos.sh

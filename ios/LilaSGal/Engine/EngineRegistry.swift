@@ -1,0 +1,110 @@
+import Foundation
+
+struct BundledEngineDescriptor: Identifiable, Hashable {
+    let engineId: String
+    let frameworkName: String
+    let displayName: String
+    let licenseSummary: String
+    let isInstalled: Bool
+    let binaryURL: URL?
+
+    var id: String { engineId }
+}
+
+/// Discovers compliant embedded dynamic engine frameworks inside `LilaSGal.app/Frameworks/`.
+enum EngineRegistry {
+    private struct KnownEngine {
+        let engineId: String
+        let frameworkName: String
+        let displayName: String
+        let licenseSummary: String
+    }
+
+    private static let knownEngines: [KnownEngine] = [
+        KnownEngine(
+            engineId: "krkr",
+            frameworkName: "krkr2",
+            displayName: "KiriKiri2 (吉里吉里)",
+            licenseSummary: "BSD / MIT / Apache-2.0"
+        ),
+        KnownEngine(
+            engineId: "siglus",
+            frameworkName: "siglus_rs",
+            displayName: "Siglus / RealLive / AVG32",
+            licenseSummary: "MPL-2.0"
+        ),
+        KnownEngine(
+            engineId: "ethornell",
+            frameworkName: "ethornell_rs",
+            displayName: "BGI / Ethornell",
+            licenseSummary: "MPL-2.0"
+        ),
+        KnownEngine(
+            engineId: "fvp",
+            frameworkName: "rfvp",
+            displayName: "FVP / Favorite",
+            licenseSummary: "MPL-2.0"
+        ),
+        KnownEngine(
+            engineId: "softpal",
+            frameworkName: "sena_rs",
+            displayName: "SoftPAL (Sena)",
+            licenseSummary: "MPL-2.0"
+        ),
+    ]
+
+    static func frameworkBinaryURL(named frameworkName: String) -> URL? {
+        guard let fwRoot = Bundle.main.privateFrameworksURL else { return nil }
+        let candidate = fwRoot
+            .appendingPathComponent("\(frameworkName).framework", isDirectory: true)
+            .appendingPathComponent(frameworkName, isDirectory: false)
+        return FileManager.default.fileExists(atPath: candidate.path) ? candidate : nil
+    }
+
+    static func frameworkName(for engineId: String) -> String? {
+        switch engineId {
+        case "krkr":
+            return "krkr2"
+        case "siglus", "reallive", "avg32", "uk2":
+            return "siglus_rs"
+        case "ethornell":
+            return "ethornell_rs"
+        case "fvp":
+            return "rfvp"
+        case "softpal":
+            return "sena_rs"
+        default:
+            return nil
+        }
+    }
+
+    static func descriptor(for engineId: String) -> BundledEngineDescriptor? {
+        guard let fwName = frameworkName(for: engineId),
+              let entry = knownEngines.first(where: { $0.frameworkName == fwName }) else {
+            return nil
+        }
+        let url = frameworkBinaryURL(named: entry.frameworkName)
+        return BundledEngineDescriptor(
+            engineId: entry.engineId,
+            frameworkName: entry.frameworkName,
+            displayName: entry.displayName,
+            licenseSummary: entry.licenseSummary,
+            isInstalled: url != nil,
+            binaryURL: url
+        )
+    }
+
+    static var allDescriptors: [BundledEngineDescriptor] {
+        knownEngines.map { entry in
+            let url = frameworkBinaryURL(named: entry.frameworkName)
+            return BundledEngineDescriptor(
+                engineId: entry.engineId,
+                frameworkName: entry.frameworkName,
+                displayName: entry.displayName,
+                licenseSummary: entry.licenseSummary,
+                isInstalled: url != nil,
+                binaryURL: url
+            )
+        }
+    }
+}

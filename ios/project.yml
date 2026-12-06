@@ -27,6 +27,7 @@ targets:
         excludes:
           - "Info.plist"
           - "LilaSGal-Bridging-Header.h"
+          - "Engine/shinki_emu_abi_v3.h"
     dependencies:
       - framework: Vendor/LilaSCore.xcframework
         embed: false

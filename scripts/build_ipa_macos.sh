@@ -72,11 +72,25 @@ if [[ "${MODE}" == "device" ]]; then
   /usr/libexec/PlistBuddy -c "Print :UIFileSharingEnabled" "${APP_PATH}/Info.plist" || true
   /usr/libexec/PlistBuddy -c "Print :LSSupportsOpeningDocumentsInPlace" "${APP_PATH}/Info.plist" || true
 
-  echo "[4/4] Packaging unsigned IPA..."
+  echo "[4/4] Embedding engine frameworks (if present) and packaging unsigned IPA..."
   STAGE_DIR="${BUILD_DIR}/ipa_stage"
   rm -rf "${STAGE_DIR}"
   mkdir -p "${STAGE_DIR}/Payload"
   cp -R "${APP_PATH}" "${STAGE_DIR}/Payload/"
+
+  FW_SRC_DIR="${IOS_DIR}/Vendor/Frameworks"
+  if [[ -d "${FW_SRC_DIR}" ]]; then
+    shopt -s nullglob
+    FW_LIST=("${FW_SRC_DIR}"/*.framework)
+    shopt -u nullglob
+    if [[ "${#FW_LIST[@]}" -gt 0 ]]; then
+      mkdir -p "${STAGE_DIR}/Payload/LilaSGal.app/Frameworks"
+      for fw in "${FW_LIST[@]}"; do
+        echo "  Embedding $(basename "${fw}") into LilaSGal.app/Frameworks/"
+        cp -R "${fw}" "${STAGE_DIR}/Payload/LilaSGal.app/Frameworks/"
+      done
+    fi
+  fi
 
   IPA_PATH="${OUT_DIR}/LilaSGal-unsigned.ipa"
   rm -f "${IPA_PATH}" "${IPA_PATH}.sha256"

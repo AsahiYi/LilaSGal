@@ -1,0 +1,90 @@
+{
+  "schema": "lilasgal.engines.manifest.v1",
+  "policy": {
+    "zero_gpl": true,
+    "allowed_licenses": [
+      "MIT",
+      "Apache-2.0",
+      "BSD-2-Clause",
+      "BSD-3-Clause",
+      "ISC",
+      "MPL-2.0",
+      "LicenseRef-KiriKiri2"
+    ],
+    "ios_isolation": "embedded_dynamic_framework_dlopen"
+  },
+  "release_tag": "engines-v1",
+  "engines": [
+    {
+      "id": "krkr",
+      "framework_name": "krkr2",
+      "display_name": "KiriKiri2 (krkr2)",
+      "abi": "shinki_v3",
+      "render_mode": "cpu_rgba8",
+      "license": "(MIT OR Apache-2.0) AND LicenseRef-KiriKiri2",
+      "repo": "https://github.com/Project-Shinkirou/krkr2",
+      "branch": "shinki",
+      "commit": "70a2b754632018df93fd5178356aa0c86155f829",
+      "upstream_repo": "https://github.com/2468785842/krkr2",
+      "upstream_commit": "dca7264572a63e753c1b07ca7053513d1751ce70",
+      "asset_name": "krkr2-ios-arm64.tar.gz",
+      "enabled": true
+    },
+    {
+      "id": "siglus",
+      "framework_name": "siglus_rs",
+      "display_name": "Siglus / RealLive / AVG32 / UK2",
+      "abi": "shinki_v3",
+      "render_mode": "cpu_rgba8",
+      "license": "MPL-2.0",
+      "repo": "https://github.com/Project-Shinkirou/siglus_rs",
+      "branch": "shinki-cjk-glyph-fallback",
+      "commit": "ee321092e0e6d84759266957f7e20ac75cc59a76",
+      "upstream_repo": "https://github.com/xmoezzz/siglus_rs",
+      "asset_name": "siglus_rs-ios-arm64.tar.gz",
+      "enabled": false
+    },
+    {
+      "id": "ethornell",
+      "framework_name": "ethornell_rs",
+      "display_name": "BGI / Ethornell",
+      "abi": "shinki_v3",
+      "render_mode": "cpu_rgba8",
+      "license": "MPL-2.0",
+      "repo": "https://github.com/Project-Shinkirou/ethornell-rs",
+      "branch": "shinki-upstream-3ee43dab",
+      "commit": "455b1834aa24c84ac65873f8b29413d146fc1489",
+      "upstream_repo": "https://github.com/xmoezzz/ethornell-rs",
+      "asset_name": "ethornell_rs-ios-arm64.tar.gz",
+      "enabled": false
+    },
+    {
+      "id": "fvp",
+      "framework_name": "rfvp",
+      "display_name": "FVP / Favorite (RFVP)",
+      "abi": "shinki_v3",
+      "render_mode": "cpu_rgba8",
+      "license": "MPL-2.0",
+      "repo": "https://github.com/Project-Shinkirou/rfvp",
+      "branch": "fix/sakura-font",
+      "commit": "1397b5179737c5e0865d6c464adcafb292f4f3d8",
+      "upstream_repo": "https://github.com/xmoezzz/rfvp",
+      "asset_name": "rfvp-ios-arm64.tar.gz",
+      "enabled": false
+    },
+    {
+      "id": "softpal",
+      "framework_name": "sena_rs",
+      "display_name": "SoftPAL (Sena)",
+      "abi": "shinki_v3",
+      "render_mode": "cpu_rgba8",
+      "license": "MPL-2.0",
+      "repo": "https://github.com/Project-Shinkirou/sena-rs",
+      "branch": "shinki-save-policy",
+      "commit": "14fe06270708a2db77d80af063312f10b8e5523c",
+      "upstream_repo": "https://github.com/xmoezzz/sena-rs",
+      "asset_name": "sena_rs-ios-arm64.tar.gz",
+      "enabled": false
+    }
+  ]
+}
