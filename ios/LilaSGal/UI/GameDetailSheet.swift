@@ -39,6 +39,10 @@ struct GameDetailSheet: View {
                                 infoRow("渲染管线", game.renderMode.label)
                                 Divider().opacity(0.35)
                                 infoRow("导入方式", game.importMode.badgeText)
+                                if game.playSeconds > 0 {
+                                    Divider().opacity(0.35)
+                                    infoRow("累计游玩", formattedPlayDuration(game.playSeconds))
+                                }
                                 if !game.entryFile.isEmpty {
                                     Divider().opacity(0.35)
                                     infoRow("入口文件", game.entryFile, monospaced: true)
@@ -359,5 +363,14 @@ struct GameDetailSheet: View {
                 .font(monospaced ? .caption.monospaced() : .subheadline.weight(.medium))
                 .multilineTextAlignment(.trailing)
         }
+    }
+
+    private func formattedPlayDuration(_ totalSeconds: Int) -> String {
+        let hours = totalSeconds / 3600
+        let minutes = (totalSeconds % 3600) / 60
+        if hours > 0 {
+            return "\(hours) 小时 \(minutes) 分钟"
+        }
+        return "\(max(1, minutes)) 分钟"
     }
 }

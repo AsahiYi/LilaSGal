@@ -1,0 +1,114 @@
+name: Build Stage 1 Rust iOS Engine Frameworks
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "engines/manifest.json"
+      - "scripts/build_shinki_rust_engine_ios.sh"
+      - ".github/workflows/build-engines-rust.yml"
+
+jobs:
+  build-rust-engine:
+    runs-on: macos-15
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        engine:
+          - siglus
+          - ethornell
+          - fvp
+          - softpal
+
+    steps:
+      - name: Checkout LilaSGal
+        uses: actions/checkout@v4
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Install lightweight native build helpers
+        run: |
+          brew install ninja pkgconf nasm yasm || true
+
+      - name: Cache Cargo registry & engine target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            build/engines/${{ matrix.engine }}/cargo-target
+          key: ${{ runner.os }}-engine-${{ matrix.engine }}-${{ hashFiles('engines/manifest.json') }}
+          restore-keys: |
+            ${{ runner.os }}-engine-${{ matrix.engine }}-
+
+      - name: Build ${{ matrix.engine }} iOS arm64 framework
+        run: |
+          chmod +x scripts/build_shinki_rust_engine_ios.sh
+          ./scripts/build_shinki_rust_engine_ios.sh "${{ matrix.engine }}"
+
+      - name: Upload built framework archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-ios-${{ matrix.engine }}
+          path: |
+            out/engines/*.tar.gz
+            out/engines/*.sha256
+          retention-days: 14
+
+  publish-engines:
+    needs: [build-rust-engine]
+    if: always() && (needs.build-rust-engine.result == 'success' || needs.build-rust-engine.result == 'failure')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+
+    steps:
+      - name: Checkout LilaSGal
+        uses: actions/checkout@v4
+
+      - name: Download all built engine archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: engine-ios-*
+          path: staged-engines
+          merge-multiple: true
+
+      - name: Upload engine frameworks to engines-v1 release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          shopt -s nullglob
+          FILES=(staged-engines/*.tar.gz staged-engines/*.sha256)
+          if [[ "${#FILES[@]}" -eq 0 ]]; then
+            echo "No engine archives were produced." >&2
+            exit 1
+          fi
+          ls -lh "${FILES[@]}"
+          TAG="engines-v1"
+          NOTES="Prebuilt compliant iOS arm64 engine frameworks (MIT / Apache-2.0 / BSD / MPL-2.0, zero GPL). Updated from commit ${GITHUB_SHA:0:7}."
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${FILES[@]}" --clobber
+            gh release edit "${TAG}" \
+              --title "LilaSGal Engine Frameworks (engines-v1)" \
+              --notes "${NOTES}" \
+              --prerelease
+          else
+            gh release create "${TAG}" "${FILES[@]}" \
+              --title "LilaSGal Engine Frameworks (engines-v1)" \
+              --notes "${NOTES}" \
+              --prerelease \
+              --target "${GITHUB_SHA}"
+          fi
+
+      - name: Trigger fresh multi-engine LilaSGal iOS IPA build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run build-ios-ipa.yml -f mode=device

@@ -38,11 +38,11 @@
       "render_mode": "cpu_rgba8",
       "license": "MPL-2.0",
       "repo": "https://github.com/Project-Shinkirou/siglus_rs",
-      "branch": "shinki-cjk-glyph-fallback",
-      "commit": "ee321092e0e6d84759266957f7e20ac75cc59a76",
+      "branch": "shinki",
+      "commit": "3cdd4a80a2247ef61a24bd86a907af0213067a0c",
       "upstream_repo": "https://github.com/xmoezzz/siglus_rs",
       "asset_name": "siglus_rs-ios-arm64.tar.gz",
-      "enabled": false
+      "enabled": true
     },
     {
       "id": "ethornell",
@@ -52,11 +52,11 @@
       "render_mode": "cpu_rgba8",
       "license": "MPL-2.0",
       "repo": "https://github.com/Project-Shinkirou/ethornell-rs",
-      "branch": "shinki-upstream-3ee43dab",
-      "commit": "455b1834aa24c84ac65873f8b29413d146fc1489",
+      "branch": "shinki",
+      "commit": "ed0db1a1b596b532a09d89e73605df89ce0c58d2",
       "upstream_repo": "https://github.com/xmoezzz/ethornell-rs",
       "asset_name": "ethornell_rs-ios-arm64.tar.gz",
-      "enabled": false
+      "enabled": true
     },
     {
       "id": "fvp",
@@ -66,11 +66,11 @@
       "render_mode": "cpu_rgba8",
       "license": "MPL-2.0",
       "repo": "https://github.com/Project-Shinkirou/rfvp",
-      "branch": "fix/sakura-font",
-      "commit": "1397b5179737c5e0865d6c464adcafb292f4f3d8",
+      "branch": "shinki",
+      "commit": "1487986246f08089e284330698119786d9ed0050",
       "upstream_repo": "https://github.com/xmoezzz/rfvp",
       "asset_name": "rfvp-ios-arm64.tar.gz",
-      "enabled": false
+      "enabled": true
     },
     {
       "id": "softpal",
@@ -80,11 +80,11 @@
       "render_mode": "cpu_rgba8",
       "license": "MPL-2.0",
       "repo": "https://github.com/Project-Shinkirou/sena-rs",
-      "branch": "shinki-save-policy",
-      "commit": "14fe06270708a2db77d80af063312f10b8e5523c",
+      "branch": "shinki",
+      "commit": "a2c05f2620746829922fe868748289a33b92f38b",
       "upstream_repo": "https://github.com/xmoezzz/sena-rs",
       "asset_name": "sena_rs-ios-arm64.tar.gz",
-      "enabled": false
+      "enabled": true
     }
   ]
 }

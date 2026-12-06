@@ -3,7 +3,7 @@ import Foundation
 import os
 import SwiftUI
 
-// MARK: - Modal Dialog Model (Engine -> Native SwiftUI Alert)
+// MARK: - Modal Dialog & Dynamic Core Menu Models
 
 struct EngineModalButton: Identifiable {
     let id: UInt32
@@ -17,13 +17,52 @@ struct EngineModalPrompt: Identifiable {
     let buttons: [EngineModalButton]
 }
 
+struct EngineSessionMenuItem: Identifiable, Hashable {
+    let control: UInt32
+    let icon: UInt32
+    let label: String
+
+    var id: UInt32 { control }
+
+    var systemImageName: String {
+        switch Int32(icon) {
+        case ShinkiEmuMENU_ICON_QUICK_SAVE: return "bolt.badge.a"
+        case ShinkiEmuMENU_ICON_QUICK_LOAD: return "arrow.counterclockwise.circle"
+        case ShinkiEmuMENU_ICON_SAVE: return "square.and.arrow.down"
+        case ShinkiEmuMENU_ICON_LOAD: return "folder"
+        case ShinkiEmuMENU_ICON_AUTO: return "play.circle"
+        case ShinkiEmuMENU_ICON_SKIP: return "forward.fill"
+        case ShinkiEmuMENU_ICON_BACKLOG: return "text.justify.left"
+        case ShinkiEmuMENU_ICON_SETTINGS: return "gearshape"
+        default: return "sparkles"
+        }
+    }
+}
+
+enum FramePollOutcome {
+    case ready
+    case unchanged
+    case pending
+}
+
+// MARK: - Core Declared Configuration Schema (Parsed from CoreApi.describe)
+
+private struct DeclaredConfigField {
+    let id: String
+    let valueKind: UInt32
+    let flags: UInt32
+    let choices: [String]
+}
+
 // MARK: - Loaded Dynamic Framework Cache (Process-Resident)
 
 private final class LoadedShinkiCore {
     let frameworkName: String
     let dlHandle: UnsafeMutableRawPointer
     let api: UnsafePointer<ShinkiEmuCoreApi>
-    var initialized: Bool = false
+    var moduleOwner: ShinkiEmuModuleOwner?
+    var configFields: [DeclaredConfigField] = []
+    var menuItems: [EngineSessionMenuItem] = []
 
     init(frameworkName: String, dlHandle: UnsafeMutableRawPointer, api: UnsafePointer<ShinkiEmuCoreApi>) {
         self.frameworkName = frameworkName
@@ -59,12 +98,12 @@ private enum ShinkiCoreLoader {
         return String(decoding: buf, as: UTF8.self)
     }
 
-    static func load(frameworkName: String, binaryURL: URL) throws -> UnsafePointer<ShinkiEmuCoreApi> {
+    static func load(frameworkName: String, binaryURL: URL) throws -> LoadedShinkiCore {
         lock.lock()
         defer { lock.unlock() }
 
         if let existing = loaded[frameworkName] {
-            return existing.api
+            return existing
         }
 
         guard let handle = dlopen(binaryURL.path, RTLD_NOW | RTLD_LOCAL) else {
@@ -119,9 +158,88 @@ private enum ShinkiCoreLoader {
                 )
             }
         }
-        core.initialized = true
+
+        // Inspect optional CoreApi.describe schema so we only pass supported configuration fields.
+        if let describeFn = api.pointee.describe {
+            var desc = ShinkiEmuDescriptor()
+            desc.header = ShinkiEmuHeader(
+                size: UInt32(MemoryLayout<ShinkiEmuDescriptor>.size),
+                version: UInt32(ShinkiEmuABI_VERSION)
+            )
+            var err = ShinkiEmuError()
+            if describeFn(&desc, &err) == ShinkiEmuOK,
+               let cfgPtr = desc.configuration,
+               desc.configuration_count > 0 {
+                let count = min(desc.configuration_count, Int(ShinkiEmuMAX_CONFIG_FIELDS))
+                var parsed: [DeclaredConfigField] = []
+                for i in 0..<count {
+                    let f = cfgPtr[i]
+                    let fieldId = decodeBytes(f.id)
+                    var choiceList: [String] = []
+                    if let cPtr = f.choices, f.choice_count > 0 {
+                        let cCount = min(f.choice_count, 64)
+                        for j in 0..<cCount {
+                            choiceList.append(decodeBytes(cPtr[j]))
+                        }
+                    }
+                    parsed.append(DeclaredConfigField(
+                        id: fieldId,
+                        valueKind: f.default_value.kind,
+                        flags: f.flags,
+                        choices: choiceList
+                    ))
+                }
+                core.configFields = parsed
+            }
+        }
+
+        // Discover optional cross-session module owner extension ("shinki.emu.module_owner" v1).
+        if let extFn = api.pointee.extension {
+            let ownerExtName = Array("shinki.emu.module_owner".utf8)
+            var rawOwnerTable: UnsafeRawPointer?
+            let ownerStatus = ownerExtName.withUnsafeBufferPointer { buf in
+                extFn(ShinkiEmuBytes(data: buf.baseAddress, len: buf.count), UInt32(ShinkiEmuMODULE_OWNER_VERSION), &rawOwnerTable)
+            }
+            if ownerStatus == ShinkiEmuOK, let tablePtr = rawOwnerTable {
+                let ownerApi = tablePtr.assumingMemoryBound(to: ShinkiEmuModuleOwnerApi.self).pointee
+                if let createOwner = ownerApi.create {
+                    var ownerHandle: ShinkiEmuModuleOwner?
+                    var ownerErr = ShinkiEmuError()
+                    if createOwner(&ownerHandle, &ownerErr) == ShinkiEmuOK, let validOwner = ownerHandle {
+                        core.moduleOwner = validOwner
+                    }
+                }
+            }
+
+            // Discover optional core-defined in-game menu ("shinki.emu.session_menu" v1).
+            let menuExtName = Array("shinki.emu.session_menu".utf8)
+            var rawMenuTable: UnsafeRawPointer?
+            let menuStatus = menuExtName.withUnsafeBufferPointer { buf in
+                extFn(ShinkiEmuBytes(data: buf.baseAddress, len: buf.count), UInt32(ShinkiEmuSESSION_MENU_VERSION), &rawMenuTable)
+            }
+            if menuStatus == ShinkiEmuOK, let tablePtr = rawMenuTable {
+                let menuApi = tablePtr.assumingMemoryBound(to: ShinkiEmuSessionMenuApi.self).pointee
+                if let itemsPtr = menuApi.items, menuApi.count > 0 {
+                    let count = min(menuApi.count, Int(ShinkiEmuSESSION_MENU_MAX_ITEMS))
+                    var items: [EngineSessionMenuItem] = []
+                    for i in 0..<count {
+                        let rawItem = itemsPtr[i]
+                        let label = decodeBytes(rawItem.label)
+                        if !label.isEmpty {
+                            items.append(EngineSessionMenuItem(
+                                control: rawItem.control,
+                                icon: rawItem.icon,
+                                label: label
+                            ))
+                        }
+                    }
+                    core.menuItems = items
+                }
+            }
+        }
+
         loaded[frameworkName] = core
-        return api
+        return core
     }
 }
 
@@ -303,6 +421,7 @@ final class ShinkiEngineSession: ObservableObject {
     @Published var windowTitle: String = ""
     @Published var activeModal: EngineModalPrompt? = nil
     @Published var rasterSize: CGSize = .zero
+    @Published var coreMenuItems: [EngineSessionMenuItem] = []
 
     private let engineQueue = DispatchQueue(label: "com.lilasgal.shinki.engine", qos: .userInteractive)
     private let stateLock = NSLock()
@@ -332,7 +451,9 @@ final class ShinkiEngineSession: ObservableObject {
         binaryURL: URL,
         gameRootURL: URL,
         drawableSize: CGSize,
-        scaleFactor: CGFloat
+        scaleFactor: CGFloat,
+        encoding: TextEncodingOption = .gbk,
+        customFontPath: String? = nil
     ) {
         let initialWidth = UInt32(max(320, Int(drawableSize.width)))
         let initialHeight = UInt32(max(240, Int(drawableSize.height)))
@@ -379,48 +500,58 @@ final class ShinkiEngineSession: ObservableObject {
         engineQueue.async { [weak self] in
             guard let self else { return }
             do {
-                let loadedApi = try ShinkiCoreLoader.load(frameworkName: frameworkName, binaryURL: binaryURL)
+                let loadedCore = try ShinkiCoreLoader.load(frameworkName: frameworkName, binaryURL: binaryURL)
+                let loadedApi = loadedCore.api
                 guard let openFn = loadedApi.pointee.open else {
                     throw NSError(domain: "LilaSGal.Engine", code: -102, userInfo: [NSLocalizedDescriptionKey: "引擎未实现 open 接口"])
                 }
+
+                // Match user encoding & font ONLY against fields explicitly declared by CoreApi.describe().
+                let matchedConfigPairs = self.buildMatchedConfigPairs(
+                    schema: loadedCore.configFields,
+                    encoding: encoding,
+                    customFontPath: customFontPath
+                )
 
                 let pathUTF8 = Array(gameRootURL.path.utf8)
                 var openResult = ShinkiEmuOpenResult()
                 var err = ShinkiEmuError()
 
-                let status: ShinkiEmuStatus = pathUTF8.withUnsafeBufferPointer { pathBuf in
-                    var req = ShinkiEmuOpenRequest()
-                    req.header = ShinkiEmuHeader(
-                        size: UInt32(MemoryLayout<ShinkiEmuOpenRequest>.size),
-                        version: UInt32(ShinkiEmuABI_VERSION)
-                    )
-                    req.game_path = ShinkiEmuBytes(data: pathBuf.baseAddress, len: pathBuf.count)
-                    req.session_epoch = epoch
-                    req.configuration = nil
-                    req.configuration_count = 0
-                    req.window = ShinkiEmuWindowState(
-                        drawable_width: initialWidth,
-                        drawable_height: initialHeight,
-                        scale_factor: scale,
-                        focused: 1,
-                        suspended: 0
-                    )
-                    req.host.header = ShinkiEmuHeader(
-                        size: UInt32(MemoryLayout<ShinkiEmuHostServices>.size),
-                        version: UInt32(ShinkiEmuABI_VERSION)
-                    )
-                    req.host.cancellation = ShinkiEmuCancellationService(
-                        context: rawCtx,
-                        is_cancelled: shinkiIsCancelledCallback
-                    )
-                    req.host.window = ShinkiEmuWindowService(
-                        context: rawCtx,
-                        request: shinkiWindowRequestCallback,
-                        invalidate: shinkiWindowInvalidateCallback
-                    )
-                    req.module_owner = nil
-                    req.render_extent = ShinkiEmuExtent(width: 0, height: 0)
-                    return openFn(&req, &openResult, &err)
+                let status: ShinkiEmuStatus = self.withConfigEntries(matchedConfigPairs) { cfgPtr, cfgCount in
+                    pathUTF8.withUnsafeBufferPointer { pathBuf in
+                        var req = ShinkiEmuOpenRequest()
+                        req.header = ShinkiEmuHeader(
+                            size: UInt32(MemoryLayout<ShinkiEmuOpenRequest>.size),
+                            version: UInt32(ShinkiEmuABI_VERSION)
+                        )
+                        req.game_path = ShinkiEmuBytes(data: pathBuf.baseAddress, len: pathBuf.count)
+                        req.session_epoch = epoch
+                        req.configuration = cfgPtr
+                        req.configuration_count = cfgCount
+                        req.window = ShinkiEmuWindowState(
+                            drawable_width: initialWidth,
+                            drawable_height: initialHeight,
+                            scale_factor: scale,
+                            focused: 1,
+                            suspended: 0
+                        )
+                        req.host.header = ShinkiEmuHeader(
+                            size: UInt32(MemoryLayout<ShinkiEmuHostServices>.size),
+                            version: UInt32(ShinkiEmuABI_VERSION)
+                        )
+                        req.host.cancellation = ShinkiEmuCancellationService(
+                            context: rawCtx,
+                            is_cancelled: shinkiIsCancelledCallback
+                        )
+                        req.host.window = ShinkiEmuWindowService(
+                            context: rawCtx,
+                            request: shinkiWindowRequestCallback,
+                            invalidate: shinkiWindowInvalidateCallback
+                        )
+                        req.module_owner = loadedCore.moduleOwner
+                        req.render_extent = ShinkiEmuExtent(width: 0, height: 0)
+                        return openFn(&req, &openResult, &err)
+                    }
                 }
 
                 if status != ShinkiEmuOK || openResult.session == nil {
@@ -461,8 +592,10 @@ final class ShinkiEngineSession: ObservableObject {
                     width: CGFloat(openResult.surface.raster.width),
                     height: CGFloat(openResult.surface.raster.height)
                 )
+                let menuItems = loadedCore.menuItems
                 DispatchQueue.main.async {
                     self.rasterSize = initialRaster
+                    self.coreMenuItems = menuItems
                     self.phase = .running
                 }
             } catch {
@@ -474,31 +607,38 @@ final class ShinkiEngineSession: ObservableObject {
         }
     }
 
-    /// Called on every MTKView frame (60Hz) to pull the latest immutable CPU frame lease
+    /// Called on every MTKView frame to pull the latest immutable CPU frame lease
     /// and upload it into the Metal GPU texture, releasing the lease immediately afterward.
-    func pollAndUploadFrame(into renderer: MetalFrameRenderer) {
-        guard apiCallLock.try() else { return }
+    @discardableResult
+    func pollAndUploadFrame(into renderer: MetalFrameRenderer) -> FramePollOutcome {
+        guard apiCallLock.try() else { return .unchanged }
         defer { apiCallLock.unlock() }
 
         stateLock.lock()
         guard !isClosing, let api = self.api, let handle = self.sessionHandle else {
             stateLock.unlock()
-            return
+            return .pending
         }
         let knownIdentity = self.lastFrameIdentity
         stateLock.unlock()
 
-        guard let frameFn = api.pointee.frame else { return }
+        guard let frameFn = api.pointee.frame else { return .pending }
         var surface = ShinkiEmuFrameSurface()
         var err = ShinkiEmuError()
         let status = frameFn(handle, knownIdentity, &surface, &err)
 
-        guard status == ShinkiEmuOK else { return }
+        guard status == ShinkiEmuOK else { return .pending }
+        if surface.state == UInt32(ShinkiEmuFRAME_UNCHANGED) {
+            return .unchanged
+        }
         guard surface.state == UInt32(ShinkiEmuFRAME_READY),
               let pixelPtr = surface.cpu.pixels.data,
               surface.info.raster.width > 0,
               surface.info.raster.height > 0 else {
-            return
+            if let releaseFn = surface.cpu.release {
+                releaseFn(surface.cpu.owner)
+            }
+            return .pending
         }
 
         defer {
@@ -527,6 +667,7 @@ final class ShinkiEngineSession: ObservableObject {
         stateLock.lock()
         self.lastFrameIdentity = surface.identity
         stateLock.unlock()
+        return .ready
     }
 
     func sendPointerMove(framePixel: CGPoint) {
@@ -559,6 +700,27 @@ final class ShinkiEngineSession: ObservableObject {
             ev.kind = UInt32(ShinkiEmuINPUT_WHEEL)
             ev.x = 0
             ev.y = deltaLines
+        }
+    }
+
+    func invokeMenuControl(_ control: UInt32) {
+        stateLock.lock()
+        let api = self.api
+        let handle = self.sessionHandle
+        let closing = self.isClosing
+        stateLock.unlock()
+
+        guard !closing, let api, let handle, let controlFn = api.pointee.control else { return }
+        engineQueue.async { [weak self] in
+            guard let self else { return }
+            self.apiCallLock.lock()
+            defer { self.apiCallLock.unlock() }
+            self.stateLock.lock()
+            let stillOpen = !self.isClosing && self.sessionHandle != nil
+            self.stateLock.unlock()
+            guard stillOpen else { return }
+            var err = ShinkiEmuError()
+            _ = controlFn(handle, control, &err)
         }
     }
 
@@ -649,8 +811,83 @@ final class ShinkiEngineSession: ObservableObject {
             }
             DispatchQueue.main.async {
                 self?.activeModal = nil
+                self?.coreMenuItems = []
                 self?.phase = .finished
             }
+        }
+    }
+
+    // MARK: - Schema-Validated Config Builder
+
+    private func buildMatchedConfigPairs(
+        schema: [DeclaredConfigField],
+        encoding: TextEncodingOption,
+        customFontPath: String?
+    ) -> [(id: String, kind: UInt32, value: String)] {
+        guard !schema.isEmpty else { return [] }
+        var pairs: [(String, UInt32, String)] = []
+
+        let encodingCandidates: [String] = {
+            switch encoding {
+            case .gbk: return ["gbk", "cp936", "zh_cn", "zh-cn", "zh"]
+            case .sjis: return ["sjis", "shift-jis", "shift_jis", "cp932", "ja", "jp"]
+            case .big5: return ["big5", "cp950", "zh_tw", "zh-tw"]
+            case .utf8: return ["utf8", "utf-8"]
+            case .auto: return ["auto"]
+            }
+        }()
+
+        for field in schema {
+            let lowerId = field.id.lowercased()
+            if (lowerId.contains("nls") || lowerId.contains("encoding") || lowerId.contains("charset") || lowerId.contains("codepage")),
+               field.valueKind == UInt32(ShinkiEmuVALUE_ENUM) {
+                if let matchedChoice = field.choices.first(where: { choice in
+                    encodingCandidates.contains(choice.lowercased())
+                }) {
+                    pairs.append((field.id, UInt32(ShinkiEmuVALUE_ENUM), matchedChoice))
+                }
+            } else if let fontPath = customFontPath,
+                      !fontPath.isEmpty,
+                      lowerId.contains("font"),
+                      field.valueKind == UInt32(ShinkiEmuVALUE_STRING),
+                      (field.flags & UInt32(ShinkiEmuCONFIG_FLAG_FILE_PATH)) != 0 {
+                pairs.append((field.id, UInt32(ShinkiEmuVALUE_STRING), fontPath))
+            }
+        }
+        return pairs
+    }
+
+    private func withConfigEntries<R>(
+        _ pairs: [(id: String, kind: UInt32, value: String)],
+        body: (UnsafePointer<ShinkiEmuConfigEntry>?, Int) -> R
+    ) -> R {
+        if pairs.isEmpty {
+            return body(nil, 0)
+        }
+        var buffers: [UnsafeMutableBufferPointer<UInt8>] = []
+        defer {
+            for buf in buffers {
+                buf.deallocate()
+            }
+        }
+        func allocBytes(_ s: String) -> ShinkiEmuBytes {
+            let arr = Array(s.utf8)
+            if arr.isEmpty { return ShinkiEmuBytes(data: nil, len: 0) }
+            let buf = UnsafeMutableBufferPointer<UInt8>.allocate(capacity: arr.count)
+            _ = buf.initialize(from: arr)
+            buffers.append(buf)
+            return ShinkiEmuBytes(data: UnsafePointer(buf.baseAddress), len: arr.count)
+        }
+
+        var entries: [ShinkiEmuConfigEntry] = pairs.map { pair in
+            var entry = ShinkiEmuConfigEntry()
+            entry.id = allocBytes(pair.id)
+            entry.value.kind = pair.kind
+            entry.value.text = allocBytes(pair.value)
+            return entry
+        }
+        return entries.withUnsafeBufferPointer { buf in
+            body(buf.baseAddress, buf.count)
         }
     }
 

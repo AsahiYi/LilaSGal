@@ -159,6 +159,8 @@ struct PlayerContainerView: View {
     @StateObject private var shinkiSession = ShinkiEngineSession()
     @State private var metalRenderer: MetalFrameRenderer?
     @State private var showInGameMenu = false
+    @State private var aspectFillMode = false
+    @State private var sessionStartDate = Date()
     @State private var resolvedRootURL: URL?
     @State private var stopScopeHandler: (() -> Void)?
     @State private var lastGestureHint: String = "三指轻点呼出菜单"
@@ -200,6 +202,7 @@ struct PlayerContainerView: View {
             if game.renderMode != .webview {
                 MinimalGestureCaptureView(
                     onPrimaryDown: { pt, viewSize in
+                        metalRenderer?.wakeHighRefreshRate()
                         lastGestureHint = "左键按下 (\(Int(pt.x)), \(Int(pt.y)))"
                         if let fp = mappedPixel(pt, in: viewSize) {
                             shinkiSession.sendPointerMove(framePixel: fp)
@@ -207,11 +210,13 @@ struct PlayerContainerView: View {
                         }
                     },
                     onPrimaryMove: { pt, viewSize in
+                        metalRenderer?.wakeHighRefreshRate()
                         if let fp = mappedPixel(pt, in: viewSize) {
                             shinkiSession.sendPointerMove(framePixel: fp)
                         }
                     },
                     onPrimaryUp: { pt, viewSize in
+                        metalRenderer?.wakeHighRefreshRate()
                         lastGestureHint = "左键推进 (\(Int(pt.x)), \(Int(pt.y)))"
                         if let fp = mappedPixel(pt, in: viewSize) {
                             shinkiSession.sendPointerMove(framePixel: fp)
@@ -222,6 +227,7 @@ struct PlayerContainerView: View {
                         shinkiSession.sendPointerCancel(secondary: false)
                     },
                     onSecondaryTap: { pt, viewSize in
+                        metalRenderer?.wakeHighRefreshRate()
                         LilaSHaptics.light()
                         lastGestureHint = "右键菜单"
                         if let fp = mappedPixel(pt, in: viewSize) {
@@ -233,6 +239,7 @@ struct PlayerContainerView: View {
                         }
                     },
                     onWheelDelta: { dy, pt, viewSize in
+                        metalRenderer?.wakeHighRefreshRate()
                         lastGestureHint = dy > 0 ? "滚轮向上（历史记录）" : "滚轮向下"
                         let fp = mappedPixel(pt, in: viewSize) ?? .zero
                         shinkiSession.sendWheel(deltaLines: dy > 0 ? 1.0 : -1.0, framePixel: fp)
@@ -273,6 +280,7 @@ struct PlayerContainerView: View {
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
         .onAppear {
+            sessionStartDate = Date()
             store.markPlayed(game)
             if let resolved = store.resolveGameURL(for: game) {
                 resolvedRootURL = resolved.url
@@ -283,6 +291,8 @@ struct PlayerContainerView: View {
             }
         }
         .onDisappear {
+            let elapsed = Int(Date().timeIntervalSince(sessionStartDate))
+            store.recordPlayDuration(elapsed, for: game)
             shinkiSession.stop()
             stopScopeHandler?()
             stopScopeHandler = nil
@@ -419,6 +429,7 @@ struct PlayerContainerView: View {
             .ignoresSafeArea()
         } else if let desc = bundledDescriptor, desc.isInstalled, let binURL = desc.binaryURL {
             MetalFrameCanvasView(
+                aspectFill: aspectFillMode,
                 onRendererReady: { renderer, initialSize, scale in
                     metalRenderer = renderer
                     if !hasStartedEngine {
@@ -428,7 +439,9 @@ struct PlayerContainerView: View {
                             binaryURL: binURL,
                             gameRootURL: rootURL,
                             drawableSize: initialSize,
-                            scaleFactor: scale
+                            scaleFactor: scale,
+                            encoding: game.encoding,
+                            customFontPath: store.resolvedFontPath(for: game)
                         )
                     }
                 },
@@ -518,8 +531,24 @@ struct PlayerContainerView: View {
                 Section("当前会话") {
                     LabeledContent("游戏", value: shinkiSession.windowTitle.isEmpty ? game.title : shinkiSession.windowTitle)
                     LabeledContent("识别引擎", value: game.engineName)
-                    LabeledContent("渲染模式", value: usesLiveShinkiCore ? "Metal 实机渲染（运行中）" : game.renderMode.label)
+                    LabeledContent("渲染模式", value: usesLiveShinkiCore ? "Metal 实机渲染（节能自适应 60/15Hz）" : game.renderMode.label)
                     LabeledContent("文本编码", value: game.encoding.displayName)
+                    Toggle("铺满全屏（裁切留边）", isOn: $aspectFillMode)
+                }
+
+                if !shinkiSession.coreMenuItems.isEmpty {
+                    Section("引擎快捷控制") {
+                        ForEach(shinkiSession.coreMenuItems) { item in
+                            Button {
+                                LilaSHaptics.light()
+                                showInGameMenu = false
+                                metalRenderer?.wakeHighRefreshRate()
+                                shinkiSession.invokeMenuControl(item.control)
+                            } label: {
+                                Label(item.label, systemImage: item.systemImageName)
+                            }
+                        }
+                    }
                 }
 
                 Section("快捷操作") {

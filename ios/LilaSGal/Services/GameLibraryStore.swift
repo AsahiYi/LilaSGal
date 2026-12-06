@@ -128,6 +128,22 @@ final class GameLibraryStore: ObservableObject {
         }
     }
 
+    func recordPlayDuration(_ seconds: Int, for game: GameItem) {
+        guard seconds > 0 else { return }
+        if let idx = games.firstIndex(where: { $0.id == game.id }) {
+            games[idx].playSeconds += seconds
+            games[idx].lastPlayedAt = Date()
+            saveCatalog()
+        }
+    }
+
+    func resolvedFontPath(for game: GameItem) -> String? {
+        let preferred = game.customFontFileName ?? defaultFontFileName
+        guard let fileName = preferred, !fileName.isEmpty else { return nil }
+        let url = fontsDir.appendingPathComponent(fileName)
+        return fm.fileExists(atPath: url.path) ? url.path : nil
+    }
+
     func backupSnapshots(for item: GameItem) -> [SaveSnapshotInfo] {
         let dir = saveBackupsRootDir.appendingPathComponent(item.id.uuidString, isDirectory: true)
         guard let children = try? fm.contentsOfDirectory(
