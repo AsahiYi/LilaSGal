@@ -21,10 +21,32 @@ MANIFEST="${ROOT_DIR}/engines/manifest.json"
 WORK_DIR="${LILAS_ENGINE_WORK_DIR:-${ROOT_DIR}/build/engines/${ENGINE_ID}}"
 SRC_DIR="${WORK_DIR}/src"
 REPORT_DIR="${WORK_DIR}/report"
+LOG_FILE="${WORK_DIR}/build.log"
 OUT_ENGINES_DIR="${ROOT_DIR}/out/engines"
 VENDOR_FW_DIR="${ROOT_DIR}/ios/Vendor/Frameworks"
 
 mkdir -p "${WORK_DIR}" "${OUT_ENGINES_DIR}" "${VENDOR_FW_DIR}"
+export CARGO_TARGET_DIR="${WORK_DIR}/cargo-target"
+
+emit_failure_diagnostics() {
+  local rc=$?
+  echo "[${ENGINE_ID}] Failed with exit code ${rc}. Emitting diagnostics:" >&2
+  if [[ -f "${LOG_FILE}" ]]; then
+    local err_lines
+    err_lines="$(grep -E "(error(\[E[0-9]+\])?:|RuntimeError|Traceback|panicked at|FAILED|fatal:|Expected )" "${LOG_FILE}" | tail -n 25 || true)"
+    if [[ -n "${err_lines}" ]]; then
+      while IFS= read -r line; do
+        echo "::error::[${ENGINE_ID}] ${line}"
+      done <<< "${err_lines}"
+    else
+      tail -n 25 "${LOG_FILE}" | while IFS= read -r line; do
+        echo "::error::[${ENGINE_ID}] ${line}"
+      done
+    fi
+  fi
+  exit "${rc}"
+}
+trap emit_failure_diagnostics ERR
 
 read -r REPO COMMIT FW_NAME ASSET_NAME < <(python3 -c '
 import json, sys
@@ -51,7 +73,7 @@ fi
   fi
 )
 
-rm -rf "${REPORT_DIR}"
+rm -rf "${REPORT_DIR}" "${LOG_FILE}"
 mkdir -p "${REPORT_DIR}"
 
 echo "[${ENGINE_ID}] Building iOS arm64 cdylib via upstream .shinki/core-ci.py..."
@@ -61,19 +83,26 @@ echo "[${ENGINE_ID}] Building iOS arm64 cdylib via upstream .shinki/core-ci.py..
     --target aarch64-apple-ios \
     --mode signed-input \
     --out "${REPORT_DIR}"
-)
+) 2>&1 | tee "${LOG_FILE}"
 
 DYLIB_PATH="$(python3 -c '
 import json, pathlib, sys
 jsonl = pathlib.Path(sys.argv[1]) / "cargo.jsonl"
-dylibs = []
+preferred = []
+fallback = []
 for line in jsonl.read_text(encoding="utf-8").splitlines():
     msg = json.loads(line)
     if msg.get("reason") == "compiler-artifact" and "cdylib" in msg.get("target", {}).get("crate_types", []):
-        dylibs.extend(p for p in msg.get("filenames", []) if p.endswith(".dylib"))
-if len(dylibs) != 1:
-    raise SystemExit(f"Expected 1 cdylib, got: {dylibs}")
-print(dylibs[0])
+        name = msg.get("target", {}).get("name", "")
+        imgs = [p for p in msg.get("filenames", []) if p.endswith(".dylib")]
+        if name.startswith("shinki_emu_") or name.startswith("shinki-emu-"):
+            preferred.extend(imgs)
+        else:
+            fallback.extend(imgs)
+cands = preferred or fallback
+if not cands:
+    raise SystemExit("No adapter cdylib found in cargo.jsonl")
+print(cands[-1])
 ' "${REPORT_DIR}")"
 
 echo "[${ENGINE_ID}] Built dylib: ${DYLIB_PATH}"
@@ -126,9 +155,14 @@ cat > "${FW_DIR}/Info.plist" << EOF
 </plist>
 EOF
 
-echo "[${ENGINE_ID}] Verifying packaged framework..."
-xcrun otool -D "${FW_DIR}/${FW_NAME}" | grep -q "@rpath/${FW_NAME}.framework/${FW_NAME}"
-xcrun nm -gUj "${FW_DIR}/${FW_NAME}" | grep -q "^_shinki_emu_query$"
+echo "[${ENGINE_ID}] Verifying packaged framework (SIGPIPE-safe)..."
+OTOOL_OUT="$(xcrun otool -D "${FW_DIR}/${FW_NAME}")"
+echo "${OTOOL_OUT}"
+grep -Fq "@rpath/${FW_NAME}.framework/${FW_NAME}" <<< "${OTOOL_OUT}"
+
+NM_OUT="$(xcrun nm -gUj "${FW_DIR}/${FW_NAME}")"
+grep -Fqx "_shinki_emu_query" <<< "${NM_OUT}"
+
 plutil -lint "${FW_DIR}/Info.plist"
 
 ARCHIVE_PATH="${OUT_ENGINES_DIR}/${ASSET_NAME}"

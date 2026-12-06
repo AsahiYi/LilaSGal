@@ -27,6 +27,11 @@ jobs:
       - name: Checkout LilaSGal
         uses: actions/checkout@v4
 
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -51,6 +56,15 @@ jobs:
         run: |
           chmod +x scripts/build_shinki_rust_engine_ios.sh
           ./scripts/build_shinki_rust_engine_ios.sh "${{ matrix.engine }}"
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-ios-${{ matrix.engine }}-failure-log
+          path: build/engines/${{ matrix.engine }}/build.log
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload built framework archive
         uses: actions/upload-artifact@v4
