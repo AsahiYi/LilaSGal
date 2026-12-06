@@ -24,6 +24,8 @@ jobs:
   build-ios:
     runs-on: macos-15
     timeout-minutes: 45
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -79,3 +81,33 @@ jobs:
             out/LilaSGal-unsigned.ipa
             out/LilaSGal-unsigned.ipa.sha256
           retention-days: 30
+
+      - name: Publish rolling dev pre-release (direct IPA download)
+        if: (inputs.mode || 'device') == 'device'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! command -v gh >/dev/null 2>&1; then
+            brew install gh
+          fi
+          TAG="latest-dev"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          NOTES="Automated unsigned iOS build from commit ${SHORT_SHA} (run #${GITHUB_RUN_NUMBER})."
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" \
+              out/LilaSGal-unsigned.ipa \
+              out/LilaSGal-unsigned.ipa.sha256 \
+              --clobber
+            gh release edit "${TAG}" \
+              --title "LilaSGal Dev Build (latest-dev)" \
+              --notes "${NOTES}" \
+              --prerelease
+          else
+            gh release create "${TAG}" \
+              out/LilaSGal-unsigned.ipa \
+              out/LilaSGal-unsigned.ipa.sha256 \
+              --title "LilaSGal Dev Build (latest-dev)" \
+              --notes "${NOTES}" \
+              --prerelease \
+              --target "${GITHUB_SHA}"
+          fi
