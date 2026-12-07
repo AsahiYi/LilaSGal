@@ -12,24 +12,26 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 MANIFEST="${ROOT_DIR}/engines/manifest.json"
 WORK_DIR="${LILAS_ENGINE_WORK_DIR:-${ROOT_DIR}/build/engines/krkr2}"
 SRC_DIR="${WORK_DIR}/src"
+UPSTREAM_SRC_DIR="${WORK_DIR}/upstream_src"
 REPORT_DIR="${WORK_DIR}/report"
 OUT_ENGINES_DIR="${ROOT_DIR}/out/engines"
 VENDOR_FW_DIR="${ROOT_DIR}/ios/Vendor/Frameworks"
 
 mkdir -p "${WORK_DIR}" "${OUT_ENGINES_DIR}" "${VENDOR_FW_DIR}"
 
-read -r REPO COMMIT ASSET_NAME < <(python3 -c '
+read -r REPO COMMIT UPSTREAM_REPO UPSTREAM_SYNC_COMMIT ASSET_NAME < <(python3 -c '
 import json, sys
 m = json.load(open(sys.argv[1], encoding="utf-8"))
 e = next(x for x in m["engines"] if x["id"] == "krkr")
-print(e["repo"], e["commit"], e["asset_name"])
+print(e["repo"], e["commit"], e["upstream_repo"], e["upstream_sync_commit"], e["asset_name"])
 ' "${MANIFEST}")
 
-echo "[krkr2] Repo:   ${REPO}"
-echo "[krkr2] Commit: ${COMMIT}"
+echo "[krkr2] Repo:          ${REPO}"
+echo "[krkr2] Commit:        ${COMMIT}"
+echo "[krkr2] Upstream sync: ${UPSTREAM_REPO} @ ${UPSTREAM_SYNC_COMMIT}"
 
 if [[ ! -d "${SRC_DIR}/.git" ]]; then
-  echo "[krkr2] Cloning upstream repository with submodules..."
+  echo "[krkr2] Cloning Shinki KrKr2 repository with submodules..."
   git clone --no-checkout "${REPO}" "${SRC_DIR}"
 fi
 
@@ -37,9 +39,973 @@ fi
   cd "${SRC_DIR}"
   git fetch --depth 1 origin "${COMMIT}" || git fetch origin "${COMMIT}"
   git checkout --force "${COMMIT}"
+  git clean -fd
   git submodule sync --recursive
   git submodule update --init --recursive --depth 1 || git submodule update --init --recursive
 )
+
+if [[ ! -d "${UPSTREAM_SRC_DIR}/.git" ]]; then
+  echo "[krkr2] Sparse-cloning zero-GPL upstream ${UPSTREAM_REPO}..."
+  git clone --depth 1 --filter=blob:none --no-checkout "${UPSTREAM_REPO}" "${UPSTREAM_SRC_DIR}"
+fi
+
+(
+  cd "${UPSTREAM_SRC_DIR}"
+  git sparse-checkout set cpp/plugins cpp/core/kag
+  git fetch --depth 1 origin "${UPSTREAM_SYNC_COMMIT}" || git fetch origin "${UPSTREAM_SYNC_COMMIT}"
+  git checkout --force "${UPSTREAM_SYNC_COMMIT}"
+)
+
+echo "[krkr2] Syncing zero-GPL upstream 2468785842/krkr2 core fixes & 7 new plugins (v0.1.1)..."
+python3 - "${SRC_DIR}" "${UPSTREAM_SRC_DIR}" << 'PY'
+import pathlib, shutil, sys
+
+src = pathlib.Path(sys.argv[1])
+up = pathlib.Path(sys.argv[2])
+
+# 1. Header-only TVPLog.h compatibility bridge over spdlog (used by synced motionplayer & psbfile)
+tvplog_path = src / "cpp/core/log/TVPLog.h"
+tvplog_path.parent.mkdir(parents=True, exist_ok=True)
+tvplog_path.write_text(r'''// Header-only TVPLog bridge routing 2468785842/krkr2 core_log calls to spdlog.
+#ifndef TVPLogH
+#define TVPLogH
+
+#include <fmt/format.h>
+#include <spdlog/spdlog.h>
+
+#include <memory>
+#include <string>
+#include <utility>
+
+enum class TVPLogLevel {
+    Trace,
+    Debug,
+    Info,
+    Warn,
+    Error,
+    Fatal,
+};
+
+struct ITVPSink {
+    virtual void write(TVPLogLevel level, const char *category,
+                       const std::string &message) = 0;
+    virtual ~ITVPSink() = default;
+};
+
+inline void TVPLog(TVPLogLevel level, const char *category,
+                   const std::string &message) {
+    auto logger = category ? spdlog::get(category) : nullptr;
+    if(!logger)
+        logger = spdlog::default_logger();
+    if(!logger)
+        return;
+    switch(level) {
+        case TVPLogLevel::Trace:
+            logger->trace("{}", message);
+            break;
+        case TVPLogLevel::Debug:
+            logger->debug("{}", message);
+            break;
+        case TVPLogLevel::Info:
+            logger->info("{}", message);
+            break;
+        case TVPLogLevel::Warn:
+            logger->warn("{}", message);
+            break;
+        case TVPLogLevel::Error:
+            logger->error("{}", message);
+            break;
+        case TVPLogLevel::Fatal:
+            logger->critical("{}", message);
+            break;
+    }
+}
+
+inline void TVPRegisterLogSink(std::unique_ptr<ITVPSink>) {}
+inline void TVPUnregisterAllLogSinks() {}
+
+template <typename... Args>
+inline void TVPLogFmt(const TVPLogLevel level, const char *category,
+                      fmt::format_string<Args...> fmt_str, Args &&...args) {
+    TVPLog(level, category, fmt::format(fmt_str, std::forward<Args>(args)...));
+}
+
+class TVPCategoryLogger {
+    const char *category_;
+
+    void log(const TVPLogLevel level, const std::string &message) const {
+        TVPLog(level, category_, message);
+    }
+
+public:
+    explicit TVPCategoryLogger(const char *category) : category_(category) {}
+
+    [[nodiscard]] const char *category() const { return category_; }
+
+    void trace(const std::string &message) const { log(TVPLogLevel::Trace, message); }
+    void debug(const std::string &message) const { log(TVPLogLevel::Debug, message); }
+    void info(const std::string &message) const { log(TVPLogLevel::Info, message); }
+    void warn(const std::string &message) const { log(TVPLogLevel::Warn, message); }
+    void error(const std::string &message) const { log(TVPLogLevel::Error, message); }
+    void critical(const std::string &message) const { log(TVPLogLevel::Fatal, message); }
+
+    template <typename... Args>
+    void trace(fmt::format_string<Args...> fmt_str, Args &&...args) const {
+        TVPLogFmt(TVPLogLevel::Trace, category_, fmt_str, std::forward<Args>(args)...);
+    }
+    template <typename... Args>
+    void debug(fmt::format_string<Args...> fmt_str, Args &&...args) const {
+        TVPLogFmt(TVPLogLevel::Debug, category_, fmt_str, std::forward<Args>(args)...);
+    }
+    template <typename... Args>
+    void info(fmt::format_string<Args...> fmt_str, Args &&...args) const {
+        TVPLogFmt(TVPLogLevel::Info, category_, fmt_str, std::forward<Args>(args)...);
+    }
+    template <typename... Args>
+    void warn(fmt::format_string<Args...> fmt_str, Args &&...args) const {
+        TVPLogFmt(TVPLogLevel::Warn, category_, fmt_str, std::forward<Args>(args)...);
+    }
+    template <typename... Args>
+    void error(fmt::format_string<Args...> fmt_str, Args &&...args) const {
+        TVPLogFmt(TVPLogLevel::Error, category_, fmt_str, std::forward<Args>(args)...);
+    }
+    template <typename... Args>
+    void critical(fmt::format_string<Args...> fmt_str, Args &&...args) const {
+        TVPLogFmt(TVPLogLevel::Fatal, category_, fmt_str, std::forward<Args>(args)...);
+    }
+};
+
+#define TVP_LOG_HANDLE_LEVEL(level)                                            \
+    void level(const std::string &message) const { cat().level(message); }     \
+    template <typename... Args>                                                \
+    void level(fmt::format_string<Args...> fmt_str, Args &&...args) const {    \
+        cat().level(fmt_str, std::forward<Args>(args)...);                     \
+    }
+
+template <auto Fn>
+struct TVPLogHandle {
+    TVP_LOG_HANDLE_LEVEL(trace)
+    TVP_LOG_HANDLE_LEVEL(debug)
+    TVP_LOG_HANDLE_LEVEL(info)
+    TVP_LOG_HANDLE_LEVEL(warn)
+    TVP_LOG_HANDLE_LEVEL(error)
+    TVP_LOG_HANDLE_LEVEL(critical)
+private:
+    [[nodiscard]] static decltype(auto) cat() { return Fn(); }
+};
+
+#undef TVP_LOG_HANDLE_LEVEL
+
+#define TVP_DEFINE_LOG_CATEGORY(CategoryName, category_string)                 \
+    inline TVPCategoryLogger(&TVP##CategoryName##Log()) {                      \
+        static TVPCategoryLogger logger(category_string);                      \
+        return logger;                                                         \
+    }                                                                          \
+    inline constexpr TVPLogHandle<(&TVP##CategoryName##Log)>                   \
+        G_##CategoryName##Log {}
+
+TVP_DEFINE_LOG_CATEGORY(Core, "core");
+TVP_DEFINE_LOG_CATEGORY(Tjs2, "tjs2");
+TVP_DEFINE_LOG_CATEGORY(Plugin, "plugin");
+TVP_DEFINE_LOG_CATEGORY(Engine, "engine");
+TVP_DEFINE_LOG_CATEGORY(Exception, "exception");
+
+#endif
+''', encoding="utf-8", newline="\n")
+print("[krkr2] Installed header-only cpp/core/log/TVPLog.h shim OK.")
+
+# 2. Sync KAGParserEx (adds taglist, ParamMacros, MultiLineTagEnabled — fixes KAGEx silent black screen)
+shutil.copy2(up / "cpp/core/kag/KAGParserEx.h", src / "cpp/core/base/KAGParser.h")
+kag_cpp = (up / "cpp/core/kag/KAGParserEx.cpp").read_text(encoding="utf-8")
+for old_inc, new_inc in [
+    ('#include "KAGParserEx.h"', '#include "KAGParser.h"'),
+    ('#include "utils/DebugIntf.h"', '#include "DebugIntf.h"'),
+]:
+    if kag_cpp.count(old_inc) != 1:
+        raise SystemExit(f"KAGParserEx.cpp: expected 1 match for {old_inc}, got {kag_cpp.count(old_inc)}")
+    kag_cpp = kag_cpp.replace(old_inc, new_inc, 1)
+(src / "cpp/core/base/KAGParser.cpp").write_text(kag_cpp, encoding="utf-8", newline="\n")
+print("[krkr2] Synced KAGParserEx (taglist + ParamMacros + MultiLineTagEnabled) into cpp/core/base/KAGParser.* OK.")
+
+# 3. Sync motionplayer sources (keeping Shinki's PUBLIC main.cpp CMakeLists layout!)
+mp_count = 0
+for f in sorted((up / "cpp/plugins/motionplayer").iterdir()):
+    if f.is_file() and f.suffix in {".cpp", ".h", ".hpp"}:
+        shutil.copy2(f, src / "cpp/plugins/motionplayer" / f.name)
+        mp_count += 1
+mp_cmake = src / "cpp/plugins/motionplayer/CMakeLists.txt"
+mp_txt = mp_cmake.read_text(encoding="utf-8")
+mp_anchor = "        RuntimeSupport.cpp\n"
+mp_add = (
+    "        RuntimeSupport.cpp\n"
+    "        BlinkControl.cpp\n"
+    "        PhysicsControl.cpp\n"
+    "        BezierPatch.cpp\n"
+)
+if mp_txt.count(mp_anchor) != 1:
+    raise SystemExit(f"motionplayer/CMakeLists.txt: expected 1 RuntimeSupport.cpp anchor, got {mp_txt.count(mp_anchor)}")
+mp_cmake.write_text(mp_txt.replace(mp_anchor, mp_add, 1), encoding="utf-8", newline="\n")
+print(f"[krkr2] Synced {mp_count} motionplayer source files + BlinkControl/PhysicsControl/BezierPatch CMake entries OK.")
+
+# 4. Sync psbfile sources (keeping Shinki's CMakeLists.txt)
+psb_count = 0
+for f in sorted((up / "cpp/plugins/psbfile").rglob("*")):
+    if f.is_file() and f.suffix in {".cpp", ".h", ".hpp"}:
+        rel = f.relative_to(up / "cpp/plugins/psbfile")
+        dst = src / "cpp/plugins/psbfile" / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(f, dst)
+        psb_count += 1
+print(f"[krkr2] Synced {psb_count} psbfile source files (native TJS Dictionary root + fixes) OK.")
+
+# 5. Copy 6 zero-GPL universal plugins directly from upstream 2468785842/krkr2
+up_plugins = [
+    "packinone.cpp",
+    "layerExBTOA.cpp",
+    "LayerExRaster.cpp",
+    "LayerExAreaAverage.cpp",
+    "util_generic.cpp",
+    "util_generic.h",
+    "lzfs.cpp",
+    "lzfs.h",
+]
+for fn in up_plugins:
+    shutil.copy2(up / "cpp/plugins" / fn, src / "cpp/plugins" / fn)
+print(f"[krkr2] Copied {len(up_plugins)} zero-GPL plugin files from upstream OK.")
+
+# 6. Write self-contained zero-dependency C++17 json.dll (evalJSON / evalJSONStorage / saveJSON / toJSONString)
+#    Supports RFC 8259 + Kirikiri relaxed syntax (comments, single quotes, '=' / '=>', ';', null / void)
+#    without requiring nlohmann_json in vcpkg.json.
+json_plugin_path = src / "cpp/plugins/json/jsonPlugin.cpp"
+json_plugin_path.parent.mkdir(parents=True, exist_ok=True)
+json_plugin_path.write_text(r'''// Clean-room zero-dependency json.dll plugin for LilaSGal / KrKr2.
+// Implements Scripts.evalJSON, evalJSONStorage, saveJSON, toJSONString.
+#include "tp_stub.h"
+#include "ncbind.hpp"
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#define NCB_MODULE_NAME TJS_W("json.dll")
+
+namespace {
+
+    struct JsonVal {
+        enum class Kind { Null, Bool, Int, Real, String, Array, Object };
+        Kind kind = Kind::Null;
+        bool bval = false;
+        std::int64_t ival = 0;
+        double dval = 0.0;
+        std::string sval;
+        std::vector<JsonVal> arr;
+        std::vector<std::pair<std::string, JsonVal>> obj;
+
+        static JsonVal MakeNull() { return JsonVal{}; }
+        static JsonVal MakeBool(bool v) {
+            JsonVal j;
+            j.kind = Kind::Bool;
+            j.bval = v;
+            return j;
+        }
+        static JsonVal MakeInt(std::int64_t v) {
+            JsonVal j;
+            j.kind = Kind::Int;
+            j.ival = v;
+            return j;
+        }
+        static JsonVal MakeReal(double v) {
+            JsonVal j;
+            j.kind = Kind::Real;
+            j.dval = v;
+            return j;
+        }
+        static JsonVal MakeString(std::string v) {
+            JsonVal j;
+            j.kind = Kind::String;
+            j.sval = std::move(v);
+            return j;
+        }
+        static JsonVal MakeArray() {
+            JsonVal j;
+            j.kind = Kind::Array;
+            return j;
+        }
+        static JsonVal MakeObject() {
+            JsonVal j;
+            j.kind = Kind::Object;
+            return j;
+        }
+    };
+
+    void AppendUtf8(std::string &out, std::uint32_t cp) {
+        if(cp <= 0x7Fu) {
+            out.push_back(static_cast<char>(cp));
+        } else if(cp <= 0x7FFu) {
+            out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else if(cp <= 0xFFFFu) {
+            out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else if(cp <= 0x10FFFFu) {
+            out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        }
+    }
+
+    class JsonParser {
+    public:
+        explicit JsonParser(std::string_view input) : s_(input) {
+            if(s_.size() >= 3 && static_cast<unsigned char>(s_[0]) == 0xEF &&
+               static_cast<unsigned char>(s_[1]) == 0xBB &&
+               static_cast<unsigned char>(s_[2]) == 0xBF) {
+                pos_ = 3;
+            }
+        }
+
+        JsonVal ParseRoot() {
+            SkipWS();
+            if(pos_ >= s_.size())
+                return JsonVal::MakeNull();
+            JsonVal v = ParseValue(0);
+            SkipWS();
+            return v;
+        }
+
+    private:
+        std::string_view s_;
+        std::size_t pos_ = 0;
+
+        static bool IsHex(char c) {
+            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+                (c >= 'A' && c <= 'F');
+        }
+        static unsigned HexVal(char c) {
+            if(c >= '0' && c <= '9')
+                return static_cast<unsigned>(c - '0');
+            if(c >= 'a' && c <= 'f')
+                return static_cast<unsigned>(c - 'a' + 10);
+            return static_cast<unsigned>(c - 'A' + 10);
+        }
+
+        void SkipWS() {
+            while(pos_ < s_.size()) {
+                char c = s_[pos_];
+                if(c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+                    ++pos_;
+                    continue;
+                }
+                if(c == '/' && pos_ + 1 < s_.size()) {
+                    if(s_[pos_ + 1] == '/') {
+                        pos_ += 2;
+                        while(pos_ < s_.size() && s_[pos_] != '\n')
+                            ++pos_;
+                        continue;
+                    }
+                    if(s_[pos_ + 1] == '*') {
+                        pos_ += 2;
+                        while(pos_ + 1 < s_.size() &&
+                              !(s_[pos_] == '*' && s_[pos_ + 1] == '/'))
+                            ++pos_;
+                        pos_ = (pos_ + 1 < s_.size()) ? (pos_ + 2) : s_.size();
+                        continue;
+                    }
+                }
+                if(c == '#') {
+                    while(pos_ < s_.size() && s_[pos_] != '\n')
+                        ++pos_;
+                    continue;
+                }
+                break;
+            }
+        }
+
+        std::uint32_t ParseHex4() {
+            if(pos_ + 4 > s_.size())
+                throw std::runtime_error("JSON: truncated \\u escape");
+            std::uint32_t v = 0;
+            for(int i = 0; i < 4; ++i) {
+                char c = s_[pos_++];
+                if(!IsHex(c))
+                    throw std::runtime_error("JSON: invalid hex digit");
+                v = (v << 4) | HexVal(c);
+            }
+            return v;
+        }
+
+        std::string ParseString(char quote) {
+            ++pos_; // skip opening quote
+            std::string out;
+            while(pos_ < s_.size()) {
+                char c = s_[pos_++];
+                if(c == quote)
+                    return out;
+                if(c == '\\' && pos_ < s_.size()) {
+                    char esc = s_[pos_++];
+                    switch(esc) {
+                        case '"': out.push_back('"'); break;
+                        case '\'': out.push_back('\''); break;
+                        case '\\': out.push_back('\\'); break;
+                        case '/': out.push_back('/'); break;
+                        case 'b': out.push_back('\b'); break;
+                        case 'f': out.push_back('\f'); break;
+                        case 'n': out.push_back('\n'); break;
+                        case 'r': out.push_back('\r'); break;
+                        case 't': out.push_back('\t'); break;
+                        case 'u': {
+                            std::uint32_t cp = ParseHex4();
+                            if(cp >= 0xD800u && cp <= 0xDBFFu &&
+                               pos_ + 6 <= s_.size() && s_[pos_] == '\\' &&
+                               s_[pos_ + 1] == 'u') {
+                                pos_ += 2;
+                                std::uint32_t low = ParseHex4();
+                                if(low >= 0xDC00u && low <= 0xDFFFu) {
+                                    cp = 0x10000u +
+                                        (((cp - 0xD800u) << 10) |
+                                         (low - 0xDC00u));
+                                }
+                            }
+                            AppendUtf8(out, cp);
+                            break;
+                        }
+                        default:
+                            out.push_back(esc);
+                            break;
+                    }
+                } else {
+                    out.push_back(c);
+                }
+            }
+            throw std::runtime_error("JSON: unterminated string");
+        }
+
+        std::string ParseKey() {
+            SkipWS();
+            if(pos_ < s_.size() && (s_[pos_] == '"' || s_[pos_] == '\''))
+                return ParseString(s_[pos_]);
+            std::size_t start = pos_;
+            while(pos_ < s_.size()) {
+                unsigned char c = static_cast<unsigned char>(s_[pos_]);
+                if(c <= ' ' || c == ':' || c == '=' || c == ',' || c == ';' ||
+                   c == '}' || c == ']')
+                    break;
+                ++pos_;
+            }
+            if(pos_ == start)
+                throw std::runtime_error("JSON: expected object key");
+            return std::string(s_.substr(start, pos_ - start));
+        }
+
+        JsonVal ParseNumber() {
+            std::size_t start = pos_;
+            bool isFloat = false;
+            if(pos_ < s_.size() && (s_[pos_] == '-' || s_[pos_] == '+'))
+                ++pos_;
+            while(pos_ < s_.size() && s_[pos_] >= '0' && s_[pos_] <= '9')
+                ++pos_;
+            if(pos_ < s_.size() && s_[pos_] == '.') {
+                isFloat = true;
+                ++pos_;
+                while(pos_ < s_.size() && s_[pos_] >= '0' && s_[pos_] <= '9')
+                    ++pos_;
+            }
+            if(pos_ < s_.size() && (s_[pos_] == 'e' || s_[pos_] == 'E')) {
+                isFloat = true;
+                ++pos_;
+                if(pos_ < s_.size() && (s_[pos_] == '+' || s_[pos_] == '-'))
+                    ++pos_;
+                while(pos_ < s_.size() && s_[pos_] >= '0' && s_[pos_] <= '9')
+                    ++pos_;
+            }
+            std::string tok(s_.substr(start, pos_ - start));
+            if(tok.empty() || tok == "-" || tok == "+")
+                throw std::runtime_error("JSON: invalid number");
+            if(!isFloat) {
+                char *endp = nullptr;
+                long long v = std::strtoll(tok.c_str(), &endp, 10);
+                if(endp && *endp == '\0')
+                    return JsonVal::MakeInt(static_cast<std::int64_t>(v));
+            }
+            char *endp = nullptr;
+            double dv = std::strtod(tok.c_str(), &endp);
+            if(!endp || *endp != '\0')
+                throw std::runtime_error("JSON: invalid number");
+            return JsonVal::MakeReal(dv);
+        }
+
+        JsonVal ParseValue(int depth) {
+            if(depth > 128)
+                throw std::runtime_error("JSON: nesting too deep");
+            SkipWS();
+            if(pos_ >= s_.size())
+                throw std::runtime_error("JSON: unexpected end of input");
+            char c = s_[pos_];
+            if(c == '"' || c == '\'')
+                return JsonVal::MakeString(ParseString(c));
+            if(c == '[') {
+                ++pos_;
+                JsonVal arr = JsonVal::MakeArray();
+                SkipWS();
+                if(pos_ < s_.size() && s_[pos_] == ']') {
+                    ++pos_;
+                    return arr;
+                }
+                while(pos_ < s_.size()) {
+                    arr.arr.push_back(ParseValue(depth + 1));
+                    SkipWS();
+                    if(pos_ < s_.size() &&
+                       (s_[pos_] == ',' || s_[pos_] == ';')) {
+                        ++pos_;
+                        SkipWS();
+                        if(pos_ < s_.size() && s_[pos_] == ']') {
+                            ++pos_;
+                            return arr;
+                        }
+                        continue;
+                    }
+                    if(pos_ < s_.size() && s_[pos_] == ']') {
+                        ++pos_;
+                        return arr;
+                    }
+                    throw std::runtime_error("JSON: expected ',' or ']'");
+                }
+                throw std::runtime_error("JSON: unterminated array");
+            }
+            if(c == '{') {
+                ++pos_;
+                JsonVal obj = JsonVal::MakeObject();
+                SkipWS();
+                if(pos_ < s_.size() && s_[pos_] == '}') {
+                    ++pos_;
+                    return obj;
+                }
+                while(pos_ < s_.size()) {
+                    std::string key = ParseKey();
+                    SkipWS();
+                    if(pos_ < s_.size() && s_[pos_] == ':') {
+                        ++pos_;
+                    } else if(pos_ < s_.size() && s_[pos_] == '=') {
+                        ++pos_;
+                        if(pos_ < s_.size() && s_[pos_] == '>')
+                            ++pos_;
+                    } else {
+                        throw std::runtime_error("JSON: expected ':' or '='");
+                    }
+                    JsonVal val = ParseValue(depth + 1);
+                    bool replaced = false;
+                    for(auto &kv : obj.obj) {
+                        if(kv.first == key) {
+                            kv.second = std::move(val);
+                            replaced = true;
+                            break;
+                        }
+                    }
+                    if(!replaced)
+                        obj.obj.emplace_back(std::move(key), std::move(val));
+                    SkipWS();
+                    if(pos_ < s_.size() &&
+                       (s_[pos_] == ',' || s_[pos_] == ';')) {
+                        ++pos_;
+                        SkipWS();
+                        if(pos_ < s_.size() && s_[pos_] == '}') {
+                            ++pos_;
+                            return obj;
+                        }
+                        continue;
+                    }
+                    if(pos_ < s_.size() && s_[pos_] == '}') {
+                        ++pos_;
+                        return obj;
+                    }
+                    throw std::runtime_error("JSON: expected ',' or '}'");
+                }
+                throw std::runtime_error("JSON: unterminated object");
+            }
+            if(c == '-' || c == '+' || (c >= '0' && c <= '9'))
+                return ParseNumber();
+            if(s_.substr(pos_, 4) == "true") {
+                pos_ += 4;
+                return JsonVal::MakeBool(true);
+            }
+            if(s_.substr(pos_, 5) == "false") {
+                pos_ += 5;
+                return JsonVal::MakeBool(false);
+            }
+            if(s_.substr(pos_, 4) == "null" || s_.substr(pos_, 4) == "void") {
+                pos_ += 4;
+                return JsonVal::MakeNull();
+            }
+            throw std::runtime_error("JSON: unexpected token");
+        }
+    };
+
+    void EscapeJsonString(std::string &out, const std::string &s) {
+        out.push_back('"');
+        for(unsigned char c : s) {
+            switch(c) {
+                case '"': out += "\\\""; break;
+                case '\\': out += "\\\\"; break;
+                case '\b': out += "\\b"; break;
+                case '\f': out += "\\f"; break;
+                case '\n': out += "\\n"; break;
+                case '\r': out += "\\r"; break;
+                case '\t': out += "\\t"; break;
+                default:
+                    if(c < 0x20) {
+                        char buf[8];
+                        std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+                        out += buf;
+                    } else {
+                        out.push_back(static_cast<char>(c));
+                    }
+                    break;
+            }
+        }
+        out.push_back('"');
+    }
+
+    void SerializeVal(std::string &out, const JsonVal &v, int indent,
+                      const char *nl) {
+        switch(v.kind) {
+            case JsonVal::Kind::Null:
+                out += "null";
+                break;
+            case JsonVal::Kind::Bool:
+                out += (v.bval ? "true" : "false");
+                break;
+            case JsonVal::Kind::Int:
+                out += std::to_string(v.ival);
+                break;
+            case JsonVal::Kind::Real: {
+                if(!std::isfinite(v.dval)) {
+                    out += "null";
+                } else {
+                    char buf[64];
+                    std::snprintf(buf, sizeof(buf), "%.17g", v.dval);
+                    out += buf;
+                }
+                break;
+            }
+            case JsonVal::Kind::String:
+                EscapeJsonString(out, v.sval);
+                break;
+            case JsonVal::Kind::Array: {
+                if(v.arr.empty()) {
+                    out += "[]";
+                    break;
+                }
+                out += "[";
+                out += nl;
+                for(std::size_t i = 0; i < v.arr.size(); ++i) {
+                    out.append(static_cast<std::size_t>(indent + 1), ' ');
+                    SerializeVal(out, v.arr[i], indent + 1, nl);
+                    if(i + 1 < v.arr.size())
+                        out.push_back(',');
+                    out += nl;
+                }
+                out.append(static_cast<std::size_t>(indent), ' ');
+                out.push_back(']');
+                break;
+            }
+            case JsonVal::Kind::Object: {
+                if(v.obj.empty()) {
+                    out += "{}";
+                    break;
+                }
+                out += "{";
+                out += nl;
+                for(std::size_t i = 0; i < v.obj.size(); ++i) {
+                    out.append(static_cast<std::size_t>(indent + 1), ' ');
+                    EscapeJsonString(out, v.obj[i].first);
+                    out += ": ";
+                    SerializeVal(out, v.obj[i].second, indent + 1, nl);
+                    if(i + 1 < v.obj.size())
+                        out.push_back(',');
+                    out += nl;
+                }
+                out.append(static_cast<std::size_t>(indent), ' ');
+                out.push_back('}');
+                break;
+            }
+        }
+    }
+
+    std::string ToUtf8(const tTJSVariant &v) { return ttstr{ v }.AsStdString(); }
+    tTJSVariant FromUtf8(const std::string &s) { return tTJSVariant(ttstr{ s }); }
+
+    JsonVal JsonFromVariant(const tTJSVariant &v);
+
+    class MemberCollector : public tTJSDispatch {
+    public:
+        explicit MemberCollector(JsonVal *obj) : obj_(obj) {}
+        tjs_error FuncCall(tjs_uint32, const tjs_char *membername, tjs_uint32 *,
+                           tTJSVariant *result, tjs_int numparams,
+                           tTJSVariant **param, iTJSDispatch2 *) override {
+            if(membername)
+                return TJS_E_MEMBERNOTFOUND;
+            if(numparams > 2) {
+                const tTVInteger flags = param[1]->AsInteger();
+                if(!(flags & TJS_HIDDENMEMBER)) {
+                    obj_->obj.emplace_back(ToUtf8(*param[0]),
+                                           JsonFromVariant(*param[2]));
+                }
+            }
+            if(result)
+                *result = true;
+            return TJS_S_OK;
+        }
+    private:
+        JsonVal *obj_;
+    };
+
+    JsonVal JsonFromVariant(const tTJSVariant &v) {
+        switch(v.Type()) {
+            case tvtInteger:
+                return JsonVal::MakeInt(static_cast<std::int64_t>(v.AsInteger()));
+            case tvtReal:
+                return JsonVal::MakeReal(static_cast<double>(v.AsReal()));
+            case tvtString:
+                return JsonVal::MakeString(ToUtf8(v));
+            case tvtObject: {
+                iTJSDispatch2 *obj = v.AsObjectNoAddRef();
+                if(!obj)
+                    return JsonVal::MakeNull();
+                if(obj->IsInstanceOf(TJS_IGNOREPROP, nullptr, nullptr,
+                                     TJS_W("Array"), obj) == TJS_S_TRUE) {
+                    JsonVal arr = JsonVal::MakeArray();
+                    const tjs_int count = TJSGetArrayElementCount(obj);
+                    arr.arr.reserve(static_cast<std::size_t>(count > 0 ? count : 0));
+                    for(tjs_int i = 0; i < count; ++i) {
+                        tTJSVariant elem;
+                        if(obj->PropGetByNum(TJS_IGNOREPROP, i, &elem, obj) == TJS_S_OK)
+                            arr.arr.push_back(JsonFromVariant(elem));
+                        else
+                            arr.arr.push_back(JsonVal::MakeNull());
+                    }
+                    return arr;
+                }
+                JsonVal dict = JsonVal::MakeObject();
+                MemberCollector collector(&dict);
+                tTJSVariantClosure closure(&collector);
+                obj->EnumMembers(TJS_IGNOREPROP, &closure, obj);
+                return dict;
+            }
+            default:
+                return JsonVal::MakeNull();
+        }
+    }
+
+    void VariantFromJson(const JsonVal &v, tTJSVariant &out) {
+        switch(v.kind) {
+            case JsonVal::Kind::Null:
+                out.Clear();
+                break;
+            case JsonVal::Kind::Bool:
+                out = tTJSVariant(v.bval ? 1 : 0);
+                break;
+            case JsonVal::Kind::Int:
+                out = tTJSVariant(static_cast<tTVInteger>(v.ival));
+                break;
+            case JsonVal::Kind::Real:
+                out = tTJSVariant(static_cast<tTVReal>(v.dval));
+                break;
+            case JsonVal::Kind::String:
+                out = FromUtf8(v.sval);
+                break;
+            case JsonVal::Kind::Array: {
+                iTJSDispatch2 *arr = TJSCreateArrayObject();
+                out = tTJSVariant(arr, arr);
+                arr->Release();
+                iTJSDispatch2 *target = out.AsObjectNoAddRef();
+                tjs_int idx = 0;
+                for(const auto &elem : v.arr) {
+                    tTJSVariant ev;
+                    VariantFromJson(elem, ev);
+                    target->PropSetByNum(TJS_MEMBERENSURE, idx++, &ev, target);
+                }
+                break;
+            }
+            case JsonVal::Kind::Object: {
+                iTJSDispatch2 *dic = TJSCreateDictionaryObject();
+                out = tTJSVariant(dic, dic);
+                dic->Release();
+                iTJSDispatch2 *target = out.AsObjectNoAddRef();
+                for(const auto &kv : v.obj) {
+                    tTJSVariant ev;
+                    VariantFromJson(kv.second, ev);
+                    ttstr key(kv.first);
+                    target->PropSet(TJS_MEMBERENSURE, key.c_str(), nullptr, &ev, target);
+                }
+                break;
+            }
+        }
+    }
+
+    std::string ReadStorageText(const ttstr &filename, bool utf8) {
+        if(utf8) {
+            std::unique_ptr<tTJSBinaryStream> stream(
+                TVPCreateStream(filename, TJS_BS_READ));
+            if(!stream)
+                TVPThrowExceptionMessage(TJS_W("cannot open JSON storage: %1"), filename);
+            const tjs_uint64 sz = stream->GetSize();
+            std::string buf(static_cast<std::size_t>(sz), '\0');
+            if(sz > 0)
+                stream->ReadBuffer(buf.data(), static_cast<tjs_uint>(sz));
+            return buf;
+        }
+        std::unique_ptr<iTJSTextReadStream> stream(
+            TVPCreateTextStreamForRead(filename, TJS_W("")));
+        if(!stream)
+            TVPThrowExceptionMessage(TJS_W("cannot open JSON storage: %1"), filename);
+        ttstr content;
+        stream->Read(content, 0);
+        return content.AsStdString();
+    }
+
+    void WriteStorageText(const ttstr &filename, const std::string &content) {
+        std::unique_ptr<tTJSBinaryStream> stream(
+            TVPCreateStream(filename, TJS_BS_WRITE));
+        if(!stream)
+            TVPThrowExceptionMessage(TJS_W("cannot write JSON storage: %1"), filename);
+        if(!content.empty())
+            stream->WriteBuffer(content.data(), static_cast<tjs_uint>(content.size()));
+    }
+
+    struct ScriptsJson {
+        static tjs_error evalJSON(tTJSVariant *result, tjs_int numparams,
+                                  tTJSVariant **param, iTJSDispatch2 *) {
+            if(numparams < 1)
+                return TJS_E_BADPARAMCOUNT;
+            try {
+                JsonParser parser(ToUtf8(*param[0]));
+                JsonVal val = parser.ParseRoot();
+                if(result)
+                    VariantFromJson(val, *result);
+            } catch(const std::exception &e) {
+                TVPThrowExceptionMessage(TJS_W("evalJSON failed: %1"), ttstr(e.what()));
+            }
+            return TJS_S_OK;
+        }
+
+        static tjs_error evalJSONStorage(tTJSVariant *result, tjs_int numparams,
+                                         tTJSVariant **param, iTJSDispatch2 *) {
+            if(numparams < 1)
+                return TJS_E_BADPARAMCOUNT;
+            const ttstr filename{ *param[0] };
+            const bool utf8 = numparams > 1 && static_cast<tjs_int>(*param[1]) != 0;
+            try {
+                std::string text = ReadStorageText(filename, utf8);
+                JsonParser parser(text);
+                JsonVal val = parser.ParseRoot();
+                if(result)
+                    VariantFromJson(val, *result);
+            } catch(const std::exception &e) {
+                TVPThrowExceptionMessage(TJS_W("evalJSONStorage failed: %1"), ttstr(e.what()));
+            }
+            return TJS_S_OK;
+        }
+
+        static tjs_error saveJSON(tTJSVariant *result, tjs_int numparams,
+                                  tTJSVariant **param, iTJSDispatch2 *) {
+            if(numparams < 2)
+                return TJS_E_BADPARAMCOUNT;
+            const ttstr filename{ *param[0] };
+            const int newline = numparams > 3 ? static_cast<tjs_int>(*param[3]) : 0;
+            bool saved = true;
+            try {
+                std::string out;
+                SerializeVal(out, JsonFromVariant(*param[1]), 0,
+                             newline == 0 ? "\r\n" : "\n");
+                WriteStorageText(filename, out);
+            } catch(...) {
+                TVPAddLog(TJS_W("saveJSON: ") + filename);
+                saved = false;
+            }
+            if(result)
+                *result = saved;
+            return TJS_S_OK;
+        }
+
+        static tjs_error toJSONString(tTJSVariant *result, tjs_int numparams,
+                                      tTJSVariant **param, iTJSDispatch2 *) {
+            if(numparams < 1)
+                return TJS_E_BADPARAMCOUNT;
+            const int newline = numparams > 1 ? static_cast<tjs_int>(*param[1]) : 0;
+            std::string out;
+            SerializeVal(out, JsonFromVariant(*param[0]), 0,
+                         newline == 0 ? "\r\n" : "\n");
+            if(result)
+                *result = FromUtf8(out);
+            return TJS_S_OK;
+        }
+    };
+
+} // namespace
+
+NCB_ATTACH_CLASS(ScriptsJson, Scripts) {
+    RawCallback("evalJSON", &ScriptsJson::evalJSON, TJS_STATICMEMBER);
+    RawCallback("evalJSONStorage", &ScriptsJson::evalJSONStorage, TJS_STATICMEMBER);
+    RawCallback("saveJSON", &ScriptsJson::saveJSON, TJS_STATICMEMBER);
+    RawCallback("toJSONString", &ScriptsJson::toJSONString, TJS_STATICMEMBER);
+}
+''', encoding="utf-8", newline="\n")
+print("[krkr2] Wrote clean-room zero-dependency cpp/plugins/json/jsonPlugin.cpp OK.")
+
+# 7. Patch cpp/plugins/CMakeLists.txt to compile & force-load all 7 new plugins (PUBLIC sources)
+#    and propagate log/ include dir + fmt/spdlog/lz4 PUBLIC targets.
+pl_cmake = src / "cpp/plugins/CMakeLists.txt"
+pl_txt = pl_cmake.read_text(encoding="utf-8")
+repls = [
+    (
+        "Add 7 new plugins to krkr2plugin PUBLIC sources",
+        "    csvParser.cpp\n    layerExMovie.cpp\n",
+        "    csvParser.cpp\n"
+        "    packinone.cpp\n"
+        "    layerExMovie.cpp\n"
+        "    layerExBTOA.cpp\n"
+        "    LayerExRaster.cpp\n"
+        "    LayerExAreaAverage.cpp\n"
+        "    util_generic.cpp\n"
+        "    lzfs.cpp\n"
+        "    json/jsonPlugin.cpp\n",
+    ),
+    (
+        "Expose cpp/core/log include dir",
+        "    ${KRKR2CORE_PATH}/base\n",
+        "    ${KRKR2CORE_PATH}/base\n"
+        "    ${KRKR2CORE_PATH}/log\n",
+    ),
+    (
+        "Promote fmt/spdlog to PUBLIC and link lz4::lz4 PUBLIC for lzfs.cpp",
+        "find_package(fmt CONFIG REQUIRED)\n"
+        "target_link_libraries(${PROJECT_NAME} PRIVATE fmt::fmt)\n\n"
+        "find_package(spdlog CONFIG REQUIRED)\n"
+        "target_link_libraries(${PROJECT_NAME} PRIVATE spdlog::spdlog)",
+        "find_package(fmt CONFIG REQUIRED)\n"
+        "target_link_libraries(${PROJECT_NAME} PUBLIC fmt::fmt)\n\n"
+        "find_package(spdlog CONFIG REQUIRED)\n"
+        "target_link_libraries(${PROJECT_NAME} PUBLIC spdlog::spdlog)\n\n"
+        "find_package(lz4 CONFIG REQUIRED)\n"
+        "target_link_libraries(${PROJECT_NAME} PUBLIC lz4::lz4)",
+    ),
+]
+for label, old, new in repls:
+    if pl_txt.count(old) != 1:
+        raise SystemExit(f"cpp/plugins/CMakeLists.txt: expected 1 match for {label}, got {pl_txt.count(old)}")
+    pl_txt = pl_txt.replace(old, new, 1)
+    print(f"[krkr2] Patched cpp/plugins/CMakeLists.txt: {label}")
+pl_cmake.write_text(pl_txt, encoding="utf-8", newline="\n")
+PY
 
 echo "[krkr2] Patching shinki/static_link.rs to retain all built-in NCB plugins via -force_load on iOS..."
 python3 - "${SRC_DIR}/shinki/static_link.rs" << 'PY'
@@ -897,10 +1863,21 @@ patch_one(
 )
 
 # 9. ScriptMgnIntf.cpp:
+#    - Register both KAGParser and KAGParserEx (matching upstream aa5398d6).
 #    - Log patch.tjs / startup.tjs / AfterStartup.tjs execution & errors.
+#    - Log unhandled TJS exceptions before System.exceptionHandler can swallow them.
 patch_one(
     "cpp/core/base/ScriptMgnIntf.cpp",
     [
+        (
+            "Register both KAGParser and KAGParserEx classes",
+            """    /* KAG special support */
+    registerObject(TJS_W("KAGParser"), TVPCreateNativeClass_KAGParser());""",
+            """    /* KAG special support */
+    iTJSDispatch2 *kagparserclass = TVPCreateNativeClass_KAGParser();
+    registerObject(TJS_W("KAGParser"), kagparserclass);
+    registerObject(TJS_W("KAGParserEx"), kagparserclass);""",
+        ),
         (
             "Log patch.tjs execution and errors",
             """        ttstr patch = TVPGetAppPath() + "patch.tjs";
@@ -940,7 +1917,19 @@ patch_one(
                 TVPExecuteStorage(patch);
         } catch(...) {
         }""",
-            """        } catch(...) {
+            """        } catch(const TJS::eTJSScriptError &ex) {
+            spdlog::warn("SHINKI_EMU_KRKR_DBG startup.tjs threw scriptErr={} trace={}",
+                ex.getMessage().AsStdString(), ex.GetTrace().AsStdString());
+            if(!TVPIsExistentStorage(TJS_W("system/Initialize.tjs"))) {
+                throw;
+            }
+        } catch(const TJS::eTJS &ex) {
+            spdlog::warn("SHINKI_EMU_KRKR_DBG startup.tjs threw tjs={}",
+                ex.getMessage().AsStdString());
+            if(!TVPIsExistentStorage(TJS_W("system/Initialize.tjs"))) {
+                throw;
+            }
+        } catch(...) {
             spdlog::warn("SHINKI_EMU_KRKR_DBG startup.tjs threw; checking system/Initialize.tjs fallback");
             if(!TVPIsExistentStorage(TJS_W("system/Initialize.tjs"))) {
                 throw;
@@ -963,6 +1952,45 @@ patch_one(
         } catch(...) {
             spdlog::warn("SHINKI_EMU_KRKR_DBG AfterStartup.tjs threw");
         }""",
+        ),
+        (
+            "Log eTJSScriptException before System.exceptionHandler",
+            """bool TVPProcessUnhandledException(eTJSScriptException &e) {
+    bool result;""",
+            """bool TVPProcessUnhandledException(eTJSScriptException &e) {
+    static int s_uex1 = 0;
+    if(s_uex1 < 24) {
+        ++s_uex1;
+        spdlog::warn("SHINKI_EMU_KRKR_DBG UnhandledExc[ScriptExc] #{} msg={} trace={}",
+            s_uex1, e.getMessage().AsStdString(), e.GetTrace().AsStdString());
+    }
+    bool result;""",
+        ),
+        (
+            "Log eTJSScriptError before System.exceptionHandler",
+            """bool TVPProcessUnhandledException(eTJSScriptError &e) {
+    bool result;""",
+            """bool TVPProcessUnhandledException(eTJSScriptError &e) {
+    static int s_uex2 = 0;
+    if(s_uex2 < 24) {
+        ++s_uex2;
+        spdlog::warn("SHINKI_EMU_KRKR_DBG UnhandledExc[ScriptErr] #{} msg={} trace={}",
+            s_uex2, e.getMessage().AsStdString(), e.GetTrace().AsStdString());
+    }
+    bool result;""",
+        ),
+        (
+            "Log eTJS before System.exceptionHandler",
+            """bool TVPProcessUnhandledException(eTJS &e) {
+    bool result;""",
+            """bool TVPProcessUnhandledException(eTJS &e) {
+    static int s_uex3 = 0;
+    if(s_uex3 < 24) {
+        ++s_uex3;
+        spdlog::warn("SHINKI_EMU_KRKR_DBG UnhandledExc[eTJS] #{} msg={}",
+            s_uex3, e.getMessage().AsStdString());
+    }
+    bool result;""",
         ),
     ],
 )
@@ -1029,17 +2057,18 @@ patch_one(
 #endif""",
         ),
         (
-            "Use SetVisible(true) in doStartup so _currentWindowLayer is initialized",
+            "Activate windows oldest-to-newest in doStartup so newest window owns _currentWindowLayer",
             """    TVPWindowLayer *pWin = TVPWindowLayer::_lastWindowLayer;
     while(pWin) {
         pWin->setVisible(true);
         pWin = pWin->_prevWindow;
     }""",
-            """    TVPWindowLayer *pWin = TVPWindowLayer::_lastWindowLayer;
-    while(pWin) {
-        pWin->SetVisible(true);
-        pWin = pWin->_prevWindow;
-    }
+            """    auto activateOldestFirst = [](auto &&self, TVPWindowLayer *w) -> void {
+        if(!w) return;
+        self(self, w->_prevWindow);
+        w->SetVisible(true);
+    };
+    activateOldestFirst(activateOldestFirst, TVPWindowLayer::_lastWindowLayer);
     spdlog::info("SHINKI_EMU_KRKR_DBG doStartup done activeWin={} lastWinLayer={}",
         static_cast<const void *>(TVPWindowLayer::TVPGetActiveWindow()),
         static_cast<const void *>(TVPWindowLayer::_lastWindowLayer));""",
@@ -1293,6 +2322,155 @@ void NativeSession::ready(void *context, tTJSNI_BaseWindow *window, iTVPTexture2
         ),
     ],
 )
+
+# 14. StorageIntf.cpp:
+#     - Add cached recursive nested auto-path scan (upstream 2468785842/krkr2 commit 2ce305f9).
+patch_one(
+    "cpp/core/base/StorageIntf.cpp",
+    [
+        (
+            "Include filesystem and map for cached nested auto-path entries",
+            """#include <algorithm>
+#include <stdexcept>
+#include <memory>""",
+            """#include <algorithm>
+#include <filesystem>
+#include <map>
+#include <stdexcept>
+#include <memory>""",
+        ),
+        (
+            "Add TVPAddNestedAutoPathEntries helper before TVPRebuildAutoPathTable",
+            """static tjs_uint TVPRebuildAutoPathTable() {""",
+            """struct tTVPNestedAutoPathEntry {
+    std::string name;
+    std::string uri;
+};
+
+static std::map<std::string, std::vector<tTVPNestedAutoPathEntry>>
+    TVPNestedAutoPathCache;
+
+static tjs_uint TVPAddNestedAutoPathEntries(const ttstr &path) {
+    ttstr local = path;
+    try {
+        TVPGetLocalName(local);
+    } catch(...) {
+        return 0;
+    }
+    std::error_code ec;
+    const auto root = std::filesystem::path(local.AsStdString());
+    if(!std::filesystem::is_directory(root, ec))
+        return 0;
+
+    const std::string base = path.AsStdString();
+    auto cached = TVPNestedAutoPathCache.find(base);
+    if(cached == TVPNestedAutoPathCache.end()) {
+        std::vector<tTVPNestedAutoPathEntry> entries;
+        for(auto it = std::filesystem::recursive_directory_iterator(root, ec);
+            !ec && it != std::filesystem::recursive_directory_iterator();
+            it.increment(ec)) {
+            if(!it->is_regular_file(ec))
+                continue;
+            std::string name = it->path().filename().string();
+            for(char &ch : name) {
+                if(ch >= 'A' && ch <= 'Z')
+                    ch += 'a' - 'A';
+            }
+            const std::string folder = it->path()
+                                           .parent_path()
+                                           .lexically_relative(root)
+                                           .generic_string();
+            std::string uri = base;
+            if(!folder.empty() && folder != ".")
+                uri += folder + "/";
+            entries.push_back({ std::move(name), std::move(uri) });
+        }
+        cached = TVPNestedAutoPathCache.emplace(base, std::move(entries)).first;
+    }
+
+    for(const auto &entry : cached->second)
+        TVPAutoPathTable.Add(ttstr(entry.name.c_str()),
+                             ttstr(entry.uri.c_str()));
+    return (tjs_uint)cached->second.size();
+}
+
+static tjs_uint TVPRebuildAutoPathTable() {""",
+        ),
+        (
+            "Invoke TVPAddNestedAutoPathEntries inside normal folder branch",
+            """            TVPStorageMediaManager.GetListAt(path, &lister);
+            for(auto &i : lister.list) {
+                TVPAutoPathTable.Add(i, path);
+                count++;
+            }
+        }""",
+            """            TVPStorageMediaManager.GetListAt(path, &lister);
+            for(auto &i : lister.list) {
+                TVPAutoPathTable.Add(i, path);
+                count++;
+            }
+            count += TVPAddNestedAutoPathEntries(path);
+        }""",
+        ),
+    ],
+)
+
+# 15. tjsDictionary.cpp:
+#     - Log Dictionary.loadStruct non-KBAD100 failures (filename, size, 8-byte hex magic) for universal diagnostics.
+patch_one(
+    "cpp/core/tjs2/tjsDictionary.cpp",
+    [
+        (
+            "Include spdlog in tjsDictionary.cpp",
+            """#include "tjsBinarySerializer.h"
+#include "tjsDebug.h\"""",
+            """#include "tjsBinarySerializer.h"
+#include "tjsDebug.h"
+#include <spdlog/spdlog.h>""",
+        ),
+        (
+            "Log Dictionary.loadStruct non-KBAD100 failures with magic bytes",
+            """            bool isbin = false;
+            try {
+                tjs_uint64 streamlen = stream->GetSize();
+                if(streamlen >= tTJSBinarySerializer::HEADER_LENGTH) {
+                    tjs_uint8 header[tTJSBinarySerializer::HEADER_LENGTH];
+                    stream->Read(header, tTJSBinarySerializer::HEADER_LENGTH);
+                    if(tTJSBinarySerializer::IsBinary(header)) {""",
+            """            bool isbin = false;
+            tjs_uint64 dbgLen = 0;
+            tjs_uint8 dbgHdr[tTJSBinarySerializer::HEADER_LENGTH] = {};
+            try {
+                tjs_uint64 streamlen = stream->GetSize();
+                dbgLen = streamlen;
+                if(streamlen >= tTJSBinarySerializer::HEADER_LENGTH) {
+                    tjs_uint8 header[tTJSBinarySerializer::HEADER_LENGTH];
+                    stream->Read(header, tTJSBinarySerializer::HEADER_LENGTH);
+                    memcpy(dbgHdr, header, tTJSBinarySerializer::HEADER_LENGTH);
+                    if(tTJSBinarySerializer::IsBinary(header)) {""",
+        ),
+        (
+            "Emit SHINKI_EMU_KRKR_DBG Dict::loadStruct FAIL before returning TJS_E_INVALIDPARAM",
+            """            delete stream;
+            if(isbin)
+                return TJS_S_OK;
+            return TJS_E_INVALIDPARAM;""",
+            """            delete stream;
+            if(isbin)
+                return TJS_S_OK;
+            static int s_lsFailLog = 0;
+            if(s_lsFailLog < 16) {
+                ++s_lsFailLog;
+                spdlog::warn(
+                    "SHINKI_EMU_KRKR_DBG Dict::loadStruct FAIL #{} name={} len={} magic={:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+                    s_lsFailLog, name.AsStdString(), dbgLen,
+                    dbgHdr[0], dbgHdr[1], dbgHdr[2], dbgHdr[3],
+                    dbgHdr[4], dbgHdr[5], dbgHdr[6], dbgHdr[7]);
+            }
+            return TJS_E_INVALIDPARAM;""",
+        ),
+    ],
+)
 PY
 
 echo "[krkr2] Patching vcpkg cocos2dx port so Director::~Director() does not call exit(0) on embedded iOS..."
@@ -1451,6 +2629,15 @@ required = [
     "getSample.dll",
     "psbfile.dll",
     "fstat.dll",
+    "PackinOne.dll",
+    "layerExBTOA.dll",
+    "layerExRaster.dll",
+    "layerExAreaAverage.dll",
+    "util_generic.dll",
+    "lzfs.dll",
+    "json.dll",
+    "taglist",
+    "SHINKI_EMU_KRKR_DBG Dict::loadStruct FAIL",
 ]
 missing = []
 for name in required:

@@ -87,9 +87,12 @@ enum LaunchDiagnostics {
         clearCrashMarker()
         LaunchDiagnosticsFeed.shared.reset()
 
+        let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+        let appBuild = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
         let entriesSummary = summarizeGameDirectory(atPath: gamePath)
         let header = """
         === LilaSGal Engine Launch Diagnostics ===
+        AppVersion: \(appVersion) (\(appBuild))
         Time: \(ISO8601DateFormatter().string(from: Date()))
         Device: \(UIDevice.current.model) | iOS \(UIDevice.current.systemVersion)
         AppBundle: \(Bundle.main.bundlePath)

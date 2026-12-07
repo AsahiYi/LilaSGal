@@ -392,6 +392,11 @@ struct SettingsView: View {
                         .font(.caption.monospaced().weight(.medium))
                 }
                 Divider().opacity(0.35)
+                statusRow(
+                    "App 版本",
+                    "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?") (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"))"
+                )
+                Divider().opacity(0.35)
                 statusRow("C ABI 协议", "v\(LilaSCoreBridge.abiVersion)")
                 Divider().opacity(0.35)
                 statusRow("渲染管线", "SwiftUI + Metal 三模宿主")

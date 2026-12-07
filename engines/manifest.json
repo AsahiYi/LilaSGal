@@ -27,6 +27,7 @@
       "commit": "70a2b754632018df93fd5178356aa0c86155f829",
       "upstream_repo": "https://github.com/2468785842/krkr2",
       "upstream_commit": "dca7264572a63e753c1b07ca7053513d1751ce70",
+      "upstream_sync_commit": "681a92cb2716363bbfb24c6f28870aa903569e1d",
       "asset_name": "krkr2-ios-arm64.tar.gz",
       "enabled": true
     },
