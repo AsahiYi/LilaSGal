@@ -101,7 +101,7 @@ private enum ShinkiCoreLoader {
             var shouldRecord = isImportant
             if !shouldRecord {
                 ShinkiCoreLoader.logLock.lock()
-                if ShinkiCoreLoader.logCounter < 600 {
+                if ShinkiCoreLoader.logCounter < 1200 {
                     ShinkiCoreLoader.logCounter += 1
                     shouldRecord = true
                 }
@@ -549,6 +549,8 @@ final class ShinkiEngineSession: ObservableObject {
     private var retainedBoxPtr: UnsafeMutableRawPointer?
     private var isClosing: Bool = false
     private var uploadedFrameCount: UInt64 = 0
+    private var hasLoggedNonBlackFrame: Bool = false
+    private var inputErrorLogCount: Int = 0
     private var lastReportedTerminalState: UInt32 = 0
 
     private static var nextEpochCounter: UInt64 = 1
@@ -603,6 +605,8 @@ final class ShinkiEngineSession: ObservableObject {
         self.sessionEpoch = epoch
         self.isClosing = false
         self.uploadedFrameCount = 0
+        self.hasLoggedNonBlackFrame = false
+        self.inputErrorLogCount = 0
         self.lastReportedTerminalState = 0
         self.callbackBox = box
         let rawCtx = Unmanaged.passRetained(box).toOpaque()
@@ -840,12 +844,15 @@ final class ShinkiEngineSession: ObservableObject {
         )
 
         var frameIndex: UInt64 = 0
+        var needNonBlackProbe = false
         stateLock.lock()
         self.lastFrameIdentity = surface.identity
         self.uploadedFrameCount += 1
         frameIndex = self.uploadedFrameCount
+        needNonBlackProbe = !self.hasLoggedNonBlackFrame
         stateLock.unlock()
-        if frameIndex == 1 || frameIndex == 2 || frameIndex == 5 || frameIndex == 30 {
+        let isScheduledSample = (frameIndex <= 10 || frameIndex == 30 || frameIndex == 60)
+        if isScheduledSample || needNonBlackProbe {
             let stats = Self.sampleFramePixels(
                 pixels: pixelPtr,
                 width: width,
@@ -853,9 +860,24 @@ final class ShinkiEngineSession: ObservableObject {
                 strideBytes: stride,
                 totalBytes: surface.cpu.pixels.len
             )
-            LaunchDiagnostics.log(
-                "Metal frame #\(frameIndex) gen=\(surface.identity.generation): \(width)x\(height) stride=\(stride) bgra=\(isBGRA) flipY=\(flipY) nonBlack=\(stats.nonBlack)/\(stats.total) center=\(stats.centerRGBA)"
-            )
+            var isFirstNonBlack = false
+            if stats.nonBlack > 0 && needNonBlackProbe {
+                stateLock.lock()
+                if !self.hasLoggedNonBlackFrame {
+                    self.hasLoggedNonBlackFrame = true
+                    isFirstNonBlack = true
+                }
+                stateLock.unlock()
+            }
+            if isFirstNonBlack {
+                LaunchDiagnostics.log(
+                    "Metal FIRST NON-BLACK frame #\(frameIndex) gen=\(surface.identity.generation): \(width)x\(height) stride=\(stride) bgra=\(isBGRA) flipY=\(flipY) nonBlack=\(stats.nonBlack)/\(stats.total) center=\(stats.centerRGBA)"
+                )
+            } else if isScheduledSample {
+                LaunchDiagnostics.log(
+                    "Metal frame #\(frameIndex) gen=\(surface.identity.generation): \(width)x\(height) stride=\(stride) bgra=\(isBGRA) flipY=\(flipY) nonBlack=\(stats.nonBlack)/\(stats.total) center=\(stats.centerRGBA)"
+                )
+            }
         }
         return .ready
     }
@@ -950,7 +972,10 @@ final class ShinkiEngineSession: ObservableObject {
             self.stateLock.unlock()
             guard stillOpen else { return }
             var err = ShinkiEmuError()
-            _ = controlFn(handle, control, &err)
+            let ctrlStatus = controlFn(handle, control, &err)
+            if ctrlStatus != ShinkiEmuOK {
+                LaunchDiagnostics.log("control(\(control)) FAILED status=\(ctrlStatus) msg=\(formatShinkiError(err, status: ctrlStatus))")
+            }
         }
     }
 
@@ -993,7 +1018,11 @@ final class ShinkiEngineSession: ObservableObject {
             self.stateLock.unlock()
             guard stillOpen else { return }
             var err = ShinkiEmuError()
-            _ = controlFn(handle, UInt32(paused ? ShinkiEmuCONTROL_PAUSE : ShinkiEmuCONTROL_RESUME), &err)
+            let cmd = UInt32(paused ? ShinkiEmuCONTROL_PAUSE : ShinkiEmuCONTROL_RESUME)
+            let ctrlStatus = controlFn(handle, cmd, &err)
+            if ctrlStatus != ShinkiEmuOK {
+                LaunchDiagnostics.log("control(pause=\(paused)) FAILED status=\(ctrlStatus) msg=\(formatShinkiError(err, status: ctrlStatus))")
+            }
         }
         DispatchQueue.main.async {
             if case .running = self.phase, paused {
@@ -1033,6 +1062,7 @@ final class ShinkiEngineSession: ObservableObject {
         box?.markCancelled()
 
         let callLock = self.apiCallLock
+        LaunchDiagnostics.log("stop() requested hasSession=\(handle != nil)")
         engineQueue.async { [weak self] in
             if let api, let handle {
                 api.pointee.cancel?(handle)
@@ -1164,7 +1194,19 @@ final class ShinkiEngineSession: ObservableObject {
             ev.window = winState
             configure(&ev)
             var err = ShinkiEmuError()
-            _ = inputFn(handle, &ev, 1, &err)
+            let status = inputFn(handle, &ev, 1, &err)
+            if status != ShinkiEmuOK {
+                var shouldLog = false
+                self.stateLock.lock()
+                if self.inputErrorLogCount < 8 {
+                    self.inputErrorLogCount += 1
+                    shouldLog = true
+                }
+                self.stateLock.unlock()
+                if shouldLog {
+                    LaunchDiagnostics.log("input() FAILED kind=\(ev.kind) status=\(status) msg=\(formatShinkiError(err, status: status))")
+                }
+            }
         }
     }
 

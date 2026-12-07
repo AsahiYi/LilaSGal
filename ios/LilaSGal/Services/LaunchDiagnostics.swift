@@ -102,7 +102,14 @@ enum LaunchDiagnostics {
         """
 
         lock.lock()
-        try? header.appending("\n").write(to: lastLaunchLogURL, atomically: true, encoding: .utf8)
+        let prevTail = readPreviousTailLocked(maxTailBytes: 4096, maxLines: 18)
+        var initialContent = header + "\n"
+        if !prevTail.isEmpty {
+            initialContent += "--- Previous Session Tail ---\n"
+            initialContent += prevTail + "\n"
+            initialContent += "--- Current Session ---\n"
+        }
+        try? initialContent.write(to: lastLaunchLogURL, atomically: true, encoding: .utf8)
         lock.unlock()
 
         LaunchDiagnosticsFeed.shared.append("目标目录：\(URL(fileURLWithPath: gamePath).lastPathComponent)")
@@ -132,9 +139,9 @@ enum LaunchDiagnostics {
         LaunchDiagnosticsFeed.shared.append(formatted)
     }
 
-    /// Reads at most the head (4 KB) + tail (20 KB) of `last_launch.log` so displaying logs in SwiftUI
+    /// Reads at most the head (8 KB) + tail (56 KB) of `last_launch.log` so displaying logs in SwiftUI
     /// is always instantaneous and never freezes the main thread even if a log file is large.
-    static func readLastLaunchLog(maxBytes: Int = 24 * 1024) -> String {
+    static func readLastLaunchLog(maxBytes: Int = 64 * 1024) -> String {
         lock.lock()
         defer { lock.unlock() }
 
@@ -157,8 +164,8 @@ enum LaunchDiagnostics {
                 : text
         }
 
-        let headLimit = 4096
-        let tailLimit = max(4096, maxBytes - headLimit)
+        let headLimit = 8192
+        let tailLimit = max(8192, maxBytes - headLimit)
         let headData = (try? fh.read(upToCount: headLimit)) ?? Data()
         let tailOffset = UInt64(max(0, fileSize - tailLimit))
         try? fh.seek(toOffset: tailOffset)
@@ -171,6 +178,26 @@ enum LaunchDiagnostics {
         ... [中间已省略 \(fileSize - headLimit - tailLimit) 字节，完整文件可点击右上角导出] ...
         \(tailText)
         """
+    }
+
+    private static func readPreviousTailLocked(maxTailBytes: Int, maxLines: Int) -> String {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: lastLaunchLogURL.path),
+              let fileSize = (attrs[.size] as? NSNumber)?.intValue,
+              fileSize > 0,
+              let fh = try? FileHandle(forReadingFrom: lastLaunchLogURL) else {
+            return ""
+        }
+        defer { try? fh.close() }
+        if fileSize > maxTailBytes {
+            try? fh.seek(toOffset: UInt64(fileSize - maxTailBytes))
+        }
+        let data = (try? fh.readToEnd()) ?? Data()
+        let raw = String(decoding: data, as: UTF8.self)
+        let lines = raw
+            .components(separatedBy: .newlines)
+            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        guard !lines.isEmpty else { return "" }
+        return lines.suffix(maxLines).joined(separator: "\n")
     }
 
     static func clearLog() {

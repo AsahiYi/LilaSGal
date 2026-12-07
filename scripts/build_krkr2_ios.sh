@@ -184,7 +184,7 @@ p.write_text(txt.replace(old, new, 1), encoding="utf-8")
 print("[krkr2] Patched RenderUtils.h OK (_postUpdate now shared across RenderManager_ogl.cpp and MainScene.cpp).")
 PY
 
-echo "[krkr2] Patching WindowIntf.cpp, NativeSession.cpp, MainScene.cpp, and TVPWindow.cpp for iOS software->Metal rendering, frame publish ordering, and clean teardown..."
+echo "[krkr2] Patching krkr2 C++ sources for r26 (WaitVSync/Show fix, PassThrough Show, vomOverlay RGBA->Metal, safe teardown, and full X-Ray diagnostics)..."
 python3 - "${SRC_DIR}" << 'PY'
 import pathlib, sys
 
@@ -201,14 +201,36 @@ def patch_one(rel: str, replacements: list[tuple[str, str, str]]) -> None:
         print(f"[krkr2] Patched {rel}: {label}")
     p.write_text(txt, encoding="utf-8")
 
-# 1. WindowIntf.cpp: notify embedded host->frame_changed() unconditionally after
-#    DrawDevice->Update() (upstream LayerManager::NotifyUpdateRegionFixed is commented
-#    out, leaving WindowUpdating permanently false and dropping all frames after #2).
+# 1. WindowIntf.cpp:
+#    - Always call DrawDevice->Show() under embedded host even if WaitVSync is true
+#      (UpdateVSyncThread is #if 0 and DeliverDrawDeviceShow is never called).
+#    - Notify embedded host->frame_changed() AFTER DrawDevice->Show() so NativeSession::ready()
+#      receives any newly allocated DrawBuffer texture before marking changed_.
+#    - Log SetWaitVSync, SetDrawDeviceObject, and first 12 UpdateContent calls.
 patch_one(
     "cpp/core/visual/WindowIntf.cpp",
     [
         (
-            "Notify embedded host->frame_changed after DrawDevice->Update",
+            "Include spdlog",
+            """#include "tjsCommHead.h"
+#include <exception>""",
+            """#include "tjsCommHead.h"
+#include <exception>
+#include <spdlog/spdlog.h>""",
+        ),
+        (
+            "Log SetDrawDeviceObject",
+            """        DrawDevice = tmpDrawDevice;
+        DrawDevice->SetWindowInterface(const_cast<tTJSNI_BaseWindow *>(this));
+        ResetDrawDevice();""",
+            """        DrawDevice = tmpDrawDevice;
+        DrawDevice->SetWindowInterface(const_cast<tTJSNI_BaseWindow *>(this));
+        spdlog::info("SHINKI_EMU_KRKR_DBG SetDrawDeviceObject win={} dd={}",
+            static_cast<const void *>(this), static_cast<const void *>(DrawDevice));
+        ResetDrawDevice();""",
+        ),
+        (
+            "Always Show() under embedded host and notify frame_changed after Show()",
             """        DrawDevice->Update();
 
         if(!WaitVSync)
@@ -217,65 +239,986 @@ patch_one(
         EndUpdate();""",
             """        DrawDevice->Update();
 
-        if(const auto host = TVPGetEmbeddedSessionHost())
+        const auto host = TVPGetEmbeddedSessionHost();
+        if(!WaitVSync || host)
+            DrawDevice->Show();
+
+        if(host) {
+            static int s_updLog = 0;
+            if(s_updLog < 12) {
+                ++s_updLog;
+                spdlog::info("SHINKI_EMU_KRKR_DBG UpdateContent #{} win={} waitVSync={} dd={}",
+                    s_updLog, static_cast<const void *>(this), WaitVSync, static_cast<const void *>(DrawDevice));
+            }
             host->frame_changed(host->context, this);
-
-        if(!WaitVSync)
-            DrawDevice->Show();
+        }
 
         EndUpdate();""",
+        ),
+        (
+            "Log SetWaitVSync",
+            """void tTJSNI_BaseWindow::SetWaitVSync(bool enable) {
+    WaitVSync = enable;
+    UpdateVSyncThread();
+}""",
+            """void tTJSNI_BaseWindow::SetWaitVSync(bool enable) {
+    WaitVSync = enable;
+    spdlog::info("SHINKI_EMU_KRKR_DBG SetWaitVSync win={} enable={}",
+        static_cast<const void *>(this), enable);
+    UpdateVSyncThread();
+}""",
         ),
     ],
 )
 
-# 2. NativeSession.cpp:
-#    - Switch embedded iOS renderer to krkr2's built-in NEON software renderer ("software")
-#      so RGBA8888 frames upload straight to Metal without deprecated GLES2/FBO/glReadPixels.
-#    - Mark changed_ immediately when frame_changed fires with a bound texture.
-#    - Clear TJSExecutionCancelled BEFORE TVPSystemUninit() so script finalizers can release
-#      WaveSoundBuffer streams cleanly instead of aborting teardown and poisoning runtime_poisoned.
-#    - Log exact failing teardown step + exception message if any cleanup step ever throws.
+# 2. PassThroughDrawDevice.cpp:
+#    - Mirror BasicDrawDevice::Show() by pushing DrawBuffer texture to form->UpdateDrawBuffer().
+patch_one(
+    "cpp/core/visual/impl/PassThroughDrawDevice.cpp",
+    [
+        (
+            "Include WindowImpl, TVPWindow, and spdlog",
+            """#include "WindowIntf.h"
+#include "DebugIntf.h\"""",
+            """#include "WindowIntf.h"
+#include "WindowImpl.h"
+#include "TVPWindow.h"
+#include "DebugIntf.h"
+#include <spdlog/spdlog.h>""",
+        ),
+        (
+            "Forward DrawBuffer texture in PassThroughDrawDevice::Show()",
+            """void tTVPPassThroughDrawDevice::Show() {
+    if(Drawer) {
+        // TVPDrawCursor();
+        Drawer->Show();
+    }
+}""",
+            """void tTVPPassThroughDrawDevice::Show() {
+    if(Window) {
+        iWindowLayer *form = Window->getForm();
+        if(form && !Managers.empty()) {
+            iTVPBaseBitmap *buf = Managers.back()->GetDrawBuffer();
+            if(buf) {
+                static int s_ptShowLog = 0;
+                if(s_ptShowLog < 4) {
+                    ++s_ptShowLog;
+                    spdlog::info("SHINKI_EMU_KRKR_DBG PassThroughShow #{} tex={}",
+                        s_ptShowLog, static_cast<const void *>(buf->GetTexture()));
+                }
+                form->UpdateDrawBuffer(buf->GetTexture());
+            }
+        }
+    }
+    if(Drawer) {
+        // TVPDrawCursor();
+        Drawer->Show();
+    }
+}""",
+        ),
+    ],
+)
+
+# 3. LayerManager.cpp:
+#    - Log first 10 UpdateToDrawDevice() calls (primary visibility/opacity, child counts, update rects, DrawBuffer).
+patch_one(
+    "cpp/core/visual/LayerManager.cpp",
+    [
+        (
+            "Include spdlog",
+            """#include "tjsCommHead.h"
+
+#include "tjsArray.h\"""",
+            """#include "tjsCommHead.h"
+#include <spdlog/spdlog.h>
+
+#include "tjsArray.h\"""",
+        ),
+        (
+            "Log first 10 UpdateToDrawDevice snapshots",
+            """void tTVPLayerManager::UpdateToDrawDevice() {
+    // drawdevice -> layer
+    if(!Primary)
+        return;
+    Primary->CompleteForWindow(this);
+}""",
+            """void tTVPLayerManager::UpdateToDrawDevice() {
+    // drawdevice -> layer
+    static int s_lmLog = 0;
+    if(s_lmLog < 10) {
+        ++s_lmLog;
+        spdlog::info(
+            "SHINKI_EMU_KRKR_DBG LayerMgr::Update #{} primary={} vis={} opa={} kids={} visKids={} updRects={} drawBuf={} ({}x{})",
+            s_lmLog,
+            static_cast<const void *>(Primary),
+            Primary ? Primary->GetVisible() : false,
+            Primary ? Primary->GetOpacity() : -1,
+            Primary ? static_cast<int>(Primary->GetCount()) : -1,
+            Primary ? static_cast<int>(Primary->GetVisibleChildrenCount()) : -1,
+            static_cast<int>(UpdateRegion.GetCount()),
+            static_cast<const void *>(DrawBuffer),
+            DrawBuffer ? static_cast<int>(DrawBuffer->GetWidth()) : 0,
+            DrawBuffer ? static_cast<int>(DrawBuffer->GetHeight()) : 0);
+    }
+    if(!Primary)
+        return;
+    Primary->CompleteForWindow(this);
+}""",
+        ),
+    ],
+)
+
+# 4. VideoOvlImpl.cpp:
+#    - Log VideoOverlay::Open / Play / Stop / EC_COMPLETE and Open exceptions.
+patch_one(
+    "cpp/core/visual/impl/VideoOvlImpl.cpp",
+    [
+        (
+            "Include spdlog",
+            """#include "tjsCommHead.h"
+
+#include <algorithm>""",
+            """#include "tjsCommHead.h"
+#include <spdlog/spdlog.h>
+
+#include <algorithm>""",
+        ),
+        (
+            "Log VideoOverlay::Open entry",
+            """void tTJSNI_VideoOverlay::Open(const ttstr &_name) {
+    // open
+
+    // first, close
+    Close();""",
+            """void tTJSNI_VideoOverlay::Open(const ttstr &_name) {
+    // open
+    spdlog::info("SHINKI_EMU_KRKR_DBG VideoOverlay::Open name={} mode={}",
+        _name.AsStdString(), static_cast<int>(Mode));
+
+    // first, close
+    Close();""",
+        ),
+        (
+            "Log VideoOverlay::Open failure",
+            """    } catch(...) {
+        if(istream)
+            istream->Release();
+        Close();
+        throw;
+    }""",
+            """    } catch(...) {
+        spdlog::error("SHINKI_EMU_KRKR_DBG VideoOverlay::Open FAILED name={} mode={}",
+            _name.AsStdString(), static_cast<int>(Mode));
+        if(istream)
+            istream->Release();
+        Close();
+        throw;
+    }""",
+        ),
+        (
+            "Log VideoOverlay::Play and Stop",
+            """void tTJSNI_VideoOverlay::Play() {
+    // start playing
+    if(VideoOverlay) {
+        VideoOverlay->Play();
+        ClearWndProcMessages();
+        if(Mode != vomMFEVR)
+            SetStatus(ssPlay);
+    }
+}
+//---------------------------------------------------------------------------
+void tTJSNI_VideoOverlay::Stop() {
+    // stop playing
+    if(VideoOverlay) {
+        VideoOverlay->Stop();
+        ClearWndProcMessages();
+        if(Mode != vomMFEVR)
+            SetStatus(ssStop);
+    }
+}""",
+            """void tTJSNI_VideoOverlay::Play() {
+    // start playing
+    spdlog::info("SHINKI_EMU_KRKR_DBG VideoOverlay::Play mode={} hasOvl={}",
+        static_cast<int>(Mode), VideoOverlay != nullptr);
+    if(VideoOverlay) {
+        VideoOverlay->Play();
+        ClearWndProcMessages();
+        if(Mode != vomMFEVR)
+            SetStatus(ssPlay);
+    }
+}
+//---------------------------------------------------------------------------
+void tTJSNI_VideoOverlay::Stop() {
+    // stop playing
+    spdlog::info("SHINKI_EMU_KRKR_DBG VideoOverlay::Stop mode={} hasOvl={}",
+        static_cast<int>(Mode), VideoOverlay != nullptr);
+    if(VideoOverlay) {
+        VideoOverlay->Stop();
+        ClearWndProcMessages();
+        if(Mode != vomMFEVR)
+            SetStatus(ssStop);
+    }
+}""",
+        ),
+        (
+            "Log VideoOverlay::EC_COMPLETE",
+            """                        case EC_COMPLETE:
+                            if(Status == ssPlay) {""",
+            """                        case EC_COMPLETE:
+                            spdlog::info("SHINKI_EMU_KRKR_DBG VideoOverlay::EC_COMPLETE status={} loop={}",
+                                static_cast<int>(Status), Loop);
+                            if(Status == ssPlay) {""",
+        ),
+    ],
+)
+
+# 5. KRMoviePlayer.cpp:
+#    - Under TVPGetEmbeddedSessionHost(), convert vomOverlay YUV420P frames to RGBA via sws_scale
+#      and present them through the owner window's UpdateDrawBuffer() + host->frame_changed(),
+#      so fullscreen/overlay movies are visible on Metal instead of disappearing into Cocos2d GL.
+patch_one(
+    "cpp/core/movie/ffmpeg/KRMoviePlayer.cpp",
+    [
+        (
+            "Include EmbeddedSession, RenderManager, spdlog, unordered_map",
+            """#include "cocos2d/YUVSprite.h"
+
+extern std::thread::id TVPMainThreadID;
+
+NS_KRMOVIE_BEGIN""",
+            """#include "cocos2d/YUVSprite.h"
+#include "EmbeddedSession.h"
+#include "RenderManager.h"
+#include <spdlog/spdlog.h>
+#include <unordered_map>
+
+extern std::thread::id TVPMainThreadID;
+
+NS_KRMOVIE_BEGIN
+
+static std::unordered_map<const VideoPresentOverlay *, tTJSNI_Window *> s_embeddedOverlayWin;
+static std::unordered_map<const VideoPresentOverlay *, iTVPTexture2D *> s_embeddedOverlayTex;""",
+        ),
+        (
+            "Release cached embedded RGBA video texture on ClearNode",
+            """void VideoPresentOverlay::ClearNode() {
+    if(m_pRootNode) {
+        m_pRootNode->removeFromParent(), m_pRootNode = nullptr;
+        m_pSprite = nullptr;
+    }
+}""",
+            """void VideoPresentOverlay::ClearNode() {
+    auto it = s_embeddedOverlayTex.find(this);
+    if(it != s_embeddedOverlayTex.end()) {
+        if(it->second) it->second->Release();
+        s_embeddedOverlayTex.erase(it);
+    }
+    if(m_pRootNode) {
+        m_pRootNode->removeFromParent(), m_pRootNode = nullptr;
+        m_pSprite = nullptr;
+    }
+}""",
+        ),
+        (
+            "Present vomOverlay frames via sws_scale RGBA texture under embedded host",
+            """    if(!pic.rgba) {
+        return;
+    }
+    if(!Visible) {
+        m_pRootNode->setVisible(false);
+        return;
+    } else {
+        m_pRootNode->setVisible(true);
+    }""",
+            """    if(!pic.rgba) {
+        return;
+    }
+    if(const auto host = TVPGetEmbeddedSessionHost()) {
+        if(!Visible) {
+            if(m_pRootNode) m_pRootNode->setVisible(false);
+            return;
+        }
+        if(pic.width > 0 && pic.height > 0 && pic.data[0] && pic.data[1] && pic.data[2]) {
+            tTJSNI_Window *win = nullptr;
+            auto wit = s_embeddedOverlayWin.find(this);
+            if(wit != s_embeddedOverlayWin.end()) win = wit->second;
+            if(!win) win = TVPWindowLayer::TVPGetActiveWindow();
+            iWindowLayer *form = win ? win->getForm() : nullptr;
+            if(win && form) {
+                tjs_int winW = 0, winH = 0;
+                if(auto dd = win->GetDrawDevice()) dd->GetSrcSize(winW, winH);
+                if(winW <= 0 || winH <= 0) form->GetSize(winW, winH);
+                if(winW <= 0 || winH <= 0) { winW = pic.width; winH = pic.height; }
+                const tTVPRect &rc = GetBounds();
+                int dstX = rc.left, dstY = rc.top, dstW = rc.get_width(), dstH = rc.get_height();
+                if(dstW <= 0 || dstH <= 0) { dstX = 0; dstY = 0; dstW = winW; dstH = winH; }
+                if(dstX < 0) { dstW += dstX; dstX = 0; }
+                if(dstY < 0) { dstH += dstY; dstY = 0; }
+                if(dstX + dstW > winW) dstW = winW - dstX;
+                if(dstY + dstH > winH) dstH = winH - dstY;
+                if(dstW > 0 && dstH > 0) {
+                    iTVPTexture2D *&tex = s_embeddedOverlayTex[this];
+                    if(!tex || static_cast<int>(tex->GetWidth()) != winW || static_cast<int>(tex->GetHeight()) != winH) {
+                        if(tex) tex->Release();
+                        tex = TVPGetRenderManager()->CreateTexture2D(
+                            nullptr, 0, static_cast<unsigned int>(winW), static_cast<unsigned int>(winH),
+                            TVPTextureFormat::RGBA);
+                    }
+                    if(tex) {
+                        auto *dstBase = static_cast<uint8_t *>(tex->GetScanLineForWrite(0));
+                        int dstPitch = tex->GetPitch();
+                        if(dstBase && dstPitch >= winW * 4) {
+                            if(dstX != 0 || dstY != 0 || dstW != winW || dstH != winH) {
+                                memset(dstBase, 0, static_cast<size_t>(dstPitch) * static_cast<size_t>(winH));
+                            }
+                            img_convert_ctx = sws_getCachedContext(
+                                img_convert_ctx,
+                                pic.width, pic.height, AV_PIX_FMT_YUV420P,
+                                dstW, dstH, AV_PIX_FMT_RGBA,
+                                SWS_BILINEAR, nullptr, nullptr, nullptr);
+                            if(img_convert_ctx) {
+                                const uint8_t *srcData[4] = { pic.data[0], pic.data[1], pic.data[2], nullptr };
+                                int srcStride[4] = { pic.width, pic.width / 2, pic.width / 2, 0 };
+                                uint8_t *dstData[4] = { dstBase + dstY * dstPitch + dstX * 4, nullptr, nullptr, nullptr };
+                                int dstStride[4] = { dstPitch, 0, 0, 0 };
+                                sws_scale(img_convert_ctx, srcData, srcStride, 0, pic.height, dstData, dstStride);
+                                static int s_mvFrameLog = 0;
+                                if(s_mvFrameLog < 3) {
+                                    ++s_mvFrameLog;
+                                    spdlog::info("SHINKI_EMU_KRKR_DBG MoviePresent #{} src={}x{} dst=({},{},{}x{}) win={}x{}",
+                                        s_mvFrameLog, pic.width, pic.height, dstX, dstY, dstW, dstH, winW, winH);
+                                }
+                                form->UpdateDrawBuffer(tex);
+                                host->frame_changed(host->context, win);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    }
+    if(!Visible) {
+        m_pRootNode->setVisible(false);
+        return;
+    } else {
+        m_pRootNode->setVisible(true);
+    }""",
+        ),
+        (
+            "Request window redraw on VideoPresentOverlay::Stop under embedded host",
+            """void KRMovie::VideoPresentOverlay::Stop() {
+    if(m_pSprite)
+        m_pSprite->setVisible(false);
+    TVPMoviePlayer::Stop();
+}""",
+            """void KRMovie::VideoPresentOverlay::Stop() {
+    if(m_pSprite)
+        m_pSprite->setVisible(false);
+    TVPMoviePlayer::Stop();
+    if(TVPGetEmbeddedSessionHost()) {
+        auto wit = s_embeddedOverlayWin.find(this);
+        if(wit != s_embeddedOverlayWin.end() && wit->second) {
+            wit->second->RequestUpdate();
+        }
+    }
+}""",
+        ),
+        (
+            "Track owner window in MoviePlayerOverlay and log BuildGraph/OnPlayEvent",
+            """MoviePlayerOverlay::~MoviePlayerOverlay() {
+    assert(std::this_thread::get_id() == TVPMainThreadID);
+    delete m_pPlayer;
+    m_pPlayer = nullptr;
+}
+
+void MoviePlayerOverlay::SetWindow(tTJSNI_Window *window) {
+    ClearNode();
+    m_pOwnerWindow = window;""",
+            """MoviePlayerOverlay::~MoviePlayerOverlay() {
+    assert(std::this_thread::get_id() == TVPMainThreadID);
+    s_embeddedOverlayWin.erase(this);
+    delete m_pPlayer;
+    m_pPlayer = nullptr;
+}
+
+void MoviePlayerOverlay::SetWindow(tTJSNI_Window *window) {
+    ClearNode();
+    m_pOwnerWindow = window;
+    s_embeddedOverlayWin[this] = window;
+    spdlog::info("SHINKI_EMU_KRKR_DBG MoviePlayerOverlay::SetWindow win={}", static_cast<const void *>(window));""",
+        ),
+        (
+            "Log MoviePlayerOverlay::BuildGraph and OnPlayEvent",
+            """void MoviePlayerOverlay::BuildGraph(tTJSNI_VideoOverlay *callbackwin,
+                                    IStream *stream, const tjs_char *streamname,
+                                    const tjs_char *type, uint64_t size) {
+    m_pCallbackWin = callbackwin;
+    m_pPlayer->SetCallback([this](auto &&PH1, auto &&PH2) {
+        OnPlayEvent(std::forward<decltype(PH1)>(PH1),
+                    std::forward<decltype(PH2)>(PH2));
+    });
+    m_pPlayer->OpenFromStream(stream, streamname, type, size);
+}""",
+            """void MoviePlayerOverlay::BuildGraph(tTJSNI_VideoOverlay *callbackwin,
+                                    IStream *stream, const tjs_char *streamname,
+                                    const tjs_char *type, uint64_t size) {
+    spdlog::info("SHINKI_EMU_KRKR_DBG MoviePlayerOverlay::BuildGraph size={}", size);
+    m_pCallbackWin = callbackwin;
+    m_pPlayer->SetCallback([this](auto &&PH1, auto &&PH2) {
+        OnPlayEvent(std::forward<decltype(PH1)>(PH1),
+                    std::forward<decltype(PH2)>(PH2));
+    });
+    m_pPlayer->OpenFromStream(stream, streamname, type, size);
+}""",
+        ),
+        (
+            "Log MoviePlayerOverlay::OnPlayEvent",
+            """void MoviePlayerOverlay::OnPlayEvent(KRMovieEvent msg, void *p) {
+    if(msg == KRMovieEvent::Ended) {""",
+            """void MoviePlayerOverlay::OnPlayEvent(KRMovieEvent msg, void *p) {
+    spdlog::info("SHINKI_EMU_KRKR_DBG MoviePlayerOverlay::OnPlayEvent msg={}", static_cast<int>(msg));
+    if(msg == KRMovieEvent::Ended) {""",
+        ),
+    ],
+)
+
+# 6. ThreadImpl.cpp:
+#    - Log ANY worker thread exception immediately instead of silently hiding it until teardown!
+patch_one(
+    "cpp/core/utils/impl/ThreadImpl.cpp",
+    [
+        (
+            "Include spdlog",
+            """#include <thread>
+#include "tjsError.h\"""",
+            """#include <thread>
+#include "tjsError.h"
+#include <spdlog/spdlog.h>""",
+        ),
+        (
+            "Log background worker thread exceptions immediately",
+            """    try {
+        if(!_this->Terminated) _this->Execute();
+    } catch(const TJS::eTJSSilent &) {
+        _this->Terminated = true;
+    } catch(...) {
+        _this->Terminated = true;
+        TVPRecordWorkerFailure(std::current_exception());
+    }
+    try { TVPOnThreadExited(); }
+    catch(...) { TVPRecordWorkerFailure(std::current_exception()); }""",
+            """    try {
+        if(!_this->Terminated) _this->Execute();
+    } catch(const TJS::eTJSSilent &) {
+        _this->Terminated = true;
+    } catch(const TJS::eTJS &e) {
+        _this->Terminated = true;
+        spdlog::error("SHINKI_EMU_KRKR_WORKER_EXCEPTION tjs={}", e.getMessage().AsStdString());
+        TVPRecordWorkerFailure(std::current_exception());
+    } catch(const std::exception &e) {
+        _this->Terminated = true;
+        spdlog::error("SHINKI_EMU_KRKR_WORKER_EXCEPTION std={}", e.what());
+        TVPRecordWorkerFailure(std::current_exception());
+    } catch(...) {
+        _this->Terminated = true;
+        spdlog::error("SHINKI_EMU_KRKR_WORKER_EXCEPTION unknown");
+        TVPRecordWorkerFailure(std::current_exception());
+    }
+    try { TVPOnThreadExited(); }
+    catch(const std::exception &e) {
+        spdlog::error("SHINKI_EMU_KRKR_WORKER_EXIT_EXCEPTION std={}", e.what());
+        TVPRecordWorkerFailure(std::current_exception());
+    } catch(...) {
+        spdlog::error("SHINKI_EMU_KRKR_WORKER_EXIT_EXCEPTION unknown");
+        TVPRecordWorkerFailure(std::current_exception());
+    }""",
+        ),
+    ],
+)
+
+# 7. WaveMixer.cpp:
+#    - Guard null/empty OpenAL device list + fix NUL stride in Init() and log SHINKI_EMU_KRKR_AUDIO_INIT.
+#    - Null-guard TVPAudioRenderer in ~tTVPSoundBuffer().
+#    - Warn instead of throwing in TVPReleaseAudioRenderer() if any stream remained open, preventing session poison.
+patch_one(
+    "cpp/core/sound/win32/WaveMixer.cpp",
+    [
+        (
+            "Include spdlog",
+            """#include "tjsCommHead.h"
+#include <stdexcept>""",
+            """#include "tjsCommHead.h"
+#include <stdexcept>
+#include <spdlog/spdlog.h>""",
+        ),
+        (
+            "Null-guard TVPAudioRenderer in ~tTVPSoundBuffer",
+            """tTVPSoundBuffer::~tTVPSoundBuffer() {
+    tTVPSoundBuffer::Stop();
+    TVPAudioRenderer->ReleaseStream(this);
+    DestroyTVPAudioConverter(_cvt);
+}""",
+            """tTVPSoundBuffer::~tTVPSoundBuffer() {
+    tTVPSoundBuffer::Stop();
+    if(TVPAudioRenderer) TVPAudioRenderer->ReleaseStream(this);
+    DestroyTVPAudioConverter(_cvt);
+}""",
+        ),
+        (
+            "Guard empty OpenAL device enumeration and log Init result",
+            """    bool Init() override {
+        ALboolean enumeration =
+            alcIsExtensionPresent(nullptr, "ALC_ENUMERATION_EXT");
+        if(enumeration == AL_FALSE) {
+            // enumeration not supported
+            _device = alcOpenDevice(nullptr);
+        } else {
+            // enumeration supported
+            const ALCchar *devices =
+                alcGetString(nullptr, ALC_DEVICE_SPECIFIER);
+            std::vector<std::string> alldev;
+            ttstr log(TJS_W("(info) Sound Driver/Device found : "));
+            while(*devices) {
+                TVPAddImportantLog(log + devices);
+                alldev.emplace_back(devices);
+                devices += alldev.back().length();
+            }
+            _device = alcOpenDevice(alldev[0].c_str());
+        }
+        if(!_device)
+            return false;
+
+        _context = alcCreateContext(_device, nullptr);
+        alcMakeContextCurrent(_context);
+
+        return true;
+    }""",
+            """    bool Init() override {
+        ALboolean enumeration =
+            alcIsExtensionPresent(nullptr, "ALC_ENUMERATION_EXT");
+        size_t devCount = 0;
+        if(enumeration == AL_FALSE) {
+            // enumeration not supported
+            _device = alcOpenDevice(nullptr);
+        } else {
+            // enumeration supported
+            const ALCchar *devices =
+                alcGetString(nullptr, ALC_DEVICE_SPECIFIER);
+            std::vector<std::string> alldev;
+            ttstr log(TJS_W("(info) Sound Driver/Device found : "));
+            if(devices) {
+                while(*devices) {
+                    TVPAddImportantLog(log + devices);
+                    alldev.emplace_back(devices);
+                    devices += alldev.back().length() + 1;
+                }
+            }
+            devCount = alldev.size();
+            _device = alldev.empty() ? alcOpenDevice(nullptr) : alcOpenDevice(alldev[0].c_str());
+        }
+        if(!_device) {
+            spdlog::error("SHINKI_EMU_KRKR_AUDIO_INIT FAILED enum={} devCount={}", enumeration != AL_FALSE, devCount);
+            return false;
+        }
+
+        _context = alcCreateContext(_device, nullptr);
+        alcMakeContextCurrent(_context);
+        spdlog::info("SHINKI_EMU_KRKR_AUDIO_INIT OK enum={} devCount={} ctx={}",
+            enumeration != AL_FALSE, devCount, static_cast<const void *>(_context));
+
+        return _context != nullptr;
+    }""",
+        ),
+        (
+            "Avoid poisoning session when releasing audio renderer with lingering streams",
+            """void TVPReleaseAudioRenderer() {
+    if(!TVPAudioRenderer) return;
+    if(TVPAudioRenderer->HasStreams()) throw std::runtime_error("KrKr2 audio renderer still owns streams");
+    delete TVPAudioRenderer;
+    TVPAudioRenderer = nullptr;
+}""",
+            """void TVPReleaseAudioRenderer() {
+    if(!TVPAudioRenderer) return;
+    if(TVPAudioRenderer->HasStreams()) {
+        spdlog::warn("SHINKI_EMU_KRKR_AUDIO_RELEASE_LEAKED_STREAMS releasing renderer safely");
+    }
+    delete TVPAudioRenderer;
+    TVPAudioRenderer = nullptr;
+}""",
+        ),
+    ],
+)
+
+# 8. WaveIntf.cpp:
+#    - Log first 10 TVPCreateWaveDecoder calls + any format lookup failure.
+patch_one(
+    "cpp/core/sound/WaveIntf.cpp",
+    [
+        (
+            "Include spdlog",
+            """#include "tjsCommHead.h"
+
+#include <algorithm>""",
+            """#include "tjsCommHead.h"
+#include <spdlog/spdlog.h>
+
+#include <algorithm>""",
+        ),
+        (
+            "Log TVPCreateWaveDecoder calls and failures",
+            """    for(; i >= 0; i--) {
+        tTVPWaveDecoder *decoder;
+        decoder = TVPWaveDecoderManager.Creators[i]->Create(storagename, ext);
+        if(decoder)
+            return decoder;
+    }
+
+    TVPThrowExceptionMessage(TVPUnknownWaveFormat, storagename);""",
+            """    for(; i >= 0; i--) {
+        tTVPWaveDecoder *decoder;
+        decoder = TVPWaveDecoderManager.Creators[i]->Create(storagename, ext);
+        if(decoder) {
+            static int s_waveDecLog = 0;
+            if(s_waveDecLog < 10) {
+                ++s_waveDecLog;
+                spdlog::info("SHINKI_EMU_KRKR_DBG WaveDecoder #{} OK storage={} ext={} creatorIdx={}",
+                    s_waveDecLog, storagename.AsStdString(), ext.AsStdString(), i);
+            }
+            return decoder;
+        }
+    }
+
+    spdlog::error("SHINKI_EMU_KRKR_DBG WaveDecoder UNKNOWN storage={} ext={} creators={}",
+        storagename.AsStdString(), ext.AsStdString(), TVPWaveDecoderManager.Creators.size());
+    TVPThrowExceptionMessage(TVPUnknownWaveFormat, storagename);""",
+        ),
+    ],
+)
+
+# 9. ScriptMgnIntf.cpp:
+#    - Log patch.tjs / startup.tjs / AfterStartup.tjs execution & errors.
+patch_one(
+    "cpp/core/base/ScriptMgnIntf.cpp",
+    [
+        (
+            "Log patch.tjs execution and errors",
+            """        ttstr patch = TVPGetAppPath() + "patch.tjs";
+        if(TVPIsExistentStorageNoSearch(patch))
+            TVPExecuteStorage(patch);""",
+            """        ttstr patch = TVPGetAppPath() + "patch.tjs";
+        const bool hasPatch = TVPIsExistentStorageNoSearch(patch);
+        spdlog::info("SHINKI_EMU_KRKR_DBG patch.tjs exists={} path={}", hasPatch, patch.AsStdString());
+        if(hasPatch)
+            TVPExecuteStorage(patch);""",
+        ),
+        (
+            "Log patch.tjs error before modal",
+            """    if(!strPatchError.IsEmpty()) {
+        ttstr msg =""",
+            """    if(!strPatchError.IsEmpty()) {
+        spdlog::error("SHINKI_EMU_KRKR_DBG patch.tjs error={}", strPatchError.AsStdString());
+        ttstr msg =""",
+        ),
+        (
+            "Log startup.tjs fallback and AfterStartup.tjs",
+            """        } catch(...) {
+            if(!TVPIsExistentStorage(TJS_W("system/Initialize.tjs"))) {
+                throw;
+            }
+        }
+        if(!TVPStartupSuccess) {
+            // try direct execute initialize.tjs to compatible for
+            // some patch
+            TVPExecuteStorage(TJS_W("system/Initialize.tjs"));
+            TVPStartupSuccess = true;
+        }
+        spdlog::info("Startup script ended.");
+        try {
+            ttstr patch = TVPGetAppPath() + "AfterStartup.tjs";
+            if(TVPIsExistentStorageNoSearch(patch))
+                TVPExecuteStorage(patch);
+        } catch(...) {
+        }""",
+            """        } catch(...) {
+            spdlog::warn("SHINKI_EMU_KRKR_DBG startup.tjs threw; checking system/Initialize.tjs fallback");
+            if(!TVPIsExistentStorage(TJS_W("system/Initialize.tjs"))) {
+                throw;
+            }
+        }
+        if(!TVPStartupSuccess) {
+            // try direct execute initialize.tjs to compatible for
+            // some patch
+            spdlog::info("SHINKI_EMU_KRKR_DBG executing fallback system/Initialize.tjs");
+            TVPExecuteStorage(TJS_W("system/Initialize.tjs"));
+            TVPStartupSuccess = true;
+        }
+        spdlog::info("Startup script ended.");
+        try {
+            ttstr patch = TVPGetAppPath() + "AfterStartup.tjs";
+            const bool hasAfter = TVPIsExistentStorageNoSearch(patch);
+            spdlog::info("SHINKI_EMU_KRKR_DBG AfterStartup.tjs exists={}", hasAfter);
+            if(hasAfter)
+                TVPExecuteStorage(patch);
+        } catch(...) {
+            spdlog::warn("SHINKI_EMU_KRKR_DBG AfterStartup.tjs threw");
+        }""",
+        ),
+    ],
+)
+
+# 10. Application.cpp:
+#     - Log every ShowException() text (with full TJS trace) and silent aborts.
+patch_one(
+    "cpp/core/environ/Application.cpp",
+    [
+        (
+            "Include spdlog",
+            """#include "tjsCommHead.h"
+
+#include <algorithm>""",
+            """#include "tjsCommHead.h"
+#include <spdlog/spdlog.h>
+
+#include <algorithm>""",
+        ),
+        (
+            "Log ShowException text",
+            """void tTVPApplication::ShowException(const ttstr &e) {
+    TVPShowSimpleMessageBox(e, TVPGetErrorDialogTitle());""",
+            """void tTVPApplication::ShowException(const ttstr &e) {
+    spdlog::error("SHINKI_EMU_KRKR_APP_EXCEPTION {}", e.AsStdString());
+    TVPShowSimpleMessageBox(e, TVPGetErrorDialogTitle());""",
+        ),
+        (
+            "Log silent abort in StartApplication",
+            """    } catch(const EAbort &) {
+    } catch(const TJS::eTJSSilent &) {
+        return false;
+        // nothing to do""",
+            """    } catch(const EAbort &) {
+        spdlog::warn("SHINKI_EMU_KRKR_DBG StartApplication caught EAbort");
+    } catch(const TJS::eTJSSilent &) {
+        spdlog::warn("SHINKI_EMU_KRKR_DBG StartApplication caught eTJSSilent");
+        return false;
+        // nothing to do""",
+        ),
+    ],
+)
+
+# 11. MainScene.cpp:
+#     - Skip built-in cocos2d _gameMenu overlay in embedded Shinki mode + null-guard toggles.
+#     - Use pWin->SetVisible(true) (capital S) in doStartup() so _currentWindowLayer is guaranteed set.
+#     - Log doStartup completion and first 8 pointer button events.
+patch_one(
+    "cpp/core/environ/cocos2d/MainScene.cpp",
+    [
+        (
+            "Skip _gameMenu in KRKR2_SHINKI_EMU mode",
+            """    GLubyte handlerOpacity =
+        pGlobalCfgMgr->GetValue<float>("menu_handler_opa", 0.15f) * 255;
+    _gameMenu = TVPGameMainMenu::create(handlerOpacity);
+    GameNode->addChild(_gameMenu, GAME_MENU_ORDER);
+    _gameMenu->shrinkWithTime(1);""",
+            """#if !defined(KRKR2_SHINKI_EMU)
+    GLubyte handlerOpacity =
+        pGlobalCfgMgr->GetValue<float>("menu_handler_opa", 0.15f) * 255;
+    _gameMenu = TVPGameMainMenu::create(handlerOpacity);
+    GameNode->addChild(_gameMenu, GAME_MENU_ORDER);
+    _gameMenu->shrinkWithTime(1);
+#endif""",
+        ),
+        (
+            "Use SetVisible(true) in doStartup so _currentWindowLayer is initialized",
+            """    TVPWindowLayer *pWin = TVPWindowLayer::_lastWindowLayer;
+    while(pWin) {
+        pWin->setVisible(true);
+        pWin = pWin->_prevWindow;
+    }""",
+            """    TVPWindowLayer *pWin = TVPWindowLayer::_lastWindowLayer;
+    while(pWin) {
+        pWin->SetVisible(true);
+        pWin = pWin->_prevWindow;
+    }
+    spdlog::info("SHINKI_EMU_KRKR_DBG doStartup done activeWin={} lastWinLayer={}",
+        static_cast<const void *>(TVPWindowLayer::TVPGetActiveWindow()),
+        static_cast<const void *>(TVPWindowLayer::_lastWindowLayer));""",
+        ),
+        (
+            "Null-guard _gameMenu hide",
+            """            _gameMenu->setVisible(false);""",
+            """            if(_gameMenu)
+                _gameMenu->setVisible(false);""",
+        ),
+        (
+            "Null-guard _gameMenu show",
+            """            _gameMenu->setVisible(true);""",
+            """            if(_gameMenu)
+                _gameMenu->setVisible(true);""",
+        ),
+        (
+            "Log first 8 pointer button events",
+            """void TVPDispatchWindowPointerButton(int button, bool pressed, float x, float y, bool cancelled) {
+    if(button < mbLeft || button > mbX2) return;
+    auto window = TVPWindowLayer::TVPGetActiveWindow();""",
+            """void TVPDispatchWindowPointerButton(int button, bool pressed, float x, float y, bool cancelled) {
+    if(button < mbLeft || button > mbX2) return;
+    auto window = TVPWindowLayer::TVPGetActiveWindow();
+    static int s_ptrLog = 0;
+    if(s_ptrLog < 8) {
+        ++s_ptrLog;
+        spdlog::info("SHINKI_EMU_KRKR_DBG PointerBtn #{} btn={} pressed={} x={:.1f} y={:.1f} cancel={} activeWin={}",
+            s_ptrLog, button, pressed, x, y, cancelled, static_cast<const void *>(window));
+    }""",
+        ),
+    ],
+)
+
+# 12. TVPWindow.cpp:
+#     - Skip redundant cocos2d DrawSprite GL texture upload in embedded host mode.
+patch_one(
+    "cpp/core/environ/impl/TVPWindow.cpp",
+    [
+        (
+            "Skip redundant cocos2d DrawSprite upload under embedded host",
+            """    if(const auto host = TVPGetEmbeddedSessionHost())
+        host->frame_ready(host->context, tjsNativeInstance, tex, LayerWidth, LayerHeight);""",
+            """    if(const auto host = TVPGetEmbeddedSessionHost()) {
+        host->frame_ready(host->context, tjsNativeInstance, tex, LayerWidth, LayerHeight);
+        return;
+    }""",
+        ),
+    ],
+)
+
+# 13. NativeSession.cpp:
+#     - Switch embedded iOS renderer to krkr2's built-in NEON software renderer ("software").
+#     - Mark changed_ immediately when frame_changed fires with a bound texture; log first 4 ready() binds.
+#     - Add 4-point lightweight heartbeat at 2s / 5s / 10s / 20s in advance().
+#     - Clear TJSExecutionCancelled BEFORE TVPSystemUninit(), run Cocos2d unschedule/clear_scene
+#       BEFORE TVPReleaseAudioRenderer(), and log exact TJS/std exception messages on shutdown errors.
 patch_one(
     "shinki/native/NativeSession.cpp",
     [
+        (
+            "Include tjsError.h and heartbeat state",
+            """#include "tjs2/tjsExecutionControl.h"
+#include <spdlog/spdlog.h>""",
+            """#include "tjs2/tjsExecutionControl.h"
+#include "tjs2/tjsError.h"
+#include <spdlog/spdlog.h>""",
+        ),
         (
             "Select built-in software renderer for CPU->Metal presentation",
             """NativeSession::NativeSession(const ShinkiKrkrBootOptions &options)
     : callbacks_(options.callbacks),
       host_{this, "opengl", changed, ready, exit, fullscreen, caption} {}""",
-            """NativeSession::NativeSession(const ShinkiKrkrBootOptions &options)
+            """static std::uint64_t s_hbTicks = 0;
+static std::uint64_t s_hbElapsedNs = 0;
+static int s_hbStage = 0;
+
+NativeSession::NativeSession(const ShinkiKrkrBootOptions &options)
     : callbacks_(options.callbacks),
       host_{this, "software", changed, ready, exit, fullscreen, caption} {}""",
         ),
         (
-            "Propagate frame_changed directly when texture is already bound",
+            "Propagate frame_changed directly when texture is already bound and log ready() texture binds",
             """void NativeSession::changed(void *context, tTJSNI_BaseWindow *window) {
     auto &self = *static_cast<NativeSession *>(context);
     if(!self.window_ || self.window_ == window) self.dirty_ = true;
-}""",
+}
+void NativeSession::ready(void *context, tTJSNI_BaseWindow *window, iTVPTexture2D *texture,
+                          unsigned int width, unsigned int height) {
+    auto &self = *static_cast<NativeSession *>(context);
+    // Follow the original active game window, not the Cocos selector or UI.
+    if(auto active = TVPGetCurrentWindowNative(); active && window != active) return;
+    if(self.texture_ != texture) {
+        texture->AddRef();
+        if(self.texture_) self.texture_->Release();
+        self.texture_ = texture;
+        self.dirty_ = true;
+    }""",
             """void NativeSession::changed(void *context, tTJSNI_BaseWindow *window) {
     auto &self = *static_cast<NativeSession *>(context);
     if(!self.window_ || self.window_ == window) {
         self.dirty_ = true;
         if(self.texture_) self.changed_ = true;
     }
-}""",
+}
+void NativeSession::ready(void *context, tTJSNI_BaseWindow *window, iTVPTexture2D *texture,
+                          unsigned int width, unsigned int height) {
+    auto &self = *static_cast<NativeSession *>(context);
+    // Follow the original active game window, not the Cocos selector or UI.
+    if(auto active = TVPGetCurrentWindowNative(); active && window != active) return;
+    if(self.texture_ != texture) {
+        texture->AddRef();
+        if(self.texture_) self.texture_->Release();
+        self.texture_ = texture;
+        self.dirty_ = true;
+        static int s_readyBindLog = 0;
+        if(s_readyBindLog < 6) {
+            ++s_readyBindLog;
+            spdlog::info("SHINKI_EMU_KRKR_DBG NativeSession::ready bind #{} tex={} logical={}x{} texSize={}x{}",
+                s_readyBindLog, static_cast<const void *>(texture), width, height,
+                texture->GetWidth(), texture->GetHeight());
+        }
+    }""",
         ),
         (
-            "Allow software renderer and log active RenderManager name",
+            "Allow software renderer, reset heartbeat, and log active RenderManager name",
             """    if(TVPGetRenderManager()->IsSoftware()) throw std::runtime_error("SHINKI_EMU_KRKR_NATIVE_GPU_REQUIRED");
     const auto info = frame_info();
     spdlog::info("SHINKI_EMU_KRKR_NATIVE_READY raster={}x{} stage={}x{} stride={} focused={} renderer={}",
         info.width, info.height, info.logical_width, info.logical_height, info.stride,
         ::Application->GetActivating(), reinterpret_cast<const char *>(glGetString(GL_RENDERER)));""",
-            """    const auto info = frame_info();
+            """    s_hbTicks = 0;
+    s_hbElapsedNs = 0;
+    s_hbStage = 0;
+    const auto info = frame_info();
     const char *rm_name = TVPGetRenderManager()->GetName();
     spdlog::info("SHINKI_EMU_KRKR_NATIVE_READY raster={}x{} stage={}x{} stride={} focused={} renderer={}",
         info.width, info.height, info.logical_width, info.logical_height, info.stride,
         ::Application->GetActivating(), rm_name ? rm_name : "unknown");""",
         ),
         (
-            "Clear TJS cancellation before TVPSystemUninit and diagnose shutdown step failures",
+            "Add 4-point lightweight heartbeat in NativeSession::advance()",
+            """    ShinkiKrkrAdvanceResult result{};
+    result.state = exited_ ? 2 : 0;
+    result.exit_code = exit_code_;
+    result.reset_clock = input_.take_reset_clock();
+    result.frame_changed = changed_ && !exited_;
+    return result;""",
+            """    ++s_hbTicks;
+    s_hbElapsedNs += elapsed;
+    static constexpr std::uint64_t kHbTargetsNs[4] = {
+        2000000000ULL, 5000000000ULL, 10000000000ULL, 20000000000ULL
+    };
+    if(s_hbStage < 4 && s_hbElapsedNs >= kHbTargetsNs[s_hbStage]) {
+        ++s_hbStage;
+        unsigned int drawCount = 0;
+        std::uint64_t vmemBytes = 0;
+        if(auto rm = TVPGetRenderManager()) rm->GetRenderStat(drawCount, vmemBytes);
+        spdlog::info(
+            "SHINKI_EMU_KRKR_HEARTBEAT t={:.1f}s ticks={} activeWin={} winCount={} drawCount={} vmemKB={} dirty={} changed={} suspended={}",
+            static_cast<double>(s_hbElapsedNs) / 1e9,
+            s_hbTicks,
+            static_cast<const void *>(TVPGetCurrentWindowNative()),
+            TVPGetWindowCount(),
+            drawCount,
+            vmemBytes >> 10,
+            dirty_,
+            changed_,
+            input_.suspended());
+    }
+    ShinkiKrkrAdvanceResult result{};
+    result.state = exited_ ? 2 : 0;
+    result.exit_code = exit_code_;
+    result.reset_clock = input_.take_reset_clock();
+    result.frame_changed = changed_ && !exited_;
+    return result;""",
+        ),
+        (
+            "Fix shutdown ordering (clear Cocos2d scene before releasing audio) and log exact TJS/std exceptions",
             """    std::exception_ptr failure;
     const auto cleanup = [&](auto &&call) {
         try { call(); } catch(...) { if(!failure) failure = std::current_exception(); }
@@ -312,6 +1255,9 @@ patch_one(
     const auto cleanup = [&](const char *step, auto &&call) {
         try {
             call();
+        } catch(const TJS::eTJS &ex) {
+            spdlog::error("SHINKI_EMU_KRKR_NATIVE_SHUTDOWN_FAILED step={} tjs={}", step, ex.getMessage().AsStdString());
+            if(!failure) failure = std::current_exception();
         } catch(const std::exception &ex) {
             spdlog::error("SHINKI_EMU_KRKR_NATIVE_SHUTDOWN_FAILED step={} err={}", step, ex.what());
             if(!failure) failure = std::current_exception();
@@ -323,13 +1269,15 @@ patch_one(
     if(texture_) { cleanup("texture_release", [&] { texture_->Release(); }); texture_ = nullptr; }
     if(installed_ && !TVPSystemUninitCalled) cleanup("system_uninit", [] { TVPSystemUninit(); });
     if(installed_) cleanup("delete_application", [] { delete Application; Application = nullptr; });
-    cleanup("release_audio", [] { TVPReleaseAudioRenderer(); });
     if(launched_) {
         auto director = cocos2d::Director::getInstance();
         cleanup("unschedule_all", [&] { director->getScheduler()->unscheduleAll(); });
         cleanup("clear_scene", [&] {
             if(auto scene = director->getRunningScene()) scene->removeAllChildrenWithCleanup(true);
         });
+    }
+    cleanup("release_audio", [] { TVPReleaseAudioRenderer(); });
+    if(launched_) {
         cleanup("uninit_ui_ext", [] { TVPUninitUIExtension(); });
         cleanup("clear_pool", [] { cocos2d::PoolManager::getInstance()->getCurrentPool()->clear(); });
         cleanup("recycle_textures", [] { iTVPTexture2D::RecycleProcess(); });
@@ -342,58 +1290,6 @@ patch_one(
     });
     app_.reset();
     modal_.reset();""",
-        ),
-    ],
-)
-
-# 3. MainScene.cpp: skip creating built-in cocos2d _gameMenu overlay in embedded Shinki mode
-#    and guard _gameMenu visibility toggles against null.
-patch_one(
-    "cpp/core/environ/cocos2d/MainScene.cpp",
-    [
-        (
-            "Skip _gameMenu in KRKR2_SHINKI_EMU mode",
-            """    GLubyte handlerOpacity =
-        pGlobalCfgMgr->GetValue<float>("menu_handler_opa", 0.15f) * 255;
-    _gameMenu = TVPGameMainMenu::create(handlerOpacity);
-    GameNode->addChild(_gameMenu, GAME_MENU_ORDER);
-    _gameMenu->shrinkWithTime(1);""",
-            """#if !defined(KRKR2_SHINKI_EMU)
-    GLubyte handlerOpacity =
-        pGlobalCfgMgr->GetValue<float>("menu_handler_opa", 0.15f) * 255;
-    _gameMenu = TVPGameMainMenu::create(handlerOpacity);
-    GameNode->addChild(_gameMenu, GAME_MENU_ORDER);
-    _gameMenu->shrinkWithTime(1);
-#endif""",
-        ),
-        (
-            "Null-guard _gameMenu hide",
-            """            _gameMenu->setVisible(false);""",
-            """            if(_gameMenu)
-                _gameMenu->setVisible(false);""",
-        ),
-        (
-            "Null-guard _gameMenu show",
-            """            _gameMenu->setVisible(true);""",
-            """            if(_gameMenu)
-                _gameMenu->setVisible(true);""",
-        ),
-    ],
-)
-
-# 4. TVPWindow.cpp: skip redundant cocos2d DrawSprite GL texture upload in embedded host mode
-#    since NativeOwner reads the game buffer directly for Metal presentation.
-patch_one(
-    "cpp/core/environ/impl/TVPWindow.cpp",
-    [
-        (
-            "Skip redundant cocos2d DrawSprite upload under embedded host",
-            """    if(const auto host = TVPGetEmbeddedSessionHost())
-        host->frame_ready(host->context, tjsNativeInstance, tex, LayerWidth, LayerHeight);""",
-            """    if(const auto host = TVPGetEmbeddedSessionHost()) {
-        host->frame_ready(host->context, tjsNativeInstance, tex, LayerWidth, LayerHeight);
-        return;
-    }""",
         ),
     ],
 )
