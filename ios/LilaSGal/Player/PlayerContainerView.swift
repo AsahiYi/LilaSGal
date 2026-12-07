@@ -157,9 +157,11 @@ struct PlayerContainerView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @StateObject private var shinkiSession = ShinkiEngineSession()
+    @ObservedObject private var diagFeed = LaunchDiagnosticsFeed.shared
     @State private var metalRenderer: MetalFrameRenderer?
     @State private var showInGameMenu = false
     @State private var showDiagnosticsLog = false
+    @State private var copiedDebugHint = false
     @State private var aspectFillMode = false
     @State private var sessionStartDate = Date()
     @State private var resolvedRootURL: URL?
@@ -281,6 +283,7 @@ struct PlayerContainerView: View {
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
         .onAppear {
+            UIApplication.shared.isIdleTimerDisabled = true
             sessionStartDate = Date()
             store.markPlayed(game)
             if let resolved = store.resolveGameURL(for: game) {
@@ -292,6 +295,7 @@ struct PlayerContainerView: View {
             }
         }
         .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
             let elapsed = Int(Date().timeIntervalSince(sessionStartDate))
             store.recordPlayDuration(elapsed, for: game)
             shinkiSession.stop()
@@ -411,13 +415,58 @@ struct PlayerContainerView: View {
                 .foregroundStyle(.white)
             Text(game.title)
                 .font(.caption)
-                .foregroundStyle(.white.opacity(0.72))
+                .foregroundStyle(.white.opacity(0.76))
                 .lineLimit(2)
+
+            if !diagFeed.recentLines.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(diagFeed.recentLines.suffix(6).enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.system(size: 10, weight: .regular, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.84))
+                            .lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: 320, alignment: .leading)
+                .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+
+            HStack(spacing: 10) {
+                ShareLink(item: LaunchDiagnostics.lastLaunchLogURL) {
+                    Label("导出日志", systemImage: "square.and.arrow.up")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .tint(.white)
+
+                Button(copiedDebugHint ? "已复制" : "复制日志") {
+                    UIPasteboard.general.string = LaunchDiagnostics.readLastLaunchLog()
+                    LilaSHaptics.light()
+                    copiedDebugHint = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        copiedDebugHint = false
+                    }
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.bordered)
+                .tint(.white)
+
+                Button("返回") {
+                    shinkiSession.stop()
+                    dismiss()
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.borderedProminent)
+                .tint(LilaSTheme.lilac)
+            }
+            .padding(.top, 2)
         }
-        .padding(.horizontal, 28)
-        .padding(.vertical, 24)
+        .padding(.horizontal, 22)
+        .padding(.vertical, 22)
         .lilasGlassCard(cornerRadius: 26)
-        .allowsHitTesting(false)
+        .padding(.horizontal, 20)
     }
 
     @ViewBuilder
@@ -574,6 +623,14 @@ struct PlayerContainerView: View {
                 }
 
                 Section("快捷操作") {
+                    Button {
+                        showInGameMenu = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                            showDiagnosticsLog = true
+                        }
+                    } label: {
+                        Label("查看 / 导出启动诊断日志", systemImage: "doc.text.magnifyingglass")
+                    }
                     Button {
                         store.backupSaves(for: game)
                     } label: {

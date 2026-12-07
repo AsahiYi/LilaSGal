@@ -305,27 +305,90 @@ final class GameLibraryStore: ObservableObject {
     }
 
     /// Scans `我的 iPhone/iPad -> LilaSGal -> Games` for any folders copied via Files app.
+    /// Automatically prunes deleted/renamed stale entries, drills up to 3 levels into wrapper
+    /// folders (e.g. `Games/天使纷扰/天使纷扰全CG版/*.xp3`), and re-detects previously unknown entries.
     func refreshManagedDocumentsGames() {
+        var changed = false
+
+        // 1. Prune stale managed entries whose directories were deleted or renamed on disk.
+        let originalCount = games.count
+        var removedItems: [GameItem] = []
+        games.removeAll { item in
+            guard item.importMode == .managedDocuments else { return false }
+            let dirURL = documentsGamesDir.appendingPathComponent(item.storedPath, isDirectory: true)
+            var isDir: ObjCBool = false
+            let exists = fm.fileExists(atPath: dirURL.path, isDirectory: &isDir) && isDir.boolValue
+            if !exists {
+                removedItems.append(item)
+                return true
+            }
+            return false
+        }
+        if games.count != originalCount {
+            changed = true
+            for removed in removedItems {
+                if let coverFile = removed.customCoverFileName {
+                    try? fm.removeItem(at: coversDir.appendingPathComponent(coverFile))
+                }
+                CoverArtworkCache.shared.invalidate(for: removed.id)
+            }
+        }
+
         guard let children = try? fm.contentsOfDirectory(
             at: documentsGamesDir,
             includingPropertiesForKeys: [.isDirectoryKey],
             options: [.skipsHiddenFiles]
-        ) else { return }
+        ) else {
+            if changed { saveCatalog() }
+            return
+        }
 
-        var changed = false
-        for url in children {
-            let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+        let basePathPrefix = documentsGamesDir.standardizedFileURL.path.hasSuffix("/")
+            ? documentsGamesDir.standardizedFileURL.path
+            : documentsGamesDir.standardizedFileURL.path + "/"
+
+        for topURL in children {
+            let isDir = (try? topURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
             guard isDir else { continue }
-            let rel = url.lastPathComponent
-            if games.contains(where: { $0.importMode == .managedDocuments && $0.storedPath == rel }) {
+
+            let topName = topURL.lastPathComponent
+            let (effectiveDir, report) = detectGameWithNestedSearch(at: topURL, maxDepth: 3)
+            let effectivePath = effectiveDir.standardizedFileURL.path
+            let relPath = effectivePath.hasPrefix(basePathPrefix)
+                ? String(effectivePath.dropFirst(basePathPrefix.count))
+                : topName
+
+            // If we already track this exact resolved path, refresh it if previously unknown or cover changed.
+            if let idx = games.firstIndex(where: { $0.importMode == .managedDocuments && $0.storedPath == relPath }) {
+                if (games[idx].engineId == "unknown" && report.engineId != "unknown")
+                    || (games[idx].coverRelPath.isEmpty && !report.coverRelPath.isEmpty) {
+                    applyDetectionReport(report, toIndex: idx)
+                    changed = true
+                }
+                if games[idx].coverRelPath.isEmpty && games[idx].customCoverFileName == nil {
+                    fetchOnlineCoverIfNeeded(for: games[idx])
+                }
                 continue
             }
-            let report = LilaSCoreBridge.detectGame(at: url)
-            let item = makeGameItem(from: report, mode: .managedDocuments, storedPath: rel, bookmark: nil)
+
+            // If an earlier scan stored the outer wrapper folder as Unknown Engine, upgrade it in place.
+            if relPath != topName,
+               let outerIdx = games.firstIndex(where: { $0.importMode == .managedDocuments && $0.storedPath == topName }) {
+                games[outerIdx].storedPath = relPath
+                applyDetectionReport(report, toIndex: outerIdx)
+                if games[outerIdx].coverRelPath.isEmpty && games[outerIdx].customCoverFileName == nil {
+                    fetchOnlineCoverIfNeeded(for: games[outerIdx])
+                }
+                changed = true
+                continue
+            }
+
+            let item = makeGameItem(from: report, mode: .managedDocuments, storedPath: relPath, relativeSubpath: nil, bookmark: nil)
             games.insert(item, at: 0)
             fetchOnlineCoverIfNeeded(for: item)
             changed = true
         }
+
         if changed {
             saveCatalog()
         }
@@ -343,22 +406,35 @@ final class GameLibraryStore: ObservableObject {
             includingResourceValuesForKeys: nil,
             relativeTo: nil
         )
-        let report = LilaSCoreBridge.detectGame(at: folderURL)
+        let (effectiveDir, report) = detectGameWithNestedSearch(at: folderURL, maxDepth: 3)
+        let outerPath = folderURL.standardizedFileURL.path
+        let innerPath = effectiveDir.standardizedFileURL.path
+        let nestedSubpath: String? = {
+            let prefix = outerPath.hasSuffix("/") ? outerPath : outerPath + "/"
+            if innerPath.hasPrefix(prefix) {
+                let sub = String(innerPath.dropFirst(prefix.count))
+                return sub.isEmpty ? nil : sub
+            }
+            return nil
+        }()
         let pathDisplay = folderURL.lastPathComponent
 
         if let idx = games.firstIndex(where: { $0.importMode == .inPlaceBookmark && $0.storedPath == pathDisplay }) {
             games[idx].bookmarkData = bookmark
-            games[idx].engineId = report.engineId
-            games[idx].engineName = report.engineName
-            games[idx].renderMode = report.parsedRenderMode
-            games[idx].confidence = report.confidence
-            games[idx].entryFile = report.entryFile
-            games[idx].coverRelPath = report.coverRelPath
-            games[idx].needsStartupTjs = report.needsStartupTjs
-            games[idx].signals = report.signals
+            games[idx].relativeSubpath = nestedSubpath
+            applyDetectionReport(report, toIndex: idx)
+            if games[idx].coverRelPath.isEmpty && games[idx].customCoverFileName == nil {
+                fetchOnlineCoverIfNeeded(for: games[idx])
+            }
             showToast("已刷新原地目录：\(games[idx].title)（\(report.engineName)）")
         } else {
-            let item = makeGameItem(from: report, mode: .inPlaceBookmark, storedPath: pathDisplay, bookmark: bookmark)
+            let item = makeGameItem(
+                from: report,
+                mode: .inPlaceBookmark,
+                storedPath: pathDisplay,
+                relativeSubpath: nestedSubpath,
+                bookmark: bookmark
+            )
             games.insert(item, at: 0)
             fetchOnlineCoverIfNeeded(for: item)
             showToast("已原地导入：\(item.title)（\(report.engineName)）")
@@ -383,11 +459,16 @@ final class GameLibraryStore: ObservableObject {
                     try ZipExtractor.extract(zipURL: zipURL, to: targetDir)
                 }.value
 
-                // Flatten single nested root directory if the archive wrapped all files inside one folder.
-                let effectiveDir = resolveEffectiveGameRoot(in: targetDir)
-                let report = LilaSCoreBridge.detectGame(at: effectiveDir)
-                let relPath = effectiveDir.path.replacingOccurrences(of: documentsGamesDir.path + "/", with: "")
-                let item = makeGameItem(from: report, mode: .managedDocuments, storedPath: relPath, bookmark: nil)
+                let flattened = resolveEffectiveGameRoot(in: targetDir)
+                let (effectiveDir, report) = detectGameWithNestedSearch(at: flattened, maxDepth: 3)
+                let basePrefix = documentsGamesDir.standardizedFileURL.path.hasSuffix("/")
+                    ? documentsGamesDir.standardizedFileURL.path
+                    : documentsGamesDir.standardizedFileURL.path + "/"
+                let effPath = effectiveDir.standardizedFileURL.path
+                let relPath = effPath.hasPrefix(basePrefix)
+                    ? String(effPath.dropFirst(basePrefix.count))
+                    : effectiveDir.lastPathComponent
+                let item = makeGameItem(from: report, mode: .managedDocuments, storedPath: relPath, relativeSubpath: nil, bookmark: nil)
                 games.insert(item, at: 0)
                 saveCatalog()
                 fetchOnlineCoverIfNeeded(for: item)
@@ -407,7 +488,7 @@ final class GameLibraryStore: ObservableObject {
         case .inPlaceBookmark:
             guard let data = item.bookmarkData else { return nil }
             var stale = false
-            guard let url = try? URL(
+            guard let baseURL = try? URL(
                 resolvingBookmarkData: data,
                 options: [],
                 relativeTo: nil,
@@ -415,9 +496,15 @@ final class GameLibraryStore: ObservableObject {
             ) else {
                 return nil
             }
-            let accessed = url.startAccessingSecurityScopedResource()
-            return (url, {
-                if accessed { url.stopAccessingSecurityScopedResource() }
+            let accessed = baseURL.startAccessingSecurityScopedResource()
+            let finalURL: URL
+            if let sub = item.relativeSubpath, !sub.isEmpty {
+                finalURL = baseURL.appendingPathComponent(sub, isDirectory: true)
+            } else {
+                finalURL = baseURL
+            }
+            return (finalURL, {
+                if accessed { baseURL.stopAccessingSecurityScopedResource() }
             })
         }
     }
@@ -487,10 +574,83 @@ final class GameLibraryStore: ObservableObject {
         showToast(rc == 0 ? "存档快照已备份（\(stamp)）" : "存档备份失败（错误码 \(rc)）")
     }
 
+    private func applyDetectionReport(_ report: EngineDetectionResult, toIndex idx: Int) {
+        games[idx].engineId = report.engineId
+        games[idx].engineName = report.engineName
+        games[idx].renderMode = report.parsedRenderMode
+        games[idx].engineStage = report.stage
+        games[idx].confidence = report.confidence
+        games[idx].entryFile = report.entryFile
+        if !report.coverRelPath.isEmpty {
+            games[idx].coverRelPath = report.coverRelPath
+        }
+        games[idx].needsStartupTjs = report.needsStartupTjs
+        games[idx].signals = report.signals
+    }
+
+    /// Detects the engine at `rootURL`; if `rootURL` is a wrapper folder (Unknown Engine),
+    /// drills up to `maxDepth` subdirectories to find the real game root (e.g. `天使纷扰/天使纷扰全CG版`).
+    private func detectGameWithNestedSearch(at rootURL: URL, maxDepth: Int = 3) -> (effectiveURL: URL, report: EngineDetectionResult) {
+        let direct = LilaSCoreBridge.detectGame(at: rootURL)
+        if direct.engineId != "unknown" && direct.confidence > 0 {
+            return (rootURL, direct)
+        }
+
+        let skipNames: Set<String> = [
+            "__macosx", "savedata", "save", "saves", "logs", "log",
+            "cg", "bgm", "voice", "movie", "movies", "sound", "se", "system", "data"
+        ]
+        var queue: [(url: URL, depth: Int)] = [(rootURL, 0)]
+        var best: (url: URL, report: EngineDetectionResult, depth: Int)? = nil
+        var inspected = 0
+
+        while !queue.isEmpty && inspected < 40 {
+            let current = queue.removeFirst()
+            guard current.depth < maxDepth else { continue }
+            guard let children = try? fm.contentsOfDirectory(
+                at: current.url,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+
+            let subdirs = children
+                .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+                .sorted { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }
+
+            for sub in subdirs {
+                let lower = sub.lastPathComponent.lowercased()
+                if skipNames.contains(lower) { continue }
+                inspected += 1
+                let subReport = LilaSCoreBridge.detectGame(at: sub)
+                if subReport.engineId != "unknown" && subReport.confidence > 0 {
+                    if let existing = best {
+                        if subReport.confidence > existing.report.confidence {
+                            best = (sub, subReport, current.depth + 1)
+                        }
+                    } else {
+                        best = (sub, subReport, current.depth + 1)
+                    }
+                    // High-confidence match found cleanly inside wrapper folder
+                    if subReport.confidence >= 85 {
+                        return (sub, subReport)
+                    }
+                } else if current.depth + 1 < maxDepth {
+                    queue.append((sub, current.depth + 1))
+                }
+            }
+        }
+
+        if let best {
+            return (best.url, best.report)
+        }
+        return (rootURL, direct)
+    }
+
     private func makeGameItem(
         from report: EngineDetectionResult,
         mode: ImportMode,
         storedPath: String,
+        relativeSubpath: String?,
         bookmark: Data?
     ) -> GameItem {
         let enc: TextEncodingOption = (report.parsedEncoding == .sjis && defaultEncoding == .gbk)
@@ -510,6 +670,7 @@ final class GameLibraryStore: ObservableObject {
             customCoverFileName: nil,
             importMode: mode,
             storedPath: storedPath,
+            relativeSubpath: relativeSubpath,
             bookmarkData: bookmark,
             encoding: enc,
             customFontFileName: nil,

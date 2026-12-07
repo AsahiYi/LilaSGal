@@ -162,6 +162,7 @@ private enum ShinkiCoreLoader {
             )
         }
         LaunchDiagnostics.log("Step 2/5 dlopen OK -> dlsym(shinki_emu_query)")
+        KrKr2IOSCompatibilityShim.applyAfterDlopen(frameworkName: frameworkName)
 
         guard let sym = dlsym(handle, "shinki_emu_query") else {
             let reason = dlerror().map { String(cString: $0) } ?? "missing shinki_emu_query"

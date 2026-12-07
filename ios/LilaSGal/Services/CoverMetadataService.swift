@@ -22,14 +22,14 @@ enum CoverMetadataService {
 
     static func sanitizeSearchQuery(_ rawTitle: String) -> String {
         var s = rawTitle
-        // Remove common bracketed release tags like [汉化], 【柚子社】, (v1.0), （硬盘版）
+        // Remove common bracketed release tags and Chinese repack suffixes
         let patterns = [
             #"\[[^\]]*\]"#,
             #"【[^】]*】"#,
             #"\([^)]*\)"#,
             #"（[^）]*）"#,
             #"(?i)\b(v\d+(\.\d+)*|ver\.?\s*\d+(\.\d+)*|krkr2?|krkrz|chs|cht|jp|cn|eng|steam|gog|dlc|patch|full|repack)\b"#,
-            #"(硬盘版|免安装|汉化版|简体中文|繁体中文|中文版|完整版|全CG|步兵|无修|整合版|生肉|熟肉)"#,
+            #"(全CG版|全cg版|CG版|cg版|全回想版|全语音版|完整汉化版|精翻汉化版|机翻汉化版|硬盘版|免安装版|免安装|汉化版|简体中文版|繁体中文版|简体中文|繁体中文|中文版|完整版|重制版|典藏版|移植版|手机版|破解版|整合版|全CG|全cg|全回想|步兵|无修|生肉|熟肉)"#,
         ]
         for pattern in patterns {
             if let regex = try? NSRegularExpression(pattern: pattern) {

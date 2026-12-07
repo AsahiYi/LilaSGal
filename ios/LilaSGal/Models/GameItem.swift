@@ -112,6 +112,8 @@ struct GameItem: Identifiable, Codable, Hashable, Sendable {
     var importMode: ImportMode
     /// Relative path under Documents/Games when managed, or display path when bookmarked.
     var storedPath: String
+    /// Optional nested game root subdirectory inside an in-place bookmarked folder.
+    var relativeSubpath: String? = nil
     /// Security-scoped bookmark data when imported in-place from Files app.
     var bookmarkData: Data?
     var encoding: TextEncodingOption

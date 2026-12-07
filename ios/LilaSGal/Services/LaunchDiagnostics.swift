@@ -1,15 +1,38 @@
 import Darwin
 import Foundation
+import SwiftUI
 import UIKit
 
-/// Persistent, flush-on-write launch breadcrumb & POSIX signal crash recorder.
-/// Stored under `Documents/Logs/last_launch.log` so users can inspect or copy it
-/// both inside `设置 -> 诊断日志` and directly via iOS 「文件 -> LilaSGal -> Logs」.
+/// Live-observable, flush-on-write launch breadcrumb & one-shot POSIX crash backtrace logger.
+/// Stored under `Documents/Logs/last_launch.log` and capped on read so UI never freezes.
+final class LaunchDiagnosticsFeed: ObservableObject {
+    static let shared = LaunchDiagnosticsFeed()
+    @Published var recentLines: [String] = []
+
+    func reset() {
+        DispatchQueue.main.async {
+            self.recentLines = []
+        }
+    }
+
+    func append(_ line: String) {
+        DispatchQueue.main.async {
+            self.recentLines.append(line)
+            if self.recentLines.count > 80 {
+                self.recentLines.removeFirst(self.recentLines.count - 80)
+            }
+        }
+    }
+}
+
 enum LaunchDiagnostics {
     private static let lock = NSLock()
     private static var handlersInstalled = false
     private static var cLogPathBuffer: UnsafeMutablePointer<CChar>? = nil
     private static var cCrashFlagPathBuffer: UnsafeMutablePointer<CChar>? = nil
+    private static var backtraceBuffer: UnsafeMutablePointer<UnsafeMutableRawPointer?>? = nil
+    private static let backtraceCapacity: Int32 = 32
+    fileprivate static var fatalSignalHandled: Int32 = 0
 
     static var logsDirectory: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -33,12 +56,18 @@ enum LaunchDiagnostics {
         handlersInstalled = true
 
         _ = logsDirectory
+        // Auto-trim any oversized legacy log file (e.g. from an earlier signal loop) so UI stays instant.
+        trimOversizedLogIfNeededLocked()
+
         cLogPathBuffer = strdup(lastLaunchLogURL.path)
         cCrashFlagPathBuffer = strdup(crashMarkerURL.path)
+        let btBuf = UnsafeMutablePointer<UnsafeMutableRawPointer?>.allocate(capacity: Int(backtraceCapacity))
+        btBuf.initialize(repeating: nil, count: Int(backtraceCapacity))
+        backtraceBuffer = btBuf
 
         NSSetUncaughtExceptionHandler { exception in
             let reason = exception.reason ?? "(no reason)"
-            let stack = exception.callStackSymbols.prefix(20).joined(separator: "\n  ")
+            let stack = exception.callStackSymbols.prefix(24).joined(separator: "\n  ")
             LaunchDiagnostics.log("[CRASH][NSException] \(exception.name.rawValue): \(reason)\n  \(stack)")
             LaunchDiagnostics.writeCrashMarkerFileSync(label: "NSException: \(exception.name.rawValue)")
         }
@@ -56,7 +85,9 @@ enum LaunchDiagnostics {
     static func beginLaunchSession(gameTitle: String, engineId: String, frameworkName: String, gamePath: String) {
         installCrashHandlersIfNeeded()
         clearCrashMarker()
+        LaunchDiagnosticsFeed.shared.reset()
 
+        let entriesSummary = summarizeGameDirectory(atPath: gamePath)
         let header = """
         === LilaSGal Engine Launch Diagnostics ===
         Time: \(ISO8601DateFormatter().string(from: Date()))
@@ -66,42 +97,80 @@ enum LaunchDiagnostics {
         GameTitle: \(gameTitle)
         EngineId: \(engineId) | Framework: \(frameworkName)
         GamePath: \(gamePath)
+        GameEntries: \(entriesSummary)
         ------------------------------------------
         """
 
         lock.lock()
-        defer { lock.unlock() }
         try? header.appending("\n").write(to: lastLaunchLogURL, atomically: true, encoding: .utf8)
+        lock.unlock()
+
+        LaunchDiagnosticsFeed.shared.append("目标目录：\(URL(fileURLWithPath: gamePath).lastPathComponent)")
+        LaunchDiagnosticsFeed.shared.append("目录文件：\(entriesSummary)")
     }
 
     static func log(_ message: String) {
         let ts = String(format: "%.3f", ProcessInfo.processInfo.systemUptime)
-        let line = "[\(ts)] \(message)\n"
+        let formatted = "[\(ts)] \(message)"
+        let line = formatted + "\n"
 
         lock.lock()
-        defer { lock.unlock() }
-
         let path = lastLaunchLogURL.path
         let fd = Darwin.open(path, O_WRONLY | O_CREAT | O_APPEND, mode_t(0o644))
-        guard fd >= 0 else { return }
-        line.withCString { ptr in
-            let len = strlen(ptr)
-            if len > 0 {
-                _ = Darwin.write(fd, ptr, len)
+        if fd >= 0 {
+            line.withCString { ptr in
+                let len = strlen(ptr)
+                if len > 0 {
+                    _ = Darwin.write(fd, ptr, len)
+                }
             }
+            Darwin.fsync(fd)
+            Darwin.close(fd)
         }
-        Darwin.fsync(fd)
-        Darwin.close(fd)
+        lock.unlock()
+
+        LaunchDiagnosticsFeed.shared.append(formatted)
     }
 
-    static func readLastLaunchLog() -> String {
+    /// Reads at most the head (4 KB) + tail (20 KB) of `last_launch.log` so displaying logs in SwiftUI
+    /// is always instantaneous and never freezes the main thread even if a log file is large.
+    static func readLastLaunchLog(maxBytes: Int = 24 * 1024) -> String {
         lock.lock()
         defer { lock.unlock() }
-        guard let text = try? String(contentsOf: lastLaunchLogURL, encoding: .utf8),
-              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: lastLaunchLogURL.path),
+              let fileSize = (attrs[.size] as? NSNumber)?.intValue,
+              fileSize > 0 else {
             return "暂无启动诊断记录。点击启动任意游戏后，系统会自动记录完整加载步骤与引擎输出。"
         }
-        return text
+
+        guard let fh = try? FileHandle(forReadingFrom: lastLaunchLogURL) else {
+            return "无法读取诊断日志文件。"
+        }
+        defer { try? fh.close() }
+
+        if fileSize <= maxBytes {
+            let data = (try? fh.readToEnd()) ?? Data()
+            let text = String(decoding: data, as: UTF8.self)
+            return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "暂无启动诊断记录。"
+                : text
+        }
+
+        let headLimit = 4096
+        let tailLimit = max(4096, maxBytes - headLimit)
+        let headData = (try? fh.read(upToCount: headLimit)) ?? Data()
+        let tailOffset = UInt64(max(0, fileSize - tailLimit))
+        try? fh.seek(toOffset: tailOffset)
+        let tailData = (try? fh.readToEnd()) ?? Data()
+
+        let headText = String(decoding: headData, as: UTF8.self)
+        let tailText = String(decoding: tailData, as: UTF8.self)
+        return """
+        \(headText)
+        ... [中间已省略 \(fileSize - headLimit - tailLimit) 字节，完整文件可点击右上角导出] ...
+        \(tailText)
+        """
     }
 
     static func clearLog() {
@@ -109,6 +178,7 @@ enum LaunchDiagnostics {
         defer { lock.unlock() }
         try? FileManager.default.removeItem(at: lastLaunchLogURL)
         try? FileManager.default.removeItem(at: crashMarkerURL)
+        LaunchDiagnosticsFeed.shared.reset()
     }
 
     static func consumePreviousCrashSummary() -> String? {
@@ -120,6 +190,39 @@ enum LaunchDiagnostics {
         try? FileManager.default.removeItem(at: crashMarkerURL)
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "上次引擎启动异常中断" : trimmed
+    }
+
+    private static func trimOversizedLogIfNeededLocked() {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: lastLaunchLogURL.path),
+              let fileSize = (attrs[.size] as? NSNumber)?.intValue,
+              fileSize > 256 * 1024,
+              let fh = try? FileHandle(forReadingFrom: lastLaunchLogURL) else {
+            return
+        }
+        let headData = (try? fh.read(upToCount: 8192)) ?? Data()
+        try? fh.close()
+        let notice = "\n[已自动截断旧版超大日志（原大小 \(fileSize) bytes）]\n"
+        var trimmed = headData
+        trimmed.append(Data(notice.utf8))
+        try? trimmed.write(to: lastLaunchLogURL, options: .atomic)
+    }
+
+    private static func summarizeGameDirectory(atPath path: String) -> String {
+        let url = URL(fileURLWithPath: path, isDirectory: true)
+        guard let items = try? FileManager.default.contentsOfDirectory(
+            at: url,
+            includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return "(目录不可读)"
+        }
+        let sorted = items.sorted { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }
+        let preview = sorted.prefix(24).map { entry -> String in
+            let isDir = (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            return isDir ? "\(entry.lastPathComponent)/" : entry.lastPathComponent
+        }
+        let suffix = sorted.count > 24 ? " …(共 \(sorted.count) 项)" : " (共 \(sorted.count) 项)"
+        return preview.joined(separator: ", ") + suffix
     }
 
     private static func clearCrashMarker() {
@@ -139,15 +242,15 @@ enum LaunchDiagnostics {
         Darwin.close(fd)
     }
 
-    /// Async-signal-safe file append for fatal POSIX signals.
-    fileprivate static func appendSignalMarkerAsyncSafe(_ sig: Int32) {
+    /// One-shot async-signal-safe fatal signal & native backtrace writer.
+    fileprivate static func writeFatalSignalAndBacktraceAsyncSafe(_ sig: Int32) {
         let msg: StaticString
         switch sig {
         case SIGSEGV: msg = "[CRASH][POSIX] Fatal signal SIGSEGV (segmentation fault / stack overflow)\n"
         case SIGABRT: msg = "[CRASH][POSIX] Fatal signal SIGABRT (abort / uncaught C++ exception)\n"
         case SIGBUS:  msg = "[CRASH][POSIX] Fatal signal SIGBUS (bus error / invalid memory mapping)\n"
         case SIGILL:  msg = "[CRASH][POSIX] Fatal signal SIGILL (illegal instruction)\n"
-        case SIGTRAP: msg = "[CRASH][POSIX] Fatal signal SIGTRAP (trap / Swift fatalError)\n"
+        case SIGTRAP: msg = "[CRASH][POSIX] Fatal signal SIGTRAP (trap / UIKit main-thread or fatal assertion)\n"
         case SIGFPE:  msg = "[CRASH][POSIX] Fatal signal SIGFPE (arithmetic exception)\n"
         default:      msg = "[CRASH][POSIX] Fatal signal received\n"
         }
@@ -156,6 +259,12 @@ enum LaunchDiagnostics {
             let fd = Darwin.open(logPath, O_WRONLY | O_CREAT | O_APPEND, mode_t(0o644))
             if fd >= 0 {
                 _ = Darwin.write(fd, msg.utf8Start, msg.utf8CodeUnitCount)
+                if let btBuf = backtraceBuffer {
+                    let count = backtrace(btBuf, backtraceCapacity)
+                    if count > 0 {
+                        backtrace_symbols_fd(btBuf, count, fd)
+                    }
+                }
                 Darwin.fsync(fd)
                 Darwin.close(fd)
             }
@@ -172,6 +281,11 @@ enum LaunchDiagnostics {
 }
 
 private func lilasSignalCrashHandler(_ sig: Int32) {
-    LaunchDiagnostics.appendSignalMarkerAsyncSafe(sig)
-    Darwin.raise(sig)
+    if LaunchDiagnostics.fatalSignalHandled != 0 {
+        Darwin._exit(128 + sig)
+    }
+    LaunchDiagnostics.fatalSignalHandled = 1
+    LaunchDiagnostics.writeFatalSignalAndBacktraceAsyncSafe(sig)
+    Darwin.signal(sig, nil)
+    Darwin._exit(128 + sig)
 }

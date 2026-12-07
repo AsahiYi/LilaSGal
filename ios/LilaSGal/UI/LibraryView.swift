@@ -643,7 +643,7 @@ private struct CinemaHeroSlide: View {
     var body: some View {
         ZStack(alignment: .bottomLeading) {
             // Full-bleed poster image / artbook backdrop locked strictly to the Hero container frame
-            GamePosterArtworkView(game: game, image: artwork?.image)
+            GamePosterArtworkView(game: game, image: artwork?.image, compact: true)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay {
                     // Subtle top scrim for floating status bar & glass buttons

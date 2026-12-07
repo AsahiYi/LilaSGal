@@ -452,8 +452,17 @@ struct SettingsView: View {
 
 struct LaunchDiagnosticsSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var logText: String = LaunchDiagnostics.readLastLaunchLog()
+    @State private var logText: String = "正在读取诊断日志…"
     @State private var copiedHint: Bool = false
+
+    private func reloadLogAsync() {
+        Task.detached(priority: .userInitiated) {
+            let content = LaunchDiagnostics.readLastLaunchLog()
+            await MainActor.run {
+                logText = content
+            }
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -471,8 +480,11 @@ struct LaunchDiagnosticsSheet: View {
                     Button("关闭") { dismiss() }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    ShareLink(item: LaunchDiagnostics.lastLaunchLogURL) {
+                        Image(systemName: "square.and.arrow.up")
+                    }
                     Button {
-                        logText = LaunchDiagnostics.readLastLaunchLog()
+                        reloadLogAsync()
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -487,8 +499,8 @@ struct LaunchDiagnosticsSheet: View {
                     .fontWeight(.semibold)
                 }
             }
-            .onAppear {
-                logText = LaunchDiagnostics.readLastLaunchLog()
+            .task {
+                reloadLogAsync()
             }
         }
     }
