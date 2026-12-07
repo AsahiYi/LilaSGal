@@ -108,7 +108,7 @@ jobs:
             out/LilaSGal-unsigned.ipa.sha256
           retention-days: 30
 
-      - name: Publish rolling dev pre-release (direct IPA download)
+      - name: Publish rolling dev pre-release & versioned archive (GitHub Releases)
         if: (inputs.mode || 'device') == 'device'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -116,9 +116,22 @@ jobs:
           if ! command -v gh >/dev/null 2>&1; then
             brew install gh
           fi
-          TAG="latest-dev"
           SHORT_SHA="${GITHUB_SHA:0:7}"
-          NOTES="Automated unsigned iOS build from commit ${SHORT_SHA} (run #${GITHUB_RUN_NUMBER})."
+          BUILD_DATE="$(date -u +%Y%m%d)"
+          COMMIT_SUBJECT="$(git log -1 --pretty=%s)"
+          IPA_BYTES="$(stat -f%z out/LilaSGal-unsigned.ipa)"
+          IPA_SHA256="$(awk '{print $1}' out/LilaSGal-unsigned.ipa.sha256)"
+          NOTES="$(cat <<EOF
+          Automated unsigned iOS build from commit \`${SHORT_SHA}\` (run #${GITHUB_RUN_NUMBER}, trigger: \`${GITHUB_EVENT_NAME}\`).
+
+          - **Commit**: ${COMMIT_SUBJECT}
+          - **Size**: ${IPA_BYTES} bytes
+          - **SHA-256**: \`${IPA_SHA256}\`
+          EOF
+          )"
+
+          # 1) Rolling latest-dev release (stable latest download URL)
+          TAG="latest-dev"
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" \
               out/LilaSGal-unsigned.ipa \
@@ -133,6 +146,18 @@ jobs:
               out/LilaSGal-unsigned.ipa \
               out/LilaSGal-unsigned.ipa.sha256 \
               --title "LilaSGal Dev Build (latest-dev)" \
+              --notes "${NOTES}" \
+              --prerelease \
+              --target "${GITHUB_SHA}"
+          fi
+
+          # 2) Immutable versioned archive release (keeps full build history in Releases)
+          ARCHIVE_TAG="dev-${BUILD_DATE}-r${GITHUB_RUN_NUMBER}-${SHORT_SHA}"
+          if ! gh release view "${ARCHIVE_TAG}" >/dev/null 2>&1; then
+            gh release create "${ARCHIVE_TAG}" \
+              out/LilaSGal-unsigned.ipa \
+              out/LilaSGal-unsigned.ipa.sha256 \
+              --title "LilaSGal ${ARCHIVE_TAG}" \
               --notes "${NOTES}" \
               --prerelease \
               --target "${GITHUB_SHA}"

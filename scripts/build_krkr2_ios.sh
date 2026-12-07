@@ -201,21 +201,29 @@ def patch_one(rel: str, replacements: list[tuple[str, str, str]]) -> None:
         print(f"[krkr2] Patched {rel}: {label}")
     p.write_text(txt, encoding="utf-8")
 
-# 1. WindowIntf.cpp: call EndUpdate() (host->frame_changed) BEFORE DrawDevice->Show()
-#    (host->frame_ready) so static frames rendered in non-VSync mode are never dropped.
+# 1. WindowIntf.cpp: notify embedded host->frame_changed() unconditionally after
+#    DrawDevice->Update() (upstream LayerManager::NotifyUpdateRegionFixed is commented
+#    out, leaving WindowUpdating permanently false and dropping all frames after #2).
 patch_one(
     "cpp/core/visual/WindowIntf.cpp",
     [
         (
-            "EndUpdate before DrawDevice->Show",
-            """        if(!WaitVSync)
+            "Notify embedded host->frame_changed after DrawDevice->Update",
+            """        DrawDevice->Update();
+
+        if(!WaitVSync)
             DrawDevice->Show();
 
         EndUpdate();""",
-            """        EndUpdate();
+            """        DrawDevice->Update();
+
+        if(const auto host = TVPGetEmbeddedSessionHost())
+            host->frame_changed(host->context, this);
 
         if(!WaitVSync)
-            DrawDevice->Show();""",
+            DrawDevice->Show();
+
+        EndUpdate();""",
         ),
     ],
 )

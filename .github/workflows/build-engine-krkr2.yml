@@ -48,6 +48,8 @@ jobs:
         env:
           VCPKG_DEFAULT_BINARY_CACHE: ~/.cache/vcpkg
           CCACHE_MAXSIZE: 4G
+          CCACHE_NOHASHDIR: "true"
+          CCACHE_BASEDIR: ${{ github.workspace }}
           CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
         run: |
           if ! command -v ccache >/dev/null 2>&1; then
