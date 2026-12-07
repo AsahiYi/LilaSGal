@@ -184,6 +184,213 @@ p.write_text(txt.replace(old, new, 1), encoding="utf-8")
 print("[krkr2] Patched RenderUtils.h OK (_postUpdate now shared across RenderManager_ogl.cpp and MainScene.cpp).")
 PY
 
+echo "[krkr2] Patching WindowIntf.cpp, NativeSession.cpp, MainScene.cpp, and TVPWindow.cpp for iOS software->Metal rendering, frame publish ordering, and clean teardown..."
+python3 - "${SRC_DIR}" << 'PY'
+import pathlib, sys
+
+root = pathlib.Path(sys.argv[1])
+
+def patch_one(rel: str, replacements: list[tuple[str, str, str]]) -> None:
+    p = root / rel
+    txt = p.read_text(encoding="utf-8")
+    for label, old, new in replacements:
+        count = txt.count(old)
+        if count != 1:
+            raise SystemExit(f"{rel}: expected exactly 1 match for {label}, found {count}")
+        txt = txt.replace(old, new, 1)
+        print(f"[krkr2] Patched {rel}: {label}")
+    p.write_text(txt, encoding="utf-8")
+
+# 1. WindowIntf.cpp: call EndUpdate() (host->frame_changed) BEFORE DrawDevice->Show()
+#    (host->frame_ready) so static frames rendered in non-VSync mode are never dropped.
+patch_one(
+    "cpp/core/visual/WindowIntf.cpp",
+    [
+        (
+            "EndUpdate before DrawDevice->Show",
+            """        if(!WaitVSync)
+            DrawDevice->Show();
+
+        EndUpdate();""",
+            """        EndUpdate();
+
+        if(!WaitVSync)
+            DrawDevice->Show();""",
+        ),
+    ],
+)
+
+# 2. NativeSession.cpp:
+#    - Switch embedded iOS renderer to krkr2's built-in NEON software renderer ("software")
+#      so RGBA8888 frames upload straight to Metal without deprecated GLES2/FBO/glReadPixels.
+#    - Mark changed_ immediately when frame_changed fires with a bound texture.
+#    - Clear TJSExecutionCancelled BEFORE TVPSystemUninit() so script finalizers can release
+#      WaveSoundBuffer streams cleanly instead of aborting teardown and poisoning runtime_poisoned.
+#    - Log exact failing teardown step + exception message if any cleanup step ever throws.
+patch_one(
+    "shinki/native/NativeSession.cpp",
+    [
+        (
+            "Select built-in software renderer for CPU->Metal presentation",
+            """NativeSession::NativeSession(const ShinkiKrkrBootOptions &options)
+    : callbacks_(options.callbacks),
+      host_{this, "opengl", changed, ready, exit, fullscreen, caption} {}""",
+            """NativeSession::NativeSession(const ShinkiKrkrBootOptions &options)
+    : callbacks_(options.callbacks),
+      host_{this, "software", changed, ready, exit, fullscreen, caption} {}""",
+        ),
+        (
+            "Propagate frame_changed directly when texture is already bound",
+            """void NativeSession::changed(void *context, tTJSNI_BaseWindow *window) {
+    auto &self = *static_cast<NativeSession *>(context);
+    if(!self.window_ || self.window_ == window) self.dirty_ = true;
+}""",
+            """void NativeSession::changed(void *context, tTJSNI_BaseWindow *window) {
+    auto &self = *static_cast<NativeSession *>(context);
+    if(!self.window_ || self.window_ == window) {
+        self.dirty_ = true;
+        if(self.texture_) self.changed_ = true;
+    }
+}""",
+        ),
+        (
+            "Allow software renderer and log active RenderManager name",
+            """    if(TVPGetRenderManager()->IsSoftware()) throw std::runtime_error("SHINKI_EMU_KRKR_NATIVE_GPU_REQUIRED");
+    const auto info = frame_info();
+    spdlog::info("SHINKI_EMU_KRKR_NATIVE_READY raster={}x{} stage={}x{} stride={} focused={} renderer={}",
+        info.width, info.height, info.logical_width, info.logical_height, info.stride,
+        ::Application->GetActivating(), reinterpret_cast<const char *>(glGetString(GL_RENDERER)));""",
+            """    const auto info = frame_info();
+    const char *rm_name = TVPGetRenderManager()->GetName();
+    spdlog::info("SHINKI_EMU_KRKR_NATIVE_READY raster={}x{} stage={}x{} stride={} focused={} renderer={}",
+        info.width, info.height, info.logical_width, info.logical_height, info.stride,
+        ::Application->GetActivating(), rm_name ? rm_name : "unknown");""",
+        ),
+        (
+            "Clear TJS cancellation before TVPSystemUninit and diagnose shutdown step failures",
+            """    std::exception_ptr failure;
+    const auto cleanup = [&](auto &&call) {
+        try { call(); } catch(...) { if(!failure) failure = std::current_exception(); }
+    };
+    if(texture_) { cleanup([&] { texture_->Release(); }); texture_ = nullptr; }
+    if(installed_ && !TVPSystemUninitCalled) cleanup([] { TVPSystemUninit(); });
+    if(installed_) cleanup([] { delete Application; Application = nullptr; });
+    cleanup([] { TVPReleaseAudioRenderer(); });
+    if(launched_) {
+        auto director = cocos2d::Director::getInstance();
+        cleanup([&] { director->getScheduler()->unscheduleAll(); });
+        cleanup([&] {
+            if(auto scene = director->getRunningScene()) scene->removeAllChildrenWithCleanup(true);
+        });
+        cleanup([] { TVPUninitUIExtension(); });
+        cleanup([] { cocos2d::PoolManager::getInstance()->getCurrentPool()->clear(); });
+        cleanup([] { iTVPTexture2D::RecycleProcess(); });
+        cleanup([] { TVPReleaseRenderManagers(); });
+    }
+    if(launched_) cleanup([] {
+        auto director = cocos2d::Director::getInstance();
+        director->end();
+        director->mainLoop(0);
+    });
+    app_.reset();
+    modal_.reset();
+    TJS::TJSExecutionCancelled = nullptr;
+    TJS::TJSExecutionCancellationContext = nullptr;""",
+            """    // Disable TJS execution cancellation before uninit so script finalizers
+    // can release WaveSoundBuffer streams and native objects cleanly.
+    TJS::TJSExecutionCancelled = nullptr;
+    TJS::TJSExecutionCancellationContext = nullptr;
+    std::exception_ptr failure;
+    const auto cleanup = [&](const char *step, auto &&call) {
+        try {
+            call();
+        } catch(const std::exception &ex) {
+            spdlog::error("SHINKI_EMU_KRKR_NATIVE_SHUTDOWN_FAILED step={} err={}", step, ex.what());
+            if(!failure) failure = std::current_exception();
+        } catch(...) {
+            spdlog::error("SHINKI_EMU_KRKR_NATIVE_SHUTDOWN_FAILED step={} err=unknown", step);
+            if(!failure) failure = std::current_exception();
+        }
+    };
+    if(texture_) { cleanup("texture_release", [&] { texture_->Release(); }); texture_ = nullptr; }
+    if(installed_ && !TVPSystemUninitCalled) cleanup("system_uninit", [] { TVPSystemUninit(); });
+    if(installed_) cleanup("delete_application", [] { delete Application; Application = nullptr; });
+    cleanup("release_audio", [] { TVPReleaseAudioRenderer(); });
+    if(launched_) {
+        auto director = cocos2d::Director::getInstance();
+        cleanup("unschedule_all", [&] { director->getScheduler()->unscheduleAll(); });
+        cleanup("clear_scene", [&] {
+            if(auto scene = director->getRunningScene()) scene->removeAllChildrenWithCleanup(true);
+        });
+        cleanup("uninit_ui_ext", [] { TVPUninitUIExtension(); });
+        cleanup("clear_pool", [] { cocos2d::PoolManager::getInstance()->getCurrentPool()->clear(); });
+        cleanup("recycle_textures", [] { iTVPTexture2D::RecycleProcess(); });
+        cleanup("release_render_managers", [] { TVPReleaseRenderManagers(); });
+    }
+    if(launched_) cleanup("director_end", [] {
+        auto director = cocos2d::Director::getInstance();
+        director->end();
+        director->mainLoop(0);
+    });
+    app_.reset();
+    modal_.reset();""",
+        ),
+    ],
+)
+
+# 3. MainScene.cpp: skip creating built-in cocos2d _gameMenu overlay in embedded Shinki mode
+#    and guard _gameMenu visibility toggles against null.
+patch_one(
+    "cpp/core/environ/cocos2d/MainScene.cpp",
+    [
+        (
+            "Skip _gameMenu in KRKR2_SHINKI_EMU mode",
+            """    GLubyte handlerOpacity =
+        pGlobalCfgMgr->GetValue<float>("menu_handler_opa", 0.15f) * 255;
+    _gameMenu = TVPGameMainMenu::create(handlerOpacity);
+    GameNode->addChild(_gameMenu, GAME_MENU_ORDER);
+    _gameMenu->shrinkWithTime(1);""",
+            """#if !defined(KRKR2_SHINKI_EMU)
+    GLubyte handlerOpacity =
+        pGlobalCfgMgr->GetValue<float>("menu_handler_opa", 0.15f) * 255;
+    _gameMenu = TVPGameMainMenu::create(handlerOpacity);
+    GameNode->addChild(_gameMenu, GAME_MENU_ORDER);
+    _gameMenu->shrinkWithTime(1);
+#endif""",
+        ),
+        (
+            "Null-guard _gameMenu hide",
+            """            _gameMenu->setVisible(false);""",
+            """            if(_gameMenu)
+                _gameMenu->setVisible(false);""",
+        ),
+        (
+            "Null-guard _gameMenu show",
+            """            _gameMenu->setVisible(true);""",
+            """            if(_gameMenu)
+                _gameMenu->setVisible(true);""",
+        ),
+    ],
+)
+
+# 4. TVPWindow.cpp: skip redundant cocos2d DrawSprite GL texture upload in embedded host mode
+#    since NativeOwner reads the game buffer directly for Metal presentation.
+patch_one(
+    "cpp/core/environ/impl/TVPWindow.cpp",
+    [
+        (
+            "Skip redundant cocos2d DrawSprite upload under embedded host",
+            """    if(const auto host = TVPGetEmbeddedSessionHost())
+        host->frame_ready(host->context, tjsNativeInstance, tex, LayerWidth, LayerHeight);""",
+            """    if(const auto host = TVPGetEmbeddedSessionHost()) {
+        host->frame_ready(host->context, tjsNativeInstance, tex, LayerWidth, LayerHeight);
+        return;
+    }""",
+        ),
+    ],
+)
+PY
+
 echo "[krkr2] Patching vcpkg cocos2dx port so Director::~Director() does not call exit(0) on embedded iOS..."
 python3 - "${SRC_DIR}/vcpkg/ports/cocos2dx" << 'PY'
 import pathlib, sys

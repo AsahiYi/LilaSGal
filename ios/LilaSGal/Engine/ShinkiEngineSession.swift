@@ -93,10 +93,20 @@ private enum ShinkiCoreLoader {
             LaunchDiagnostics.log("[WARN][\(prefix)] \(msg)")
         default:
             ShinkiCoreLoader.logger.info("[\(prefix, privacy: .public)] \(msg, privacy: .public)")
-            ShinkiCoreLoader.logLock.lock()
-            let shouldRecord = ShinkiCoreLoader.logCounter < 200
-            if shouldRecord { ShinkiCoreLoader.logCounter += 1 }
-            ShinkiCoreLoader.logLock.unlock()
+            let isImportant = msg.contains("SHINKI_EMU_") || msg.contains("KRKR_")
+            let isAutoPathNoise = msg.contains("Rebuilding Auto Path Table") || msg.contains("file(s) activated.")
+            if isAutoPathNoise && !isImportant {
+                return
+            }
+            var shouldRecord = isImportant
+            if !shouldRecord {
+                ShinkiCoreLoader.logLock.lock()
+                if ShinkiCoreLoader.logCounter < 600 {
+                    ShinkiCoreLoader.logCounter += 1
+                    shouldRecord = true
+                }
+                ShinkiCoreLoader.logLock.unlock()
+            }
             if shouldRecord {
                 LaunchDiagnostics.log("[INFO][\(prefix)] \(msg)")
             }
@@ -538,7 +548,7 @@ final class ShinkiEngineSession: ObservableObject {
     private var callbackBox: SessionCallbackBox?
     private var retainedBoxPtr: UnsafeMutableRawPointer?
     private var isClosing: Bool = false
-    private var loggedFirstFrame: Bool = false
+    private var uploadedFrameCount: UInt64 = 0
     private var lastReportedTerminalState: UInt32 = 0
 
     private static var nextEpochCounter: UInt64 = 1
@@ -592,7 +602,7 @@ final class ShinkiEngineSession: ObservableObject {
         let epoch = ShinkiEngineSession.nextEpochCounter
         self.sessionEpoch = epoch
         self.isClosing = false
-        self.loggedFirstFrame = false
+        self.uploadedFrameCount = 0
         self.lastReportedTerminalState = 0
         self.callbackBox = box
         let rawCtx = Unmanaged.passRetained(box).toOpaque()
@@ -829,18 +839,65 @@ final class ShinkiEngineSession: ObservableObject {
             flipY: flipY
         )
 
-        var shouldLogFirst = false
+        var frameIndex: UInt64 = 0
         stateLock.lock()
         self.lastFrameIdentity = surface.identity
-        if !self.loggedFirstFrame {
-            self.loggedFirstFrame = true
-            shouldLogFirst = true
-        }
+        self.uploadedFrameCount += 1
+        frameIndex = self.uploadedFrameCount
         stateLock.unlock()
-        if shouldLogFirst {
-            LaunchDiagnostics.log("First Metal frame uploaded: \(width)x\(height) stride=\(stride) bgra=\(isBGRA) flipY=\(flipY)")
+        if frameIndex == 1 || frameIndex == 2 || frameIndex == 5 || frameIndex == 30 {
+            let stats = Self.sampleFramePixels(
+                pixels: pixelPtr,
+                width: width,
+                height: height,
+                strideBytes: stride,
+                totalBytes: surface.cpu.pixels.len
+            )
+            LaunchDiagnostics.log(
+                "Metal frame #\(frameIndex) gen=\(surface.identity.generation): \(width)x\(height) stride=\(stride) bgra=\(isBGRA) flipY=\(flipY) nonBlack=\(stats.nonBlack)/\(stats.total) center=\(stats.centerRGBA)"
+            )
         }
         return .ready
+    }
+
+    private static func sampleFramePixels(
+        pixels: UnsafePointer<UInt8>,
+        width: Int,
+        height: Int,
+        strideBytes: Int,
+        totalBytes: Int
+    ) -> (nonBlack: Int, total: Int, centerRGBA: String) {
+        let cols = min(32, max(1, width))
+        let rows = min(18, max(1, height))
+        var nonBlack = 0
+        var total = 0
+        for r in 0..<rows {
+            let y = (r * height) / rows
+            let rowOff = y * strideBytes
+            for c in 0..<cols {
+                let x = (c * width) / cols
+                let off = rowOff + x * 4
+                if off + 3 < totalBytes {
+                    total += 1
+                    let b0 = pixels[off]
+                    let b1 = pixels[off + 1]
+                    let b2 = pixels[off + 2]
+                    if b0 != 0 || b1 != 0 || b2 != 0 {
+                        nonBlack += 1
+                    }
+                }
+            }
+        }
+        let cy = height / 2
+        let cx = width / 2
+        let coff = cy * strideBytes + cx * 4
+        let centerRGBA: String
+        if coff + 3 < totalBytes {
+            centerRGBA = "(\(pixels[coff]),\(pixels[coff + 1]),\(pixels[coff + 2]),\(pixels[coff + 3]))"
+        } else {
+            centerRGBA = "oob"
+        }
+        return (nonBlack, total, centerRGBA)
     }
 
     func sendPointerMove(framePixel: CGPoint) {
@@ -981,8 +1038,14 @@ final class ShinkiEngineSession: ObservableObject {
                 api.pointee.cancel?(handle)
                 callLock.lock()
                 var err = ShinkiEmuError()
-                _ = api.pointee.close?(handle, &err)
+                let closeStatus = api.pointee.close?(handle, &err) ?? ShinkiEmuOK
                 callLock.unlock()
+                if closeStatus == ShinkiEmuOK {
+                    LaunchDiagnostics.log("close() OK")
+                } else {
+                    let closeMsg = formatShinkiError(err, status: closeStatus)
+                    LaunchDiagnostics.log("close() FAILED status=\(closeStatus) msg=\(closeMsg)")
+                }
             }
             if let rawPtr {
                 Unmanaged<SessionCallbackBox>.fromOpaque(rawPtr).release()
