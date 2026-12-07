@@ -267,6 +267,7 @@ struct MetalFrameCanvasView: UIViewRepresentable {
     func makeUIView(context: Context) -> MTKView {
         let view = MTKView()
         view.backgroundColor = .black
+        view.isUserInteractionEnabled = false
         if let renderer = MetalFrameRenderer(mtkView: view) {
             renderer.aspectFill = aspectFill
             renderer.onFrameTick = onFrameTick

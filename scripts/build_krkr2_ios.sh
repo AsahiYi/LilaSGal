@@ -62,6 +62,114 @@ p.write_text(txt.replace(old, new, 1), encoding="utf-8")
 print("[krkr2] Patched shinki/static_link.rs OK (Archive(0) force-loaded on iOS).")
 PY
 
+echo "[krkr2] Patching RenderManager_ogl.cpp to restore FBO/viewport after glReadPixels and invalidate readback PixelData on GPU writes..."
+python3 - "${SRC_DIR}/cpp/core/visual/ogl/RenderManager_ogl.cpp" << 'PY'
+import pathlib, sys
+
+p = pathlib.Path(sys.argv[1])
+txt = p.read_text(encoding="utf-8")
+
+patches = [
+    (
+        "GetPoint FBO restore",
+        """        unsigned long clr = 0;
+        TVPSetRenderTarget(texture);
+        glViewport(0, 0, internalW, internalH);
+        glPixelStorei(GL_PACK_ALIGNMENT, 4);
+        glReadPixels(x * _scaleW, y * _scaleH, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE,
+                     &clr);
+        return clr;""",
+        """        unsigned long clr = 0;
+        const bool hadFBO = _CurrentFBOValid;
+        const GLuint prevTarget = _CurrentRenderTarget;
+        TVPSetRenderTarget(texture);
+        glViewport(0, 0, internalW, internalH);
+        glPixelStorei(GL_PACK_ALIGNMENT, 4);
+        glReadPixels(x * _scaleW, y * _scaleH, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE,
+                     &clr);
+        if(hadFBO && prevTarget) {
+            TVPSetRenderTarget(prevTarget);
+        } else {
+            _RestoreGLStatues();
+        }
+        return clr;""",
+    ),
+    (
+        "AsTarget read-only PixelData invalidation",
+        """    void AsTarget() override {
+        SyncPixel();
+        TVPSetRenderTarget(texture);
+    }""",
+        """    void AsTarget() override {
+        SyncPixel();
+        if(PixelData) {
+            delete[] PixelData;
+            PixelData = nullptr;
+            PixelDataCounter = 0;
+        }
+        TVPSetRenderTarget(texture);
+    }""",
+    ),
+    (
+        "RestoreNormalSize FBO restore",
+        """        method->Apply();
+        TVPSetRenderTarget(newtex);""",
+        """        const bool hadFBO = _CurrentFBOValid;
+        const GLuint prevTarget = _CurrentRenderTarget;
+        const GLuint oldTex = texture;
+        method->Apply();
+        TVPSetRenderTarget(newtex);""",
+    ),
+    (
+        "RestoreNormalSize FBO restore epilogue",
+        """        _totalVMemSize += internalW * internalH * getPixelSize();
+        _scaleW = _scaleH = 1;
+        return true;""",
+        """        _totalVMemSize += internalW * internalH * getPixelSize();
+        _scaleW = _scaleH = 1;
+        if(hadFBO && prevTarget && prevTarget != oldTex) {
+            TVPSetRenderTarget(prevTarget);
+        } else if(!hadFBO) {
+            _RestoreGLStatues();
+        }
+        return true;""",
+    ),
+    (
+        "GetScanLineForRead FBO & viewport restore",
+        """            TVPSetRenderTarget(texture);
+            glViewport(0, 0, internalW, internalH);
+            glPixelStorei(GL_PACK_ALIGNMENT,
+                          4); // always dword aligned
+            glReadPixels(0, 0, internalW, internalH, GL_RGBA, GL_UNSIGNED_BYTE,
+                         PixelData);
+        }""",
+        """            const bool hadFBO = _CurrentFBOValid;
+            const GLuint prevTarget = _CurrentRenderTarget;
+            TVPSetRenderTarget(texture);
+            glViewport(0, 0, internalW, internalH);
+            glPixelStorei(GL_PACK_ALIGNMENT,
+                          4); // always dword aligned
+            glReadPixels(0, 0, internalW, internalH, GL_RGBA, GL_UNSIGNED_BYTE,
+                         PixelData);
+            if(hadFBO && prevTarget) {
+                TVPSetRenderTarget(prevTarget);
+            } else {
+                _RestoreGLStatues();
+            }
+        }""",
+    ),
+]
+
+for label, old, new in patches:
+    count = txt.count(old)
+    if count != 1:
+        raise SystemExit(f"Expected exactly 1 match for {label}, found {count}")
+    txt = txt.replace(old, new, 1)
+    print(f"[krkr2] Patched RenderManager_ogl.cpp: {label}")
+
+p.write_text(txt, encoding="utf-8")
+PY
+
 echo "[krkr2] Running upstream verified iOS arm64 build (.shinki/core-ci.py)..."
 rm -rf "${REPORT_DIR}"
 mkdir -p "${REPORT_DIR}"

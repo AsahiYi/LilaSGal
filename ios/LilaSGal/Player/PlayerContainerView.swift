@@ -36,9 +36,34 @@ final class TouchOverlayUIView: UIView {
     var onSecondaryTap: ((CGPoint, CGSize) -> Void)?
     var onWheelDelta: ((CGFloat, CGPoint, CGSize) -> Void)?
     var onOpenMenu: (() -> Void)?
+    var topRightExclusionSize: CGSize = CGSize(width: 88, height: 88)
+    var isInputEnabled: Bool = true {
+        didSet {
+            if !isInputEnabled && activeSingleTouch != nil {
+                activeSingleTouch = nil
+                onPrimaryCancel?()
+            }
+        }
+    }
 
     private var activeSingleTouch: UITouch?
     private var lastPanY: CGFloat = 0
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard isInputEnabled else { return nil }
+        let topInset = safeAreaInsets.top
+        let rightInset = safeAreaInsets.right
+        let exclusionRect = CGRect(
+            x: bounds.width - rightInset - topRightExclusionSize.width,
+            y: 0,
+            width: topRightExclusionSize.width + rightInset,
+            height: topInset + topRightExclusionSize.height
+        )
+        if exclusionRect.contains(point) {
+            return nil
+        }
+        return super.hitTest(point, with: event)
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -121,6 +146,7 @@ final class TouchOverlayUIView: UIView {
 }
 
 struct MinimalGestureCaptureView: UIViewRepresentable {
+    var isInputEnabled: Bool = true
     var onPrimaryDown: (CGPoint, CGSize) -> Void
     var onPrimaryMove: (CGPoint, CGSize) -> Void
     var onPrimaryUp: (CGPoint, CGSize) -> Void
@@ -140,6 +166,7 @@ struct MinimalGestureCaptureView: UIViewRepresentable {
     }
 
     private func applyCallbacks(to view: TouchOverlayUIView) {
+        view.isInputEnabled = isInputEnabled
         view.onPrimaryDown = onPrimaryDown
         view.onPrimaryMove = onPrimaryMove
         view.onPrimaryUp = onPrimaryUp
@@ -177,12 +204,83 @@ struct PlayerContainerView: View {
         game.renderMode != .webview && (bundledDescriptor?.isInstalled == true)
     }
 
+    private var shouldCaptureGameTouches: Bool {
+        guard game.renderMode != .webview,
+              !showInGameMenu,
+              !showDiagnosticsLog,
+              shinkiSession.activeModal == nil else {
+            return false
+        }
+        if usesLiveShinkiCore {
+            return shinkiSession.phase == .running
+        }
+        return true
+    }
+
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
             if let rootURL = resolvedRootURL {
                 playerSurface(rootURL: rootURL)
+                    .overlay {
+                        // Full-screen touch & minimalist gesture overlay scoped strictly to the canvas.
+                        // `TouchOverlayUIView.hitTest` yields the top-right safe-area menu zone and
+                        // yields completely while overlays/menus/alerts are visible.
+                        if game.renderMode != .webview {
+                            MinimalGestureCaptureView(
+                                isInputEnabled: shouldCaptureGameTouches,
+                                onPrimaryDown: { pt, viewSize in
+                                    metalRenderer?.wakeHighRefreshRate()
+                                    lastGestureHint = "左键按下 (\(Int(pt.x)), \(Int(pt.y)))"
+                                    if let fp = mappedPixel(pt, in: viewSize) {
+                                        shinkiSession.sendPointerMove(framePixel: fp)
+                                        shinkiSession.sendPointerButton(framePixel: fp, secondary: false, pressed: true)
+                                    }
+                                },
+                                onPrimaryMove: { pt, viewSize in
+                                    metalRenderer?.wakeHighRefreshRate()
+                                    if let fp = mappedPixel(pt, in: viewSize) {
+                                        shinkiSession.sendPointerMove(framePixel: fp)
+                                    }
+                                },
+                                onPrimaryUp: { pt, viewSize in
+                                    metalRenderer?.wakeHighRefreshRate()
+                                    lastGestureHint = "左键推进 (\(Int(pt.x)), \(Int(pt.y)))"
+                                    if let fp = mappedPixel(pt, in: viewSize) {
+                                        shinkiSession.sendPointerMove(framePixel: fp)
+                                        shinkiSession.sendPointerButton(framePixel: fp, secondary: false, pressed: false)
+                                    }
+                                },
+                                onPrimaryCancel: {
+                                    shinkiSession.sendPointerCancel(secondary: false)
+                                },
+                                onSecondaryTap: { pt, viewSize in
+                                    metalRenderer?.wakeHighRefreshRate()
+                                    LilaSHaptics.light()
+                                    lastGestureHint = "右键菜单"
+                                    if let fp = mappedPixel(pt, in: viewSize) {
+                                        shinkiSession.sendPointerMove(framePixel: fp)
+                                        shinkiSession.sendPointerButton(framePixel: fp, secondary: true, pressed: true)
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.045) {
+                                            shinkiSession.sendPointerButton(framePixel: fp, secondary: true, pressed: false)
+                                        }
+                                    }
+                                },
+                                onWheelDelta: { dy, pt, viewSize in
+                                    metalRenderer?.wakeHighRefreshRate()
+                                    lastGestureHint = dy > 0 ? "滚轮向上（历史记录）" : "滚轮向下"
+                                    let fp = mappedPixel(pt, in: viewSize) ?? .zero
+                                    shinkiSession.sendWheel(deltaLines: dy > 0 ? 1.0 : -1.0, framePixel: fp)
+                                },
+                                onOpenMenu: {
+                                    LilaSHaptics.light()
+                                    showInGameMenu = true
+                                }
+                            )
+                            .ignoresSafeArea()
+                        }
+                    }
             } else {
                 VStack(spacing: 12) {
                     Image(systemName: "folder.badge.questionmark")
@@ -201,84 +299,31 @@ struct PlayerContainerView: View {
                 .padding()
             }
 
-            // Full-screen touch & minimalist gesture overlay for Mode A / B
-            if game.renderMode != .webview {
-                MinimalGestureCaptureView(
-                    onPrimaryDown: { pt, viewSize in
-                        metalRenderer?.wakeHighRefreshRate()
-                        lastGestureHint = "左键按下 (\(Int(pt.x)), \(Int(pt.y)))"
-                        if let fp = mappedPixel(pt, in: viewSize) {
-                            shinkiSession.sendPointerMove(framePixel: fp)
-                            shinkiSession.sendPointerButton(framePixel: fp, secondary: false, pressed: true)
-                        }
-                    },
-                    onPrimaryMove: { pt, viewSize in
-                        metalRenderer?.wakeHighRefreshRate()
-                        if let fp = mappedPixel(pt, in: viewSize) {
-                            shinkiSession.sendPointerMove(framePixel: fp)
-                        }
-                    },
-                    onPrimaryUp: { pt, viewSize in
-                        metalRenderer?.wakeHighRefreshRate()
-                        lastGestureHint = "左键推进 (\(Int(pt.x)), \(Int(pt.y)))"
-                        if let fp = mappedPixel(pt, in: viewSize) {
-                            shinkiSession.sendPointerMove(framePixel: fp)
-                            shinkiSession.sendPointerButton(framePixel: fp, secondary: false, pressed: false)
-                        }
-                    },
-                    onPrimaryCancel: {
-                        shinkiSession.sendPointerCancel(secondary: false)
-                    },
-                    onSecondaryTap: { pt, viewSize in
-                        metalRenderer?.wakeHighRefreshRate()
-                        LilaSHaptics.light()
-                        lastGestureHint = "右键菜单"
-                        if let fp = mappedPixel(pt, in: viewSize) {
-                            shinkiSession.sendPointerMove(framePixel: fp)
-                            shinkiSession.sendPointerButton(framePixel: fp, secondary: true, pressed: true)
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.045) {
-                                shinkiSession.sendPointerButton(framePixel: fp, secondary: true, pressed: false)
-                            }
-                        }
-                    },
-                    onWheelDelta: { dy, pt, viewSize in
-                        metalRenderer?.wakeHighRefreshRate()
-                        lastGestureHint = dy > 0 ? "滚轮向上（历史记录）" : "滚轮向下"
-                        let fp = mappedPixel(pt, in: viewSize) ?? .zero
-                        shinkiSession.sendWheel(deltaLines: dy > 0 ? 1.0 : -1.0, framePixel: fp)
-                    },
-                    onOpenMenu: {
-                        LilaSHaptics.light()
-                        showInGameMenu = true
-                    }
-                )
-                .ignoresSafeArea()
-            }
-
             // Live engine status overlays (loading / failed / finished)
             if usesLiveShinkiCore {
                 liveEngineOverlay
+                    .zIndex(50)
             }
-
-            // Discreet Liquid Glass corner trigger fallback (always reachable even in WebView mode)
-            VStack {
-                HStack {
-                    Spacer()
-                    Button {
-                        LilaSHaptics.light()
-                        showInGameMenu = true
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 40, height: 40)
-                            .lilasGlassCapsule(tint: nil, interactive: true)
-                    }
-                    .buttonStyle(ScalePressButtonStyle(pressedScale: 0.90))
-                    .padding(14)
-                }
-                Spacer()
+        }
+        .overlay(alignment: .topTrailing) {
+            // Always-reachable Liquid Glass corner menu button (protected by TouchOverlayUIView.hitTest)
+            Button {
+                LilaSHaptics.light()
+                LaunchDiagnostics.log("[UI] In-game menu button tapped")
+                showInGameMenu = true
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+                    .lilasGlassCapsule(tint: nil, interactive: true)
             }
+            .buttonStyle(ScalePressButtonStyle(pressedScale: 0.90))
+            .padding(.top, 10)
+            .padding(.trailing, 14)
+            .accessibilityLabel("游玩控制菜单")
+            .zIndex(100)
         }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)

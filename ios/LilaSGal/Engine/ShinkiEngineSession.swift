@@ -539,6 +539,7 @@ final class ShinkiEngineSession: ObservableObject {
     private var retainedBoxPtr: UnsafeMutableRawPointer?
     private var isClosing: Bool = false
     private var loggedFirstFrame: Bool = false
+    private var lastReportedTerminalState: UInt32 = 0
 
     private static var nextEpochCounter: UInt64 = 1
 
@@ -592,6 +593,7 @@ final class ShinkiEngineSession: ObservableObject {
         self.sessionEpoch = epoch
         self.isClosing = false
         self.loggedFirstFrame = false
+        self.lastReportedTerminalState = 0
         self.callbackBox = box
         let rawCtx = Unmanaged.passRetained(box).toOpaque()
         self.retainedBoxPtr = rawCtx
@@ -738,6 +740,46 @@ final class ShinkiEngineSession: ObservableObject {
         }
         let knownIdentity = self.lastFrameIdentity
         stateLock.unlock()
+
+        // Poll session lifecycle state so runtime failures or in-game exits surface promptly.
+        if let stateFn = api.pointee.state {
+            var sessionState = ShinkiEmuSessionState()
+            var stateErr = ShinkiEmuError()
+            if stateFn(handle, &sessionState, &stateErr) == ShinkiEmuOK {
+                if sessionState.state == UInt32(ShinkiEmuSESSION_FAILED) {
+                    var shouldReport = false
+                    stateLock.lock()
+                    if self.lastReportedTerminalState != UInt32(ShinkiEmuSESSION_FAILED) {
+                        self.lastReportedTerminalState = UInt32(ShinkiEmuSESSION_FAILED)
+                        shouldReport = true
+                    }
+                    stateLock.unlock()
+                    if shouldReport {
+                        let errMsg = formatShinkiError(sessionState.error, status: ShinkiEmuCORE_ERROR)
+                        LaunchDiagnostics.log("Session state -> FAILED: \(errMsg)")
+                        DispatchQueue.main.async {
+                            self.phase = .failed("引擎运行异常：\(errMsg)")
+                        }
+                    }
+                    return .pending
+                } else if sessionState.state == UInt32(ShinkiEmuSESSION_FINISHED) {
+                    var shouldReport = false
+                    stateLock.lock()
+                    if self.lastReportedTerminalState != UInt32(ShinkiEmuSESSION_FINISHED) {
+                        self.lastReportedTerminalState = UInt32(ShinkiEmuSESSION_FINISHED)
+                        shouldReport = true
+                    }
+                    stateLock.unlock()
+                    if shouldReport {
+                        LaunchDiagnostics.log("Session state -> FINISHED")
+                        DispatchQueue.main.async {
+                            self.phase = .finished
+                        }
+                    }
+                    return .pending
+                }
+            }
+        }
 
         guard let frameFn = api.pointee.frame else { return .pending }
         var surface = ShinkiEmuFrameSurface()
