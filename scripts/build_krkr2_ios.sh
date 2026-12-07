@@ -1287,6 +1287,7 @@ patch_one(
 
 # 3. LayerManager.cpp:
 #    - Log first 10 UpdateToDrawDevice() calls (primary visibility/opacity, child counts, update rects, DrawBuffer).
+#    - Log first 24 PrimaryMouseDown() layer hit targets (coords, layer name, rect, enabled, hitThreshold).
 patch_one(
     "cpp/core/visual/LayerManager.cpp",
     [
@@ -1299,6 +1300,33 @@ patch_one(
 #include <spdlog/spdlog.h>
 
 #include "tjsArray.h\"""",
+        ),
+        (
+            "Log first 24 PrimaryMouseDown hit layer targets",
+            """    tTJSNI_BaseLayer *l =
+        CaptureOwner ? CaptureOwner : GetMostFrontChildAt(x, y);
+    if(l) {
+        l->FromPrimaryCoordinates(x, y);""",
+            """    tTJSNI_BaseLayer *l =
+        CaptureOwner ? CaptureOwner : GetMostFrontChildAt(x, y);
+    static int s_pmdLog = 0;
+    if(s_pmdLog < 24) {
+        ++s_pmdLog;
+        if(l) {
+            spdlog::info(
+                "SHINKI_EMU_KRKR_DBG PrimaryMouseDown #{} ({},{}) mb={} cap={} hit={} name={} rect=({},{},{}x{}) en={} thr={}",
+                s_pmdLog, x, y, static_cast<int>(mb), CaptureOwner != nullptr,
+                static_cast<const void *>(l), l->GetName().AsStdString(),
+                l->GetLeft(), l->GetTop(), l->GetWidth(), l->GetHeight(),
+                l->GetEnabled(), l->GetHitThreshold());
+        } else {
+            spdlog::info(
+                "SHINKI_EMU_KRKR_DBG PrimaryMouseDown #{} ({},{}) mb={} hit=null",
+                s_pmdLog, x, y, static_cast<int>(mb));
+        }
+    }
+    if(l) {
+        l->FromPrimaryCoordinates(x, y);""",
         ),
         (
             "Log first 10 UpdateToDrawDevice snapshots",
@@ -1870,12 +1898,13 @@ patch_one(
     "cpp/core/base/ScriptMgnIntf.cpp",
     [
         (
-            "Register both KAGParser and KAGParserEx classes",
+            "Register both KAGParser and KAGParserEx classes with proper AddRef",
             """    /* KAG special support */
     registerObject(TJS_W("KAGParser"), TVPCreateNativeClass_KAGParser());""",
             """    /* KAG special support */
     iTJSDispatch2 *kagparserclass = TVPCreateNativeClass_KAGParser();
     registerObject(TJS_W("KAGParser"), kagparserclass);
+    kagparserclass->AddRef();
     registerObject(TJS_W("KAGParserEx"), kagparserclass);""",
         ),
         (
@@ -2086,7 +2115,7 @@ patch_one(
                 _gameMenu->setVisible(true);""",
         ),
         (
-            "Log first 8 pointer button events",
+            "Log first 32 pointer button events",
             """void TVPDispatchWindowPointerButton(int button, bool pressed, float x, float y, bool cancelled) {
     if(button < mbLeft || button > mbX2) return;
     auto window = TVPWindowLayer::TVPGetActiveWindow();""",
@@ -2094,7 +2123,7 @@ patch_one(
     if(button < mbLeft || button > mbX2) return;
     auto window = TVPWindowLayer::TVPGetActiveWindow();
     static int s_ptrLog = 0;
-    if(s_ptrLog < 8) {
+    if(s_ptrLog < 32) {
         ++s_ptrLog;
         spdlog::info("SHINKI_EMU_KRKR_DBG PointerBtn #{} btn={} pressed={} x={:.1f} y={:.1f} cancel={} activeWin={}",
             s_ptrLog, button, pressed, x, y, cancelled, static_cast<const void *>(window));
@@ -2192,6 +2221,17 @@ void NativeSession::ready(void *context, tTJSNI_BaseWindow *window, iTVPTexture2
                 texture->GetWidth(), texture->GetHeight());
         }
     }""",
+        ),
+        (
+            "Raise initial canvas boot timeout from 5s to 30s for large multi-XP3 titles and log elapsed time on timeout",
+            """        if(now - started - (waiting - initial_wait) >= std::chrono::seconds(5))
+            throw std::runtime_error("SHINKI_EMU_KRKR_NATIVE_GAME_CANVAS_TIMEOUT");""",
+            """        const auto boot_elapsed = now - started - (waiting - initial_wait);
+        if(boot_elapsed >= std::chrono::seconds(30)) {
+            const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(boot_elapsed).count();
+            spdlog::error("SHINKI_EMU_KRKR_NATIVE_GAME_CANVAS_TIMEOUT elapsed_ms={}", elapsed_ms);
+            throw std::runtime_error("SHINKI_EMU_KRKR_NATIVE_GAME_CANVAS_TIMEOUT");
+        }""",
         ),
         (
             "Allow software renderer, reset heartbeat, and log active RenderManager name",
@@ -2471,6 +2511,75 @@ patch_one(
         ),
     ],
 )
+
+# 16. PSBFile.cpp:
+#     - Enable PSB format version 4 (header + ExtraChunkN1..N4 + loadExtraResource are already implemented
+#       in upstream 2468785842/krkr2, only the legacy version > 3 check remained).
+#     - Guard zero extra-chunk offsets and out-of-bounds extra resource indices safely.
+patch_one(
+    "cpp/plugins/psbfile/PSBFile.cpp",
+    [
+        (
+            "Allow PSB format version 4 (version <= 4)",
+            """        if(_header.version < 1 || _header.version > 3) {
+            G_PluginLog.critical("not support psb file format version > 3");
+            return false;
+        }""",
+            """        if(_header.version < 1 || _header.version > 4) {
+            G_PluginLog.critical("not support psb file format version > 4");
+            return false;
+        }""",
+        ),
+        (
+            "Safely validate and load PSB v4 extra chunk tables",
+            """        if(_header.version >= 4) {
+            stream->SetPosition(_header.offsetExtraChunkOffsets);
+            extraChunkOffsets = PSB::PSBArray(
+                stream->ReadI8LE() -
+                    static_cast<std::uint8_t>(PSB::PSBObjType::ArrayN1) + 1,
+                stream);
+            stream->SetPosition(_header.offsetExtraChunkLengths);
+            extraChunkLengths = PSB::PSBArray(
+                stream->ReadI8LE() -
+                    static_cast<std::uint8_t>(PSB::PSBObjType::ArrayN1) + 1,
+                stream);
+            extraResources.clear();
+            extraResources.reserve(extraChunkLengths.value.size());
+        }""",
+            """        if(_header.version >= 4) {
+            extraResources.clear();
+            if(_header.offsetExtraChunkOffsets != 0 &&
+               _header.offsetExtraChunkLengths != 0) {
+                seekChecked(stream, _header.offsetExtraChunkOffsets, 0);
+                extraChunkOffsets = PSB::PSBArray(
+                    stream->ReadI8LE() -
+                        static_cast<std::uint8_t>(PSB::PSBObjType::ArrayN1) + 1,
+                    stream);
+                seekChecked(stream, _header.offsetExtraChunkLengths, 0);
+                extraChunkLengths = PSB::PSBArray(
+                    stream->ReadI8LE() -
+                        static_cast<std::uint8_t>(PSB::PSBObjType::ArrayN1) + 1,
+                    stream);
+                extraResources.reserve(extraChunkLengths.value.size());
+            }
+        }""",
+        ),
+        (
+            "Bounds-check extra resource index in loadExtraResource",
+            """        auto index = static_cast<int>(res.index.value());
+        auto offset = extraChunkOffsets[index];
+        auto length = extraChunkLengths[index];""",
+            """        auto index = static_cast<int>(res.index.value());
+        if(index < 0 ||
+           static_cast<std::size_t>(index) >= extraChunkOffsets.value.size() ||
+           static_cast<std::size_t>(index) >= extraChunkLengths.value.size()) {
+            throw std::runtime_error("Extra Resource Index out of bounds");
+        }
+        auto offset = extraChunkOffsets[index];
+        auto length = extraChunkLengths[index];""",
+        ),
+    ],
+)
 PY
 
 echo "[krkr2] Patching vcpkg cocos2dx port so Director::~Director() does not call exit(0) on embedded iOS..."
@@ -2638,6 +2747,8 @@ required = [
     "json.dll",
     "taglist",
     "SHINKI_EMU_KRKR_DBG Dict::loadStruct FAIL",
+    "not support psb file format version > 4",
+    "SHINKI_EMU_KRKR_DBG PrimaryMouseDown",
 ]
 missing = []
 for name in required:

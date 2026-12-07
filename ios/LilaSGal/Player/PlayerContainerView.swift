@@ -1,3 +1,4 @@
+import QuartzCore
 import SwiftUI
 import UIKit
 import WebKit
@@ -39,15 +40,36 @@ final class TouchOverlayUIView: UIView {
     var topRightExclusionSize: CGSize = CGSize(width: 88, height: 88)
     var isInputEnabled: Bool = true {
         didSet {
-            if !isInputEnabled && activeSingleTouch != nil {
-                activeSingleTouch = nil
-                onPrimaryCancel?()
+            if !isInputEnabled {
+                cancelPendingPrimaryUp()
+                if activeSingleTouch != nil {
+                    activeSingleTouch = nil
+                    onPrimaryCancel?()
+                }
             }
         }
     }
 
     private var activeSingleTouch: UITouch?
+    private var primaryDownTimestamp: CFTimeInterval = 0
+    private var pendingPrimaryUp: (point: CGPoint, size: CGSize, workItem: DispatchWorkItem)?
     private var lastPanY: CGFloat = 0
+
+    deinit {
+        pendingPrimaryUp?.workItem.cancel()
+    }
+
+    private func flushPendingPrimaryUpIfNeeded() {
+        guard let pending = pendingPrimaryUp else { return }
+        pendingPrimaryUp = nil
+        pending.workItem.cancel()
+        onPrimaryUp?(pending.point, pending.size)
+    }
+
+    private func cancelPendingPrimaryUp() {
+        pendingPrimaryUp?.workItem.cancel()
+        pendingPrimaryUp = nil
+    }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard isInputEnabled else { return nil }
@@ -95,6 +117,7 @@ final class TouchOverlayUIView: UIView {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         let allCount = event?.allTouches?.count ?? touches.count
         if allCount > 1 {
+            cancelPendingPrimaryUp()
             if activeSingleTouch != nil {
                 activeSingleTouch = nil
                 onPrimaryCancel?()
@@ -102,7 +125,9 @@ final class TouchOverlayUIView: UIView {
             return
         }
         guard let touch = touches.first else { return }
+        flushPendingPrimaryUpIfNeeded()
         activeSingleTouch = touch
+        primaryDownTimestamp = CACurrentMediaTime()
         onPrimaryDown?(touch.location(in: self), bounds.size)
     }
 
@@ -113,11 +138,30 @@ final class TouchOverlayUIView: UIView {
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let tracked = activeSingleTouch, touches.contains(tracked) else { return }
+        let pt = tracked.location(in: self)
+        let sz = bounds.size
         activeSingleTouch = nil
-        onPrimaryUp?(tracked.location(in: self), bounds.size)
+
+        // Ensure quick taps span at least ~2 engine frames (~38ms) so KAG/ButtonLayer
+        // processes hover/mouseDown before mouseUp + onClick instead of collapsing into 0ms.
+        let minHoldSec: CFTimeInterval = 0.038
+        let elapsed = CACurrentMediaTime() - primaryDownTimestamp
+        if elapsed < minHoldSec {
+            let delay = minHoldSec - elapsed
+            let item = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.pendingPrimaryUp = nil
+                self.onPrimaryUp?(pt, sz)
+            }
+            pendingPrimaryUp = (pt, sz, item)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+        } else {
+            onPrimaryUp?(pt, sz)
+        }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        cancelPendingPrimaryUp()
         guard activeSingleTouch != nil else { return }
         activeSingleTouch = nil
         onPrimaryCancel?()
@@ -190,11 +234,16 @@ struct PlayerContainerView: View {
     @State private var showDiagnosticsLog = false
     @State private var copiedDebugHint = false
     @State private var aspectFillMode = false
+    @AppStorage("lilas.player.orientation") private var orientationPrefRaw: String = PlayerOrientationPreference.landscape.rawValue
     @State private var sessionStartDate = Date()
     @State private var resolvedRootURL: URL?
     @State private var stopScopeHandler: (() -> Void)?
     @State private var lastGestureHint: String = "三指轻点呼出菜单"
     @State private var hasStartedEngine = false
+
+    private var orientationPreference: PlayerOrientationPreference {
+        PlayerOrientationPreference(rawValue: orientationPrefRaw) ?? .landscape
+    }
 
     private var bundledDescriptor: BundledEngineDescriptor? {
         EngineRegistry.descriptor(for: game.engineId)
@@ -329,6 +378,11 @@ struct PlayerContainerView: View {
         .persistentSystemOverlays(.hidden)
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
+            let pref = orientationPreference
+            AppOrientationController.applyPlayerOrientation(pref)
+            Task { @MainActor in
+                AppOrientationController.applyPlayerOrientation(pref)
+            }
             sessionStartDate = Date()
             store.markPlayed(game)
             if let resolved = store.resolveGameURL(for: game) {
@@ -341,6 +395,7 @@ struct PlayerContainerView: View {
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
+            AppOrientationController.restoreLibraryOrientation()
             let elapsed = Int(Date().timeIntervalSince(sessionStartDate))
             store.recordPlayDuration(elapsed, for: game)
             let releaseScope = stopScopeHandler
@@ -348,6 +403,9 @@ struct PlayerContainerView: View {
             shinkiSession.stop {
                 releaseScope?()
             }
+        }
+        .onChange(of: orientationPrefRaw) { _, _ in
+            AppOrientationController.applyPlayerOrientation(orientationPreference)
         }
         .onChange(of: scenePhase) { _, newPhase in
             guard usesLiveShinkiCore else { return }
@@ -651,6 +709,11 @@ struct PlayerContainerView: View {
                     LabeledContent("识别引擎", value: game.engineName)
                     LabeledContent("渲染模式", value: usesLiveShinkiCore ? "Metal 实机渲染（节能自适应 60/15Hz）" : game.renderMode.label)
                     LabeledContent("文本编码", value: game.encoding.displayName)
+                    Picker("屏幕方向", selection: $orientationPrefRaw) {
+                        ForEach(PlayerOrientationPreference.allCases) { option in
+                            Text(option.label).tag(option.rawValue)
+                        }
+                    }
                     Toggle("铺满全屏（裁切留边）", isOn: $aspectFillMode)
                 }
 
