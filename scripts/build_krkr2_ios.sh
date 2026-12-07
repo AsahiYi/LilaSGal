@@ -41,6 +41,27 @@ fi
   git submodule update --init --recursive --depth 1 || git submodule update --init --recursive
 )
 
+echo "[krkr2] Patching shinki/static_link.rs to retain all built-in NCB plugins via -force_load on iOS..."
+python3 - "${SRC_DIR}/shinki/static_link.rs" << 'PY'
+import pathlib, sys
+
+p = pathlib.Path(sys.argv[1])
+txt = p.read_text(encoding="utf-8")
+old = """    let mut inputs = if static_build {
+        vec![LinkInput::Archive(0)]
+    } else {
+        vec![LinkInput::Whole(true), LinkInput::Archive(0), LinkInput::Whole(false)]
+    };"""
+new = """    // Retain all CMake-propagated NCB plugin registrars (motionplayer, layerExDraw,
+    // KAGParserEx, ScriptsEx, TextRender, getSample, psbfile, psdfile, fstat, etc.)
+    // on iOS static closure builds as well as Android dynamic builds.
+    let mut inputs = vec![LinkInput::Whole(true), LinkInput::Archive(0), LinkInput::Whole(false)];"""
+if old not in txt:
+    raise SystemExit("Expected static_build inputs block not found in shinki/static_link.rs")
+p.write_text(txt.replace(old, new, 1), encoding="utf-8")
+print("[krkr2] Patched shinki/static_link.rs OK (Archive(0) force-loaded on iOS).")
+PY
+
 echo "[krkr2] Running upstream verified iOS arm64 build (.shinki/core-ci.py)..."
 rm -rf "${REPORT_DIR}"
 mkdir -p "${REPORT_DIR}"
@@ -123,9 +144,39 @@ EOF
 
 echo "[krkr2] Verifying packaged framework..."
 xcrun otool -D "${FW_DIR}/krkr2"
-xcrun nm -gUj "${FW_DIR}/krkr2" | grep -q "^_shinki_emu_query$"
+NM_OUT="$(xcrun nm -gUj "${FW_DIR}/krkr2")"
+grep -Fqx "_shinki_emu_query" <<< "${NM_OUT}"
 test -d "${FW_DIR}/cores/krkr2/Resources"
 plutil -lint "${FW_DIR}/Info.plist"
+
+echo "[krkr2] Verifying built-in NCB plugins survived iOS linking (UTF-8 / UTF-16LE)..."
+python3 - "${FW_DIR}/krkr2" << 'PY'
+import pathlib, sys
+
+raw = pathlib.Path(sys.argv[1]).read_bytes()
+required = [
+    "motionplayer.dll",
+    "emoteplayer.dll",
+    "layerExDraw.dll",
+    "KAGParserEx.dll",
+    "ScriptsEx.dll",
+    "TextRender.dll",
+    "getSample.dll",
+    "psbfile.dll",
+    "fstat.dll",
+]
+missing = []
+for name in required:
+    found_u8 = name.encode("utf-8") in raw
+    found_u16 = name.encode("utf-16le") in raw
+    if found_u8 or found_u16:
+        print(f"  [OK] Plugin present in krkr2.framework: {name} (utf8={found_u8}, utf16le={found_u16})")
+    else:
+        print(f"::error::Built krkr2.framework is missing built-in plugin {name} (dead-stripped!)", file=sys.stderr)
+        missing.append(name)
+if missing:
+    raise SystemExit(f"Missing built-in krkr2 plugins: {missing}")
+PY
 
 ARCHIVE_PATH="${OUT_ENGINES_DIR}/${ASSET_NAME}"
 rm -f "${ARCHIVE_PATH}" "${ARCHIVE_PATH}.sha256"
