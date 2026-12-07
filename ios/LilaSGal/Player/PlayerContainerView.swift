@@ -343,9 +343,11 @@ struct PlayerContainerView: View {
             UIApplication.shared.isIdleTimerDisabled = false
             let elapsed = Int(Date().timeIntervalSince(sessionStartDate))
             store.recordPlayDuration(elapsed, for: game)
-            shinkiSession.stop()
-            stopScopeHandler?()
+            let releaseScope = stopScopeHandler
             stopScopeHandler = nil
+            shinkiSession.stop {
+                releaseScope?()
+            }
         }
         .onChange(of: scenePhase) { _, newPhase in
             guard usesLiveShinkiCore else { return }
@@ -700,7 +702,11 @@ struct PlayerContainerView: View {
                 Section {
                     Button(role: .destructive) {
                         showInGameMenu = false
-                        shinkiSession.stop()
+                        let releaseScope = stopScopeHandler
+                        stopScopeHandler = nil
+                        shinkiSession.stop {
+                            releaseScope?()
+                        }
                         dismiss()
                     } label: {
                         Label("退出当前游戏", systemImage: "rectangle.portrait.and.arrow.right")

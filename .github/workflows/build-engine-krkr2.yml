@@ -31,17 +31,34 @@ jobs:
             ~/.cache/vcpkg
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ runner.os }}-krkr2-vcpkg-${{ hashFiles('engines/manifest.json') }}
+          key: ${{ runner.os }}-krkr2-vcpkg-v2-${{ hashFiles('engines/manifest.json') }}
           restore-keys: |
+            ${{ runner.os }}-krkr2-vcpkg-v2-
             ${{ runner.os }}-krkr2-vcpkg-
+
+      - name: Cache ccache for krkr2 C++ objects
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ${{ runner.os }}-krkr2-ccache-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-krkr2-ccache-
 
       - name: Build & package krkr2.framework (aarch64-apple-ios)
         env:
           VCPKG_DEFAULT_BINARY_CACHE: ~/.cache/vcpkg
+          CCACHE_MAXSIZE: 4G
+          CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
         run: |
-          mkdir -p ~/.cache/vcpkg
+          if ! command -v ccache >/dev/null 2>&1; then
+            brew install ccache
+          fi
+          export CCACHE_DIR="${HOME}/.cache/ccache"
+          mkdir -p ~/.cache/vcpkg "${CCACHE_DIR}"
+          ccache --zero-stats || true
           chmod +x scripts/build_krkr2_ios.sh
           ./scripts/build_krkr2_ios.sh
+          ccache --show-stats || true
 
       - name: Upload krkr2 framework artifact
         uses: actions/upload-artifact@v4

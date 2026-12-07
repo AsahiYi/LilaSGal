@@ -954,10 +954,13 @@ final class ShinkiEngineSession: ObservableObject {
         box?.resolveModal(buttonId: buttonId)
     }
 
-    func stop() {
+    func stop(onClosed: (() -> Void)? = nil) {
         stateLock.lock()
         if isClosing {
             stateLock.unlock()
+            if let onClosed {
+                DispatchQueue.main.async { onClosed() }
+            }
             return
         }
         isClosing = true
@@ -985,6 +988,7 @@ final class ShinkiEngineSession: ObservableObject {
                 Unmanaged<SessionCallbackBox>.fromOpaque(rawPtr).release()
             }
             DispatchQueue.main.async {
+                onClosed?()
                 self?.activeModal = nil
                 self?.coreMenuItems = []
                 self?.phase = .finished

@@ -170,6 +170,74 @@ for label, old, new in patches:
 p.write_text(txt, encoding="utf-8")
 PY
 
+echo "[krkr2] Patching RenderUtils.h so _postUpdate has external linkage across translation units..."
+python3 - "${SRC_DIR}/cpp/core/environ/RenderUtils.h" << 'PY'
+import pathlib, sys
+
+p = pathlib.Path(sys.argv[1])
+txt = p.read_text(encoding="utf-8")
+old = "static inline void (*_postUpdate)() = nullptr;"
+new = "inline void (*_postUpdate)() = nullptr;"
+if txt.count(old) != 1:
+    raise SystemExit(f"Expected 1 match for _postUpdate in RenderUtils.h, found {txt.count(old)}")
+p.write_text(txt.replace(old, new, 1), encoding="utf-8")
+print("[krkr2] Patched RenderUtils.h OK (_postUpdate now shared across RenderManager_ogl.cpp and MainScene.cpp).")
+PY
+
+echo "[krkr2] Patching vcpkg cocos2dx port so Director::~Director() does not call exit(0) on embedded iOS..."
+python3 - "${SRC_DIR}/vcpkg/ports/cocos2dx" << 'PY'
+import pathlib, sys
+
+port_dir = pathlib.Path(sys.argv[1])
+patch_file = port_dir / "patch" / "fix-ios-embedded-no-exit.patch"
+patch_content = """diff --git a/cocos/base/CCDirector.cpp b/cocos/base/CCDirector.cpp
+--- a/cocos/base/CCDirector.cpp
++++ b/cocos/base/CCDirector.cpp
+@@ -197,9 +197,6 @@ Director::~Director()
+     ScriptEngineManager::destroyInstance();
+ #endif
+ 
+-#if (CC_TARGET_PLATFORM == CC_PLATFORM_IOS)
+-    exit(0);
+-#endif
+ }
+ 
+ void Director::setDefaultValues(void)
+"""
+patch_file.write_text(patch_content, encoding="utf-8", newline="\n")
+
+portfile = port_dir / "portfile.cmake"
+txt = portfile.read_text(encoding="utf-8")
+marker = "        patch/remove-oppo-game-tuning.patch"
+replacement = marker + "\n        patch/fix-ios-embedded-no-exit.patch"
+if "fix-ios-embedded-no-exit.patch" not in txt:
+    if txt.count(marker) != 1:
+        raise SystemExit(f"Expected 1 match for remove-oppo-game-tuning.patch in portfile.cmake, found {txt.count(marker)}")
+    portfile.write_text(txt.replace(marker, replacement, 1), encoding="utf-8")
+print("[krkr2] Patched vcpkg/ports/cocos2dx OK (embedded iOS Director::~Director() no longer calls exit(0)).")
+PY
+
+if command -v ccache >/dev/null 2>&1; then
+  echo "[krkr2] Enabling ccache compiler launchers in shinki/build.rs..."
+  python3 - "${SRC_DIR}/shinki/build.rs" << 'PY'
+import pathlib, sys
+
+p = pathlib.Path(sys.argv[1])
+txt = p.read_text(encoding="utf-8")
+anchor = '        ("KRKR2_SHINKI_EMU".into(), "ON".into()),'
+addition = anchor + """
+        ("CMAKE_C_COMPILER_LAUNCHER".into(), "ccache".into()),
+        ("CMAKE_CXX_COMPILER_LAUNCHER".into(), "ccache".into()),
+        ("CMAKE_OBJC_COMPILER_LAUNCHER".into(), "ccache".into()),
+        ("CMAKE_OBJCXX_COMPILER_LAUNCHER".into(), "ccache".into()),"""
+if "CMAKE_CXX_COMPILER_LAUNCHER" not in txt:
+    if txt.count(anchor) != 1:
+        raise SystemExit(f"Expected 1 match for KRKR2_SHINKI_EMU in shinki/build.rs, found {txt.count(anchor)}")
+    p.write_text(txt.replace(anchor, addition, 1), encoding="utf-8")
+print("[krkr2] Enabled ccache in shinki/build.rs OK.")
+PY
+fi
+
 echo "[krkr2] Running upstream verified iOS arm64 build (.shinki/core-ci.py)..."
 rm -rf "${REPORT_DIR}"
 mkdir -p "${REPORT_DIR}"
