@@ -21,9 +21,11 @@ final class GameLibraryStore: ObservableObject {
     @Published var installedFonts: [InstalledFontInfo] = []
     @Published var statusBanner: String?
     @Published var isBusy: Bool = false
+    @Published var coverRevision: Int = 0
 
     private let fm = FileManager.default
     private var bannerDismissTask: Task<Void, Never>?
+    private var attemptedAutoCoverIDs: Set<UUID> = []
 
     var featuredGame: GameItem? {
         games.max { lhs, rhs in
@@ -73,6 +75,13 @@ final class GameLibraryStore: ObservableObject {
         return dir
     }
 
+    var coversDir: URL {
+        let appSup = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let dir = appSup.appendingPathComponent("LilaSGal/Covers", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
     var fontsDir: URL {
         let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let dir = docs.appendingPathComponent("Fonts", isDirectory: true)
@@ -90,10 +99,93 @@ final class GameLibraryStore: ObservableObject {
     init() {
         _ = documentsGamesDir
         _ = fontsDir
+        _ = coversDir
         defaultFontFileName = UserDefaults.standard.string(forKey: "lilas.defaultFontFileName")
         loadCatalog()
         refreshManagedDocumentsGames()
         refreshInstalledFonts()
+        for item in games where item.coverRelPath.isEmpty && item.customCoverFileName == nil {
+            fetchOnlineCoverIfNeeded(for: item)
+        }
+    }
+
+    func resolvedCustomCoverURL(for game: GameItem) -> URL? {
+        guard let fileName = game.customCoverFileName, !fileName.isEmpty else { return nil }
+        let url = coversDir.appendingPathComponent(fileName)
+        return fm.fileExists(atPath: url.path) ? url : nil
+    }
+
+    func fetchOnlineCoverIfNeeded(for game: GameItem) {
+        guard game.coverRelPath.isEmpty,
+              game.customCoverFileName == nil,
+              !attemptedAutoCoverIDs.contains(game.id) else {
+            return
+        }
+        attemptedAutoCoverIDs.insert(game.id)
+        Task { [weak self] in
+            guard let self else { return }
+            _ = await self.fetchOnlineCover(for: game, silent: true)
+        }
+    }
+
+    @discardableResult
+    func fetchOnlineCover(for game: GameItem, queryOverride: String? = nil, silent: Bool = false) async -> Bool {
+        let searchTitle = (queryOverride ?? game.title).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !searchTitle.isEmpty else {
+            if !silent { showToast("请先填写作品名称再匹配封面") }
+            return false
+        }
+        guard let match = await CoverMetadataService.fetchBestCover(for: searchTitle) else {
+            if !silent { showToast("暂未在 Bangumi / VNDB 找到「\(searchTitle)」的封面，可尝试修改显示名称或从相册自选") }
+            return false
+        }
+        let ok = persistNormalizedCoverJPEG(match.imageData, for: game.id)
+        if ok && !silent {
+            showToast("已从 \(match.sourceName) 匹配封面：\(match.matchedTitle)")
+        }
+        return ok
+    }
+
+    @discardableResult
+    func saveCustomCoverImageData(_ rawData: Data, for game: GameItem) -> Bool {
+        guard let jpeg = CoverMetadataService.normalizeCoverJPEG(from: rawData) else {
+            showToast("所选图片无法解码，请换一张图片重试")
+            return false
+        }
+        let ok = persistNormalizedCoverJPEG(jpeg, for: game.id)
+        if ok {
+            showToast("已更新自定义封面：\(game.title)")
+        }
+        return ok
+    }
+
+    func clearCustomCover(for game: GameItem) {
+        guard let idx = games.firstIndex(where: { $0.id == game.id }) else { return }
+        if let fileName = games[idx].customCoverFileName {
+            try? fm.removeItem(at: coversDir.appendingPathComponent(fileName))
+        }
+        games[idx].customCoverFileName = nil
+        saveCatalog()
+        CoverArtworkCache.shared.invalidate(for: game.id)
+        coverRevision += 1
+        showToast("已清除自定义封面")
+    }
+
+    private func persistNormalizedCoverJPEG(_ jpegData: Data, for gameId: UUID) -> Bool {
+        let fileName = "\(gameId.uuidString).jpg"
+        let dst = coversDir.appendingPathComponent(fileName)
+        do {
+            try jpegData.write(to: dst, options: .atomic)
+        } catch {
+            return false
+        }
+        if let idx = games.firstIndex(where: { $0.id == gameId }) {
+            games[idx].customCoverFileName = fileName
+            saveCatalog()
+        }
+        CoverArtworkCache.shared.invalidate(for: gameId)
+        coverRevision += 1
+        return true
     }
 
     func refreshInstalledFonts() {
@@ -231,6 +323,7 @@ final class GameLibraryStore: ObservableObject {
             let report = LilaSCoreBridge.detectGame(at: url)
             let item = makeGameItem(from: report, mode: .managedDocuments, storedPath: rel, bookmark: nil)
             games.insert(item, at: 0)
+            fetchOnlineCoverIfNeeded(for: item)
             changed = true
         }
         if changed {
@@ -267,6 +360,7 @@ final class GameLibraryStore: ObservableObject {
         } else {
             let item = makeGameItem(from: report, mode: .inPlaceBookmark, storedPath: pathDisplay, bookmark: bookmark)
             games.insert(item, at: 0)
+            fetchOnlineCoverIfNeeded(for: item)
             showToast("已原地导入：\(item.title)（\(report.engineName)）")
         }
         saveCatalog()
@@ -296,6 +390,7 @@ final class GameLibraryStore: ObservableObject {
                 let item = makeGameItem(from: report, mode: .managedDocuments, storedPath: relPath, bookmark: nil)
                 games.insert(item, at: 0)
                 saveCatalog()
+                fetchOnlineCoverIfNeeded(for: item)
                 showToast("解压完成（\(count) 个文件）：\(item.title) → \(report.engineName)")
             } catch {
                 try? fm.removeItem(at: targetDir)
@@ -339,6 +434,10 @@ final class GameLibraryStore: ObservableObject {
             let url = documentsGamesDir.appendingPathComponent(item.storedPath, isDirectory: true)
             try? fm.removeItem(at: url)
         }
+        if let coverFile = item.customCoverFileName {
+            try? fm.removeItem(at: coversDir.appendingPathComponent(coverFile))
+        }
+        CoverArtworkCache.shared.invalidate(for: item.id)
         games.removeAll { $0.id == item.id }
         saveCatalog()
         showToast(deleteManagedFiles ? "已删除游戏与本地文件：\(item.title)" : "已从游戏库移除：\(item.title)")
@@ -408,6 +507,7 @@ final class GameLibraryStore: ObservableObject {
             confidence: report.confidence,
             entryFile: report.entryFile,
             coverRelPath: report.coverRelPath,
+            customCoverFileName: nil,
             importMode: mode,
             storedPath: storedPath,
             bookmarkData: bookmark,

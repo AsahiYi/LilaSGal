@@ -108,6 +108,7 @@ struct GameItem: Identifiable, Codable, Hashable, Sendable {
     var confidence: Int
     var entryFile: String
     var coverRelPath: String
+    var customCoverFileName: String? = nil
     var importMode: ImportMode
     /// Relative path under Documents/Games when managed, or display path when bookmarked.
     var storedPath: String

@@ -6,6 +6,7 @@ struct LilaSGalApp: App {
     @StateObject private var store = GameLibraryStore()
 
     init() {
+        LaunchDiagnostics.installCrashHandlersIfNeeded()
         configureAudioSession()
     }
 

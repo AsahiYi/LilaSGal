@@ -73,24 +73,53 @@ private final class LoadedShinkiCore {
 
 private enum ShinkiCoreLoader {
     private static let lock = NSLock()
+    private static let logLock = NSLock()
     private static var loaded: [String: LoadedShinkiCore] = [:]
     private static let logger = Logger(subsystem: "com.lilasgal.app", category: "ShinkiCore")
+    private static var logCounter: Int = 0
 
     private static let diagEmit: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<ShinkiEmuLogRecord>?) -> Void = { _, recordPtr in
         guard let record = recordPtr?.pointee else { return }
         let msg = ShinkiCoreLoader.decodeBytes(record.message)
         if msg.isEmpty { return }
+        let target = ShinkiCoreLoader.decodeBytes(record.target)
+        let prefix = target.isEmpty ? "core" : target
         switch record.level {
         case UInt32(ShinkiEmuLOG_ERROR):
-            ShinkiCoreLoader.logger.error("\(msg, privacy: .public)")
+            ShinkiCoreLoader.logger.error("[\(prefix, privacy: .public)] \(msg, privacy: .public)")
+            LaunchDiagnostics.log("[ERR][\(prefix)] \(msg)")
         case UInt32(ShinkiEmuLOG_WARN):
-            ShinkiCoreLoader.logger.warning("\(msg, privacy: .public)")
+            ShinkiCoreLoader.logger.warning("[\(prefix, privacy: .public)] \(msg, privacy: .public)")
+            LaunchDiagnostics.log("[WARN][\(prefix)] \(msg)")
         default:
-            ShinkiCoreLoader.logger.info("\(msg, privacy: .public)")
+            ShinkiCoreLoader.logger.info("[\(prefix, privacy: .public)] \(msg, privacy: .public)")
+            ShinkiCoreLoader.logLock.lock()
+            let shouldRecord = ShinkiCoreLoader.logCounter < 200
+            if shouldRecord { ShinkiCoreLoader.logCounter += 1 }
+            ShinkiCoreLoader.logLock.unlock()
+            if shouldRecord {
+                LaunchDiagnostics.log("[INFO][\(prefix)] \(msg)")
+            }
         }
     }
 
     private static let diagFlush: @convention(c) (UnsafeMutableRawPointer?) -> Void = { _ in }
+
+    /// Process-lifetime diagnostics sink storage, strictly satisfying Shinki ABI v3
+    /// ("sink storage lives until process exit").
+    private static let persistentDiagnosticsPtr: UnsafePointer<ShinkiEmuDiagnostics> = {
+        let ptr = UnsafeMutablePointer<ShinkiEmuDiagnostics>.allocate(capacity: 1)
+        ptr.initialize(to: ShinkiEmuDiagnostics(
+            header: ShinkiEmuHeader(
+                size: UInt32(MemoryLayout<ShinkiEmuDiagnostics>.size),
+                version: UInt32(ShinkiEmuABI_VERSION)
+            ),
+            context: nil,
+            emit: diagEmit,
+            flush: diagFlush
+        ))
+        return UnsafePointer(ptr)
+    }()
 
     static func decodeBytes(_ b: ShinkiEmuBytes) -> String {
         guard let ptr = b.data, b.len > 0 else { return "" }
@@ -101,22 +130,42 @@ private enum ShinkiCoreLoader {
     static func load(frameworkName: String, binaryURL: URL) throws -> LoadedShinkiCore {
         lock.lock()
         defer { lock.unlock() }
+        logLock.lock()
+        logCounter = 0
+        logLock.unlock()
 
         if let existing = loaded[frameworkName] {
+            LaunchDiagnostics.log("Reuse resident core: \(frameworkName)")
             return existing
         }
 
-        guard let handle = dlopen(binaryURL.path, RTLD_NOW | RTLD_LOCAL) else {
-            let reason = dlerror().map { String(cString: $0) } ?? "unknown dlopen failure"
+        let exists = FileManager.default.fileExists(atPath: binaryURL.path)
+        let fileSize = (try? FileManager.default.attributesOfItem(atPath: binaryURL.path)[.size] as? NSNumber)?.int64Value ?? -1
+        LaunchDiagnostics.log("Step 1/5 dlopen path=\(binaryURL.path) exists=\(exists) bytes=\(fileSize)")
+
+        var openedHandle = dlopen(binaryURL.path, RTLD_NOW | RTLD_LOCAL)
+        var firstError: String?
+        if openedHandle == nil {
+            firstError = dlerror().map { String(cString: $0) } ?? "unknown dlopen failure"
+            let rpathCandidate = "@rpath/\(frameworkName).framework/\(frameworkName)"
+            LaunchDiagnostics.log("Primary dlopen failed (\(firstError ?? "")), trying \(rpathCandidate)")
+            openedHandle = dlopen(rpathCandidate, RTLD_NOW | RTLD_LOCAL)
+        }
+
+        guard let handle = openedHandle else {
+            let secondError = dlerror().map { String(cString: $0) } ?? firstError ?? "unknown dlopen failure"
+            LaunchDiagnostics.log("dlopen FAILED: \(secondError)")
             throw NSError(
                 domain: "LilaSGal.Engine",
                 code: -100,
-                userInfo: [NSLocalizedDescriptionKey: "无法加载引擎框架 \(frameworkName).framework：\(reason)"]
+                userInfo: [NSLocalizedDescriptionKey: "无法加载引擎框架 \(frameworkName).framework：\(secondError)"]
             )
         }
+        LaunchDiagnostics.log("Step 2/5 dlopen OK -> dlsym(shinki_emu_query)")
 
         guard let sym = dlsym(handle, "shinki_emu_query") else {
             let reason = dlerror().map { String(cString: $0) } ?? "missing shinki_emu_query"
+            LaunchDiagnostics.log("dlsym FAILED: \(reason)")
             throw NSError(
                 domain: "LilaSGal.Engine",
                 code: -101,
@@ -130,34 +179,30 @@ private enum ShinkiCoreLoader {
         var apiPtr: UnsafePointer<ShinkiEmuCoreApi>?
         let status = queryFn(UInt32(ShinkiEmuABI_VERSION), &apiPtr)
         guard status == ShinkiEmuOK, let api = apiPtr else {
+            LaunchDiagnostics.log("shinki_emu_query FAILED status=\(status)")
             throw NSError(
                 domain: "LilaSGal.Engine",
                 code: Int(status),
                 userInfo: [NSLocalizedDescriptionKey: "引擎 ABI v\(ShinkiEmuABI_VERSION) 协商失败（状态码 \(status)）"]
             )
         }
+        LaunchDiagnostics.log("Step 3/5 query OK -> initialize")
 
         let core = LoadedShinkiCore(frameworkName: frameworkName, dlHandle: handle, api: api)
         if let initFn = api.pointee.initialize {
-            var diag = ShinkiEmuDiagnostics(
-                header: ShinkiEmuHeader(
-                    size: UInt32(MemoryLayout<ShinkiEmuDiagnostics>.size),
-                    version: UInt32(ShinkiEmuABI_VERSION)
-                ),
-                context: nil,
-                emit: diagEmit,
-                flush: diagFlush
-            )
             var err = ShinkiEmuError()
-            let initStatus = initFn(&diag, &err)
+            let initStatus = initFn(persistentDiagnosticsPtr, &err)
             if initStatus != ShinkiEmuOK && initStatus != ShinkiEmuINVALID_STATE {
+                let errText = formatShinkiError(err, status: initStatus)
+                LaunchDiagnostics.log("initialize FAILED: \(errText)")
                 throw NSError(
                     domain: "LilaSGal.Engine",
                     code: Int(initStatus),
-                    userInfo: [NSLocalizedDescriptionKey: "引擎初始化失败：\(formatShinkiError(err, status: initStatus))"]
+                    userInfo: [NSLocalizedDescriptionKey: "引擎初始化失败：\(errText)"]
                 )
             }
         }
+        LaunchDiagnostics.log("Step 4/5 initialize OK -> describe & extensions")
 
         // Inspect optional CoreApi.describe schema so we only pass supported configuration fields.
         if let describeFn = api.pointee.describe {
@@ -272,10 +317,19 @@ private final class SessionCallbackBox {
     private var activeModalSem: DispatchSemaphore?
     private var activeModalChoice: UInt32?
     private var activeModalCancelled: Bool = false
+    private var drawableWidth: UInt32 = 1280
+    private var drawableHeight: UInt32 = 720
 
     var onTitleChanged: ((String) -> Void)?
     var onModalRequested: ((EngineModalPrompt) -> Void)?
     var onModalDismissed: (() -> Void)?
+
+    func updateViewport(width: UInt32, height: UInt32) {
+        stateLock.lock()
+        drawableWidth = max(1, width)
+        drawableHeight = max(1, height)
+        stateLock.unlock()
+    }
 
     var isCancelled: Bool {
         stateLock.lock()
@@ -313,6 +367,11 @@ private final class SessionCallbackBox {
         _ req: ShinkiEmuWindowRequest,
         result: UnsafeMutablePointer<ShinkiEmuWindowResult>?
     ) -> ShinkiEmuStatus {
+        stateLock.lock()
+        let curW = drawableWidth
+        let curH = drawableHeight
+        stateLock.unlock()
+
         switch Int32(req.kind) {
         case ShinkiEmuWINDOW_TITLE:
             let title = ShinkiCoreLoader.decodeBytes(req.text)
@@ -321,7 +380,42 @@ private final class SessionCallbackBox {
             }
             return ShinkiEmuOK
 
+        case ShinkiEmuWINDOW_FULLSCREEN:
+            result?.pointee.fullscreen = UInt32(ShinkiEmuFULLSCREEN_BORDERLESS)
+            result?.pointee.valid_fields = UInt32(ShinkiEmuWINDOW_RESULT_MODE)
+            return ShinkiEmuOK
+
         case ShinkiEmuWINDOW_QUERY_STATE:
+            result?.pointee.width = curW
+            result?.pointee.height = curH
+            result?.pointee.fullscreen = UInt32(ShinkiEmuFULLSCREEN_BORDERLESS)
+            result?.pointee.visible = 1
+            result?.pointee.minimized = 0
+            result?.pointee.valid_fields = UInt32(
+                ShinkiEmuWINDOW_RESULT_SIZE
+                    | ShinkiEmuWINDOW_RESULT_MODE
+                    | ShinkiEmuWINDOW_RESULT_VISIBILITY
+                    | ShinkiEmuWINDOW_RESULT_MINIMIZED
+            )
+            return ShinkiEmuOK
+
+        case ShinkiEmuWINDOW_SIZE:
+            result?.pointee.width = curW
+            result?.pointee.height = curH
+            result?.pointee.valid_fields = UInt32(ShinkiEmuWINDOW_RESULT_SIZE)
+            return ShinkiEmuOK
+
+        case ShinkiEmuWINDOW_VISIBILITY:
+            result?.pointee.visible = 1
+            result?.pointee.valid_fields = UInt32(ShinkiEmuWINDOW_RESULT_VISIBILITY)
+            return ShinkiEmuOK
+
+        case ShinkiEmuWINDOW_MINIMIZED:
+            result?.pointee.minimized = 0
+            result?.pointee.valid_fields = UInt32(ShinkiEmuWINDOW_RESULT_MINIMIZED)
+            return ShinkiEmuOK
+
+        case ShinkiEmuWINDOW_POSITION, ShinkiEmuWINDOW_POINTER, ShinkiEmuWINDOW_ICON:
             result?.pointee.valid_fields = 0
             return ShinkiEmuOK
 
@@ -443,10 +537,13 @@ final class ShinkiEngineSession: ObservableObject {
     private var callbackBox: SessionCallbackBox?
     private var retainedBoxPtr: UnsafeMutableRawPointer?
     private var isClosing: Bool = false
+    private var loggedFirstFrame: Bool = false
 
     private static var nextEpochCounter: UInt64 = 1
 
     func start(
+        gameTitle: String = "",
+        engineId: String = "",
         frameworkName: String,
         binaryURL: URL,
         gameRootURL: URL,
@@ -459,11 +556,19 @@ final class ShinkiEngineSession: ObservableObject {
         let initialHeight = UInt32(max(240, Int(drawableSize.height)))
         let scale = max(1.0, Double(scaleFactor))
 
+        LaunchDiagnostics.beginLaunchSession(
+            gameTitle: gameTitle.isEmpty ? gameRootURL.lastPathComponent : gameTitle,
+            engineId: engineId,
+            frameworkName: frameworkName,
+            gamePath: gameRootURL.path
+        )
+
         DispatchQueue.main.async {
             self.phase = .loading("正在启动 \(frameworkName) 引擎…")
         }
 
         let box = SessionCallbackBox()
+        box.updateViewport(width: initialWidth, height: initialHeight)
         box.onTitleChanged = { [weak self] newTitle in
             DispatchQueue.main.async {
                 self?.windowTitle = newTitle
@@ -485,6 +590,7 @@ final class ShinkiEngineSession: ObservableObject {
         let epoch = ShinkiEngineSession.nextEpochCounter
         self.sessionEpoch = epoch
         self.isClosing = false
+        self.loggedFirstFrame = false
         self.callbackBox = box
         let rawCtx = Unmanaged.passRetained(box).toOpaque()
         self.retainedBoxPtr = rawCtx
@@ -497,7 +603,8 @@ final class ShinkiEngineSession: ObservableObject {
         )
         stateLock.unlock()
 
-        engineQueue.async { [weak self] in
+        // Run core loading & open() on a dedicated 8 MB stack thread rather than GCD's 512 KB stack.
+        let bootThread = Thread { [weak self] in
             guard let self else { return }
             do {
                 let loadedCore = try ShinkiCoreLoader.load(frameworkName: frameworkName, binaryURL: binaryURL)
@@ -512,6 +619,7 @@ final class ShinkiEngineSession: ObservableObject {
                     encoding: encoding,
                     customFontPath: customFontPath
                 )
+                LaunchDiagnostics.log("Step 5/5 open() start configCount=\(matchedConfigPairs.count) drawable=\(initialWidth)x\(initialHeight)@\(scale)")
 
                 let pathUTF8 = Array(gameRootURL.path.utf8)
                 var openResult = ShinkiEmuOpenResult()
@@ -556,6 +664,7 @@ final class ShinkiEngineSession: ObservableObject {
 
                 if status != ShinkiEmuOK || openResult.session == nil {
                     let msg = formatShinkiError(err, status: status)
+                    LaunchDiagnostics.log("open() FAILED status=\(status) msg=\(msg)")
                     self.releaseRetainedBoxIfUnopened()
                     DispatchQueue.main.async {
                         if box.isCancelled {
@@ -566,6 +675,8 @@ final class ShinkiEngineSession: ObservableObject {
                     }
                     return
                 }
+
+                LaunchDiagnostics.log("open() OK raster=\(openResult.surface.raster.width)x\(openResult.surface.raster.height) stride=\(openResult.surface.stride) fmt=\(openResult.surface.pixel_format)")
 
                 self.stateLock.lock()
                 let cancelledDuringOpen = self.isClosing || box.isCancelled
@@ -599,12 +710,17 @@ final class ShinkiEngineSession: ObservableObject {
                     self.phase = .running
                 }
             } catch {
+                LaunchDiagnostics.log("Boot exception: \(error.localizedDescription)")
                 self.releaseRetainedBoxIfUnopened()
                 DispatchQueue.main.async {
                     self.phase = .failed(error.localizedDescription)
                 }
             }
         }
+        bootThread.name = "com.lilasgal.shinki.boot"
+        bootThread.qualityOfService = .userInteractive
+        bootThread.stackSize = 8 * 1024 * 1024
+        bootThread.start()
     }
 
     /// Called on every MTKView frame to pull the latest immutable CPU frame lease
@@ -650,6 +766,12 @@ final class ShinkiEngineSession: ObservableObject {
         let width = Int(surface.info.raster.width)
         let height = Int(surface.info.raster.height)
         let stride = max(Int(surface.info.stride), width * 4)
+        let requiredBytes = stride * height
+        guard width > 0, height > 0, width <= 8192, height <= 8192,
+              surface.cpu.pixels.len >= requiredBytes else {
+            return .pending
+        }
+
         let isBGRA = (surface.info.pixel_format == UInt32(ShinkiEmuPIXEL_BGRA8))
         let forceOpaque = (surface.info.alpha == UInt32(ShinkiEmuALPHA_IGNORED) || surface.info.alpha == UInt32(ShinkiEmuALPHA_OPAQUE))
         let flipY = (surface.info.rows == UInt32(ShinkiEmuROWS_BOTTOM_UP))
@@ -664,9 +786,17 @@ final class ShinkiEngineSession: ObservableObject {
             flipY: flipY
         )
 
+        var shouldLogFirst = false
         stateLock.lock()
         self.lastFrameIdentity = surface.identity
+        if !self.loggedFirstFrame {
+            self.loggedFirstFrame = true
+            shouldLogFirst = true
+        }
         stateLock.unlock()
+        if shouldLogFirst {
+            LaunchDiagnostics.log("First Metal frame uploaded: \(width)x\(height) stride=\(stride) bgra=\(isBGRA) flipY=\(flipY)")
+        }
         return .ready
     }
 
@@ -734,7 +864,9 @@ final class ShinkiEngineSession: ObservableObject {
         currentWindowState.drawable_height = h
         currentWindowState.scale_factor = s
         let winState = currentWindowState
+        let box = self.callbackBox
         stateLock.unlock()
+        box?.updateViewport(width: w, height: h)
 
         sendInputEvent { ev in
             ev.kind = UInt32(ShinkiEmuINPUT_WINDOW)

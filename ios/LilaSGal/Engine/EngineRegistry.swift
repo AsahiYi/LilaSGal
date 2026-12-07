@@ -54,11 +54,24 @@ enum EngineRegistry {
     ]
 
     static func frameworkBinaryURL(named frameworkName: String) -> URL? {
-        guard let fwRoot = Bundle.main.privateFrameworksURL else { return nil }
-        let candidate = fwRoot
-            .appendingPathComponent("\(frameworkName).framework", isDirectory: true)
-            .appendingPathComponent(frameworkName, isDirectory: false)
-        return FileManager.default.fileExists(atPath: candidate.path) ? candidate : nil
+        var searchRoots: [URL] = []
+        if let fwRoot = Bundle.main.privateFrameworksURL {
+            searchRoots.append(fwRoot)
+        }
+        let fallbackRoot = Bundle.main.bundleURL.appendingPathComponent("Frameworks", isDirectory: true)
+        if !searchRoots.contains(fallbackRoot) {
+            searchRoots.append(fallbackRoot)
+        }
+
+        for root in searchRoots {
+            let candidate = root
+                .appendingPathComponent("\(frameworkName).framework", isDirectory: true)
+                .appendingPathComponent(frameworkName, isDirectory: false)
+            if FileManager.default.fileExists(atPath: candidate.path) {
+                return candidate
+            }
+        }
+        return nil
     }
 
     static func frameworkName(for engineId: String) -> String? {

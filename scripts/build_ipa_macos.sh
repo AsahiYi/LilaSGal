@@ -86,11 +86,18 @@ if [[ "${MODE}" == "device" ]]; then
     if [[ "${#FW_LIST[@]}" -gt 0 ]]; then
       mkdir -p "${STAGE_DIR}/Payload/LilaSGal.app/Frameworks"
       for fw in "${FW_LIST[@]}"; do
-        echo "  Embedding $(basename "${fw}") into LilaSGal.app/Frameworks/"
+        fw_name="$(basename "${fw}")"
+        echo "  Embedding ${fw_name} into LilaSGal.app/Frameworks/"
         cp -R "${fw}" "${STAGE_DIR}/Payload/LilaSGal.app/Frameworks/"
+        echo "  Ad-hoc signing ${fw_name} (iOS sideload / LiveContainer compatibility)..."
+        codesign --force --timestamp=none --sign - "${STAGE_DIR}/Payload/LilaSGal.app/Frameworks/${fw_name}"
       done
     fi
   fi
+
+  echo "[Verify] Ad-hoc signing LilaSGal.app and verifying bundle signature..."
+  codesign --force --timestamp=none --sign - "${STAGE_DIR}/Payload/LilaSGal.app"
+  codesign --verify --strict --deep "${STAGE_DIR}/Payload/LilaSGal.app"
 
   IPA_PATH="${OUT_DIR}/LilaSGal-unsigned.ipa"
   rm -f "${IPA_PATH}" "${IPA_PATH}.sha256"

@@ -1,9 +1,11 @@
 import SwiftUI
+import UIKit
 
 struct SettingsView: View {
     @ObservedObject var store: GameLibraryStore
     @AppStorage("lilas.appearanceMode") private var appearanceRaw: String = AppearanceMode.system.rawValue
     @Environment(\.colorScheme) private var colorScheme
+    @State private var showDiagnosticsLog = false
 
     private var appearanceMode: AppearanceMode {
         AppearanceMode(rawValue: appearanceRaw) ?? .system
@@ -33,6 +35,7 @@ struct SettingsView: View {
                         fontWorkshopCard
                         localizationCard
                         gesturesGuideCard
+                        diagnosticsCard
                         coreArchitectureCard
                         Spacer().frame(height: 36)
                     }
@@ -45,6 +48,9 @@ struct SettingsView: View {
             .navigationBarTitleDisplayMode(.large)
             .onAppear {
                 store.refreshInstalledFonts()
+            }
+            .sheet(isPresented: $showDiagnosticsLog) {
+                LaunchDiagnosticsSheet()
             }
         }
     }
@@ -333,6 +339,39 @@ struct SettingsView: View {
         )
     }
 
+    // MARK: - 4b. Engine Launch Diagnostics Log
+
+    private var diagnosticsCard: some View {
+        settingsCard(title: "启动诊断日志", subtitle: "实时落盘至「文件 → LilaSGal → Logs」，遇闪退或报错可一键复制定位") {
+            Button {
+                LilaSHaptics.light()
+                showDiagnosticsLog = true
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "doc.text.magnifyingglass")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(LilaSTheme.lilac)
+                        .frame(width: 34, height: 34)
+                        .background(LilaSTheme.lilac.opacity(0.15), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("查看 / 复制上次启动日志")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text("包含框架加载、引擎日志与异常信号轨迹")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .buttonStyle(ScalePressButtonStyle(pressedScale: 0.98))
+        }
+    }
+
     // MARK: - 5. Rust Core & Architecture Status
 
     private var coreArchitectureCard: some View {
@@ -407,6 +446,50 @@ struct SettingsView: View {
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
                         .strokeBorder(LilaSTheme.hairline(for: colorScheme), lineWidth: 0.6)
                 }
+        }
+    }
+}
+
+struct LaunchDiagnosticsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var logText: String = LaunchDiagnostics.readLastLaunchLog()
+    @State private var copiedHint: Bool = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                Text(logText)
+                    .font(.system(size: 11, weight: .regular, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+            }
+            .navigationTitle("启动诊断日志")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        logText = LaunchDiagnostics.readLastLaunchLog()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    Button(copiedHint ? "已复制" : "复制") {
+                        UIPasteboard.general.string = logText
+                        LilaSHaptics.light()
+                        copiedHint = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                            copiedHint = false
+                        }
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+            .onAppear {
+                logText = LaunchDiagnostics.readLastLaunchLog()
+            }
         }
     }
 }

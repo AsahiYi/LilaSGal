@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 
 struct GameDetailSheet: View {
@@ -12,6 +13,8 @@ struct GameDetailSheet: View {
     @State private var snapshots: [SaveSnapshotInfo] = []
     @State private var pendingRestoreSnapshot: SaveSnapshotInfo?
     @State private var showDeleteAlert = false
+    @State private var isFetchingCover = false
+    @State private var pickedPhotoItem: PhotosPickerItem? = nil
 
     var body: some View {
         NavigationStack {
@@ -46,6 +49,77 @@ struct GameDetailSheet: View {
                                 if !game.entryFile.isEmpty {
                                     Divider().opacity(0.35)
                                     infoRow("入口文件", game.entryFile, monospaced: true)
+                                }
+                            }
+                        }
+
+                        // Online Cover Scraping & Photo Library Picker
+                        detailSectionCard(title: "封面与元数据") {
+                            VStack(spacing: 12) {
+                                Button {
+                                    guard !isFetchingCover else { return }
+                                    LilaSHaptics.light()
+                                    isFetchingCover = true
+                                    Task {
+                                        let ok = await store.fetchOnlineCover(for: game, queryOverride: game.title)
+                                        if ok, let latest = store.games.first(where: { $0.id == game.id }) {
+                                            game.customCoverFileName = latest.customCoverFileName
+                                            artwork = await CoverArtworkCache.shared.load(for: game, store: store)
+                                        }
+                                        isFetchingCover = false
+                                    }
+                                } label: {
+                                    HStack {
+                                        Image(systemName: "sparkles.rectangle.stack.fill")
+                                            .foregroundStyle(LilaSTheme.lilac)
+                                        Text(isFetchingCover ? "正在从 Bangumi / VNDB 匹配封面…" : "在线自动匹配封面（Bangumi / VNDB）")
+                                            .font(.subheadline.weight(.medium))
+                                        Spacer()
+                                        if isFetchingCover {
+                                            ProgressView().controlSize(.small)
+                                        } else {
+                                            Image(systemName: "chevron.right")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(.tertiary)
+                                        }
+                                    }
+                                }
+                                .foregroundStyle(.primary)
+                                .disabled(isFetchingCover)
+
+                                Divider().opacity(0.35)
+
+                                PhotosPicker(selection: $pickedPhotoItem, matching: .images) {
+                                    HStack {
+                                        Image(systemName: "photo.on.rectangle.angled")
+                                            .foregroundStyle(LilaSTheme.lilac)
+                                        Text("从系统相册自选封面")
+                                            .font(.subheadline.weight(.medium))
+                                        Spacer()
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                }
+                                .foregroundStyle(.primary)
+
+                                if game.customCoverFileName != nil {
+                                    Divider().opacity(0.35)
+                                    Button(role: .destructive) {
+                                        LilaSHaptics.light()
+                                        store.clearCustomCover(for: game)
+                                        game.customCoverFileName = nil
+                                        Task {
+                                            artwork = await CoverArtworkCache.shared.load(for: game, store: store)
+                                        }
+                                    } label: {
+                                        HStack {
+                                            Image(systemName: "arrow.uturn.backward")
+                                            Text("清除自选封面（恢复本地或默认艺术封面）")
+                                                .font(.subheadline.weight(.medium))
+                                            Spacer()
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -267,7 +341,20 @@ struct GameDetailSheet: View {
                     Text("将把快照 \(snap.name)（\(snap.formattedSize)）写回游戏目录的 savedata。")
                 }
             }
-            .task {
+            .onChange(of: pickedPhotoItem) { _, newItem in
+                guard let newItem else { return }
+                Task {
+                    if let data = try? await newItem.loadTransferable(type: Data.self) {
+                        if store.saveCustomCoverImageData(data, for: game),
+                           let latest = store.games.first(where: { $0.id == game.id }) {
+                            game.customCoverFileName = latest.customCoverFileName
+                            artwork = await CoverArtworkCache.shared.load(for: game, store: store)
+                        }
+                    }
+                    pickedPhotoItem = nil
+                }
+            }
+            .task(id: "\(game.id)-\(game.customCoverFileName ?? "")-\(store.coverRevision)") {
                 artwork = await CoverArtworkCache.shared.load(for: game, store: store)
                 store.refreshInstalledFonts()
                 snapshots = store.backupSnapshots(for: game)
@@ -279,8 +366,8 @@ struct GameDetailSheet: View {
         let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
         return ZStack(alignment: .bottomLeading) {
             GamePosterArtworkView(game: game, image: artwork?.image)
-                .frame(height: 240)
                 .frame(maxWidth: .infinity)
+                .frame(height: 240)
                 .overlay {
                     LinearGradient(
                         colors: [.clear, .black.opacity(0.45), .black.opacity(0.86)],

@@ -122,7 +122,7 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate {
         forceOpaque: Bool = true,
         flipY: Bool = false
     ) {
-        guard width > 0, height > 0 else { return }
+        guard width > 0, height > 0, width <= 8192, height <= 8192, strideBytes >= width * 4 else { return }
         let desiredFormat: MTLPixelFormat = isBGRA ? .bgra8Unorm : .rgba8Unorm
         if frameTexture == nil
             || frameTexture?.width != width

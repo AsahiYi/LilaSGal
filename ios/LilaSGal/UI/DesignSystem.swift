@@ -346,6 +346,21 @@ final class CoverArtworkCache {
         }
 
         let fallback = fallbackColor(for: game)
+
+        // Priority 1: Sandboxed online-matched or user-picked custom cover
+        if let customURL = store.resolvedCustomCoverURL(for: game) {
+            let customData: Data? = await Task.detached(priority: .utility) {
+                try? Data(contentsOf: customURL)
+            }.value
+            if let data = customData, let uiImage = UIImage(data: data) {
+                let extracted = extractVibrantColor(from: uiImage) ?? fallback
+                let result = LoadedArtwork(image: uiImage, dominantColor: extracted)
+                memory[game.id] = result
+                return result
+            }
+        }
+
+        // Priority 2: Local cover detected inside the game folder
         guard !game.coverRelPath.isEmpty,
               let resolved = store.resolveGameURL(for: game) else {
             let result = LoadedArtwork(image: nil, dominantColor: fallback)
@@ -488,71 +503,76 @@ struct GamePosterArtworkView: View {
     }
 
     var body: some View {
-        ZStack {
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                // Curated Japanese editorial artbook poster
-                LinearGradient(
-                    colors: [palette.top, palette.bottom],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
+        // Color.clear isolates layout bounds so portrait/tall covers using scaledToFill()
+        // NEVER stretch a parent ZStack or push overlaid CTA buttons past the clip edge.
+        Color.clear
+            .overlay {
+                ZStack {
+                    if let image {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        // Curated Japanese editorial artbook poster
+                        LinearGradient(
+                            colors: [palette.top, palette.bottom],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
 
-                // Soft atmospheric light orb
-                RadialGradient(
-                    colors: [palette.accent.opacity(0.42), .clear],
-                    center: UnitPoint(x: 0.78, y: 0.22),
-                    startRadius: 6,
-                    endRadius: compact ? 80 : 180
-                )
+                        // Soft atmospheric light orb
+                        RadialGradient(
+                            colors: [palette.accent.opacity(0.42), .clear],
+                            center: UnitPoint(x: 0.78, y: 0.22),
+                            startRadius: 6,
+                            endRadius: compact ? 80 : 180
+                        )
 
-                // Subtle diagonal film sheen
-                LinearGradient(
-                    colors: [.clear, .white.opacity(0.08), .clear],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
+                        // Subtle diagonal film sheen
+                        LinearGradient(
+                            colors: [.clear, .white.opacity(0.08), .clear],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
 
-                // Oversized serif watermark glyph
-                Text(watermarkGlyph)
-                    .font(.system(size: compact ? 52 : 112, weight: .ultraLight, design: .serif))
-                    .foregroundStyle(.white.opacity(0.11))
-                    .offset(x: compact ? 10 : 28, y: compact ? 6 : 10)
+                        // Oversized serif watermark glyph
+                        Text(watermarkGlyph)
+                            .font(.system(size: compact ? 52 : 112, weight: .ultraLight, design: .serif))
+                            .foregroundStyle(.white.opacity(0.11))
+                            .offset(x: compact ? 10 : 28, y: compact ? 6 : 10)
 
-                // Delicate book-spine highlight on the left edge
-                HStack(spacing: 0) {
-                    LinearGradient(
-                        colors: [.white.opacity(0.24), .clear],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                    .frame(width: compact ? 4 : 8)
-                    Spacer()
-                }
+                        // Delicate book-spine highlight on the left edge
+                        HStack(spacing: 0) {
+                            LinearGradient(
+                                colors: [.white.opacity(0.24), .clear],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                            .frame(width: compact ? 4 : 8)
+                            Spacer()
+                        }
 
-                if !compact {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Spacer()
-                        Text(game.engineId.uppercased())
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .tracking(1.6)
-                            .foregroundStyle(palette.accent.opacity(0.95))
+                        if !compact {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Spacer()
+                                Text(game.engineId.uppercased())
+                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                    .tracking(1.6)
+                                    .foregroundStyle(palette.accent.opacity(0.95))
 
-                        Text(game.title)
-                            .font(.system(size: 16, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.white.opacity(0.95))
-                            .lineLimit(3)
-                            .shadow(color: .black.opacity(0.4), radius: 4, x: 0, y: 2)
+                                Text(game.title)
+                                    .font(.system(size: 16, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(.white.opacity(0.95))
+                                    .lineLimit(3)
+                                    .shadow(color: .black.opacity(0.4), radius: 4, x: 0, y: 2)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(14)
+                        }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(14)
                 }
             }
-        }
-        .clipped()
+            .clipped()
     }
 }
 

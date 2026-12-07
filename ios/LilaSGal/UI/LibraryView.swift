@@ -179,6 +179,9 @@ struct LibraryView: View {
                     heroSelectionID = heroGames.first?.id
                 }
                 syncAmbientColorWithHero()
+                if LaunchDiagnostics.consumePreviousCrashSummary() != nil {
+                    store.showToast("检测到上次启动异常中断，可在「设置 → 诊断日志」查看并复制原因")
+                }
             }
             .onChange(of: heroSelectionID) { _, _ in
                 syncAmbientColorWithHero()
@@ -291,6 +294,7 @@ struct LibraryView: View {
                     CinemaHeroSlide(
                         game: game,
                         store: store,
+                        hasMultipleSlides: heroGames.count > 1,
                         onPlay: { launch(game) },
                         onDetail: { openDetail(game) },
                         onColorLoaded: { color in
@@ -619,6 +623,7 @@ struct LibraryView: View {
 private struct CinemaHeroSlide: View {
     let game: GameItem
     @ObservedObject var store: GameLibraryStore
+    let hasMultipleSlides: Bool
     let onPlay: () -> Void
     let onDetail: () -> Void
     let onColorLoaded: (Color) -> Void
@@ -637,24 +642,24 @@ private struct CinemaHeroSlide: View {
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
-            // Full-bleed poster image / artbook backdrop
+            // Full-bleed poster image / artbook backdrop locked strictly to the Hero container frame
             GamePosterArtworkView(game: game, image: artwork?.image)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay {
                     // Subtle top scrim for floating status bar & glass buttons
                     LinearGradient(
-                        colors: [.black.opacity(0.42), .clear],
+                        colors: [.black.opacity(0.45), .clear],
                         startPoint: .top,
                         endPoint: .center
                     )
                 }
                 .overlay {
-                    // Cinema bottom scrim blending into shelf
+                    // Cinema bottom scrim blending smoothly behind title & action buttons
                     LinearGradient(
                         stops: [
-                            .init(color: .clear, location: 0.25),
-                            .init(color: .black.opacity(0.48), location: 0.62),
-                            .init(color: .black.opacity(0.88), location: 1.0)
+                            .init(color: .clear, location: 0.22),
+                            .init(color: .black.opacity(0.52), location: 0.58),
+                            .init(color: .black.opacity(0.90), location: 1.0)
                         ],
                         startPoint: .top,
                         endPoint: .bottom
@@ -669,15 +674,15 @@ private struct CinemaHeroSlide: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
-                        .background(.white.opacity(0.18), in: Capsule())
+                        .background(.white.opacity(0.20), in: Capsule())
 
                     Text(recencyBadge)
                         .font(.system(size: 12, weight: .medium, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.78))
+                        .foregroundStyle(.white.opacity(0.84))
                 }
 
                 Text(game.title)
-                    .font(.system(size: 28, weight: .bold, design: .rounded))
+                    .font(.system(size: 27, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
                     .lineLimit(2)
                     .shadow(color: .black.opacity(0.45), radius: 8, x: 0, y: 3)
@@ -713,10 +718,11 @@ private struct CinemaHeroSlide: View {
                 .padding(.top, 2)
             }
             .padding(.horizontal, 20)
-            .padding(.bottom, 34)
+            .padding(.bottom, hasMultipleSlides ? 42 : 24)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
-        .task(id: "\(game.id)-\(game.coverRelPath)") {
+        .task(id: "\(game.id)-\(game.coverRelPath)-\(game.customCoverFileName ?? "")-\(store.coverRevision)") {
             let loaded = await CoverArtworkCache.shared.load(for: game, store: store)
             artwork = loaded
             onColorLoaded(loaded.dominantColor)
@@ -804,6 +810,13 @@ private struct CinemaPosterCard: View {
                 Label("详情与汉化设置", systemImage: "slider.horizontal.3")
             }
             Button {
+                Task {
+                    await store.fetchOnlineCover(for: game)
+                }
+            } label: {
+                Label("在线匹配封面", systemImage: "photo.badge.arrow.down")
+            }
+            Button {
                 store.backupSaves(for: game)
             } label: {
                 Label("备份存档快照", systemImage: "externaldrive.badge.plus")
@@ -815,7 +828,7 @@ private struct CinemaPosterCard: View {
                 Label("仅从列表移除", systemImage: "trash")
             }
         }
-        .task(id: "\(game.id)-\(game.coverRelPath)") {
+        .task(id: "\(game.id)-\(game.coverRelPath)-\(game.customCoverFileName ?? "")-\(store.coverRevision)") {
             artwork = await CoverArtworkCache.shared.load(for: game, store: store)
         }
     }
@@ -890,7 +903,7 @@ private struct EditorialGameRow: View {
             }
         }
         .buttonStyle(ScalePressButtonStyle(pressedScale: 0.98))
-        .task(id: "\(game.id)-\(game.coverRelPath)") {
+        .task(id: "\(game.id)-\(game.coverRelPath)-\(game.customCoverFileName ?? "")-\(store.coverRevision)") {
             artwork = await CoverArtworkCache.shared.load(for: game, store: store)
         }
     }
