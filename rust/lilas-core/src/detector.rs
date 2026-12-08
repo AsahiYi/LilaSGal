@@ -167,6 +167,8 @@ fn collect_scan_dirs(root: &Path) -> Vec<PathBuf> {
     let known_subdirs = [
         "data", "startdata", "game", "usrdir", "advdata", "pack", "tyrano", "savedata",
         "chs", "cn", "patch", "system", "resource", "resources",
+        // [DSH-DETECT 20261209] SiglusEngine keeps its scenes in Scene/*.x
+        "scene",
     ];
     if let Ok(rd) = fs::read_dir(root) {
         for entry in rd.flatten().take(128) {
@@ -280,9 +282,11 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
                 }
             }
 
-            // [DSH-DETECT 20261209] remember Scene/*.x scene scripts
+            // [DSH-DETECT 20261209] remember Scene/*.x scene scripts.
+            // NOTE: `lower` is the file *name*; the directory part lives in `rel`.
             if !has_scene_x && lower.ends_with(".x") {
-                if lower.starts_with("scene/") || lower.contains("/scene/") {
+                let rel_lower = rel.to_lowercase();
+                if rel_lower.starts_with("scene/") || rel_lower.contains("/scene/") {
                     has_scene_x = true;
                 }
             }

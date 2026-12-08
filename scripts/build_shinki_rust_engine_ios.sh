@@ -111,6 +111,25 @@ fi
 # [DSH-PATCH-E1 20261208] macOS 自带 python3 只有 3.9，部分引擎仓库的 .shinki/core-ci.py
 # 用了 3.10 的 match/case → SyntaxError。这里在 checkout 之后把它降级成 if/elif（语义等价）。
 if [[ -f "${SRC_DIR}/.shinki/core-ci.py" ]]; then
+# [DSH-PATCH-E10 20261209] siglus: clamp wgpu limits to the adapter's advertised limits
+if [[ -f "${SRC_DIR}/crates/siglus_scene_vm/src/render/mod.rs" ]]; then
+python3 - "${SRC_DIR}/crates/siglus_scene_vm/src/render/mod.rs" <<'PY_E10'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+old = "                required_limits: wgpu::Limits::default(),\n"
+new = ("                // [DSH-PATCH-E10] iOS simulator Metal exposes max_inter_stage_shader_variables=15;\n"
+       "                // requesting the generic defaults aborts device creation, so ask for exactly\n"
+       "                // what this adapter advertises.\n"
+       "                required_limits: adapter.limits(),\n")
+if t.count(old) != 1:
+    print("[engine] siglus limits anchor not found; skipping E10")
+    raise SystemExit(0)
+p.write_text(t.replace(old, new, 1), encoding="utf-8")
+print("[engine] siglus wgpu limits clamped to adapter (DSH-PATCH-E10)")
+PY_E10
+fi
+
 # [DSH-PATCH-E9 20261209] cross-build guard: some engines compare host != expected_host only
 if [[ -f "${SRC_DIR}/.shinki/core-ci.py" ]]; then
 python3 - "${SRC_DIR}/.shinki/core-ci.py" <<'PY_E9'

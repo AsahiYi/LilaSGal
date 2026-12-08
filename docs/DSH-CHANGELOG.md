@@ -369,3 +369,36 @@ SystemClass=0x60000354ab50      ← 会话 2（不同地址）
 1. 用 host 上的 `cargo run -p lilas-core --example detect <dir>`（或临时 bin）验证 `SiglusProbe` → `siglus`
 2. 确认后把 `SiglusProbe` 跑起来，看 `siglus_rs` 的 `open()` 是否成功、是否出画面
 3. 之后按同一套路给 ethornell / rfvp / sena 各准备一份最小工程（引擎仓库 testdata 里都有素材）
+
+### D25 · SiglusProbe 真正跑起来了：识别修好、引擎加载、wgpu 设备创建成功，卡在缺 `Scene.pck`（2026-12-09 07:0x）
+
+**修掉的两处探测问题**（`rust/lilas-core/src/detector.rs`，都用 host 侧 `tests/detect_probe.rs` 直接验证）：
+
+| 问题 | 修法 |
+|---|---|
+| 原规则用「文件名」判断目录，`Scene/*.x` 永远匹配不到 | 改用 `rel`（相对路径）判断 |
+| `collect_scan_dirs` 的子目录白名单里没有 `scene`，`Scene/` 根本没被扫 | 白名单加 `scene` |
+
+修完 host 直测结果：
+
+```
+DetectionReport { engine_id: "siglus", confidence: 60,
+                  signals: ["pair:Gameexe.ini+Scene/*.x"] }
+```
+
+**模拟器实测链路推进**（每次都用 `LILAS_SIM_RESCAN=1` 强制重扫）：
+
+```
+EngineId: siglus | Framework: siglus_rs                ← 识别正确
+Step 1/5 dlopen … siglus_rs.framework/siglus_rs         ← 引擎加载
+open() FAILED status=6 [SIGLUS_ENGINE] request_device:
+    Limit 'max_inter_stage_shader_variables' 16 > 15     ← ① wgpu 限额
+   ↓（[DSH-PATCH-E10] required_limits 改成 adapter.limits()）
+open() FAILED status=6 [SIGLUS_ENGINE] Scene.pck not found for append ""  ← ② 缺 Scene.pck
+```
+
+也就是说：**wgpu 设备与着色器编译都过了**（日志里有 naga 编译输出），现在只差资源打包这一层。
+
+**为什么 testdata 直接塞不进去**：`testdata/x/*.x` 是「已编好的场景」，而引擎启动要求 `Scene.pck`；仓库里的 `siglus_scene_linker` 只接受**编译后的 `.dat`**（试了 `link testdata/x/*.x -o Scene.pck --no-compress`，报 `scene anim_test: scene header_size is 543584120, expected 132`）。
+
+**下一步（白天/下一轮）**：用仓库的 `siglus_gameexe_compiler` + `siglus_script_compiler` + `siglus_scene_linker` 把一份 `.ss` 源码编成 `.dat` 再 link 成 `Scene.pck`（reпозиторий里有 `--source-root` 那条完整流水线），或者直接找一份真正的 Siglus 游戏目录。
