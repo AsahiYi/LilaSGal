@@ -95,4 +95,4 @@ xcrun simctl launch --terminate-running-process booted com.lilasgal.app
 - **`TVPAddLog` 在 iOS 嵌入式构建里是空宏**：写进 C++ 的标记串不会进二进制，别拿它做门禁；用「构建期 grep 源码」。
 - **framework 含 ObjC 类 → `dlclose` 不会真正卸载**（`dlclose_rc=0` 但镜像仍在），所以依赖「卸载重载来重置静态量」的思路不可靠。
 - **宿主 Clash Verge 会自己退出**（只剩 `clash-verge-service`），一退所有联网构建全断；构建前先 `nc -z 127.0.0.1 17897`。
-- **磁盘**：VM 只有 80 GB，`build/engines/*/cargo-target` 很吃空间，编完即删。
+- **磁盘**：VM 只有 80 GB，`build/engines/*/cargo-target` 每个 2~3 GB，**编完必须立刻删**；写满后 `git`/vcpkg/rustc 会以各种莫名错误失败（`No space left on device`、`index.lock`、vcpkg 崩溃）。

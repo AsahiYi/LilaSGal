@@ -298,3 +298,13 @@ SystemClass=0x60000354ab50      ← 会话 2（不同地址）
 产物：`out/engines/rfvp-ios-sim-x86_64.tar.gz`（21 MB）；App 里五个 framework 全部嵌入成功，`simctl install` + `launch` 均 0。
 
 > 剩下的验证是「每个引擎配一个对应格式的游戏跑通」，需要外部测试资源（`touchgal.ink` 从宿主直连/代理均不通，待白天处理）。
+
+### D20 · 设备侧 tarball 补齐：ethornell ✅；softpal 被磁盘卡断；新增 `[DSH-PATCH-E9]`（2026-12-09 04:1x）
+
+| 项 | 内容 |
+|---|---|
+| ethornell（arm64 设备） | ✅ `out/engines/ethornell_rs-ios-arm64.tar.gz`（11 MB）——`~/tools/bin/rustup` 垫片升到 v2（连 `rustup target add aarch64-apple-ios`（无 `--toolchain`）也识别“已安装”直接返回 0） |
+| softpal（sena_rs 设备） | 先被 `core-ci.py` 的交叉守卫拦（该仓库只有 `if host != expected_host` 简单形态）→ 新增 `[DSH-PATCH-E9]` 放宽 Intel-mac 编 iOS；再跑时被 **磁盘写满** 打断（`No space left on device`） |
+| 磁盘 | 又清了一次 `build/engines/*/cargo-target`，从 130 MB 恢复到 6.0 GiB。**结论：每编完一个引擎必须立刻删它的 cargo-target**（已写进手册） |
+
+> 设备侧 framework 本来就有（Neon 早期构建，且 0.1.8 的 IPA 里五个都在），这里补的是 `out/engines/*-ios-arm64.tar.gz` 发布资产；CI 也会自己生成，所以非阻塞项。

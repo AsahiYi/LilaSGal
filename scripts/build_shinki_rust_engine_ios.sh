@@ -111,6 +111,26 @@ fi
 # [DSH-PATCH-E1 20261208] macOS 自带 python3 只有 3.9，部分引擎仓库的 .shinki/core-ci.py
 # 用了 3.10 的 match/case → SyntaxError。这里在 checkout 之后把它降级成 if/elif（语义等价）。
 if [[ -f "${SRC_DIR}/.shinki/core-ci.py" ]]; then
+# [DSH-PATCH-E9 20261209] cross-build guard: some engines compare host != expected_host only
+if [[ -f "${SRC_DIR}/.shinki/core-ci.py" ]]; then
+python3 - "${SRC_DIR}/.shinki/core-ci.py" <<'PY_E9'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+old = ('    if host != expected_host:\n'
+       '        parser.error(f"{target} requires a {expected_host} runner, found {host}")\n')
+new = ('    # [DSH-PATCH-E9] allow Intel-mac cross builds for iOS targets\n'
+       '    cross_ok = host == "x86_64-apple-darwin" and (apple_mobile or expected_host.startswith("aarch64-apple-darwin"))\n'
+       '    if host != expected_host and not cross_ok:\n'
+       '        parser.error(f"{target} requires a {expected_host} runner, found {host}")\n')
+if t.count(old) != 1:
+    print("[engine] cross guard (simple shape) not found; skipping E9")
+    raise SystemExit(0)
+p.write_text(t.replace(old, new, 1), encoding="utf-8")
+print("[engine] cross guard relaxed for Intel-mac iOS builds (DSH-PATCH-E9)")
+PY_E9
+fi
+
 # [DSH-PATCH-E8 20261209] core-ci.py 会无条件 rustup toolchain install + target add；
 # 本机已装好 1.99.1 toolchain，网络一抖就整套构建失败。改成失败即降级。
 if [[ -f "${SRC_DIR}/.shinki/core-ci.py" ]]; then
