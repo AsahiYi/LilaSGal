@@ -341,3 +341,16 @@ SystemClass=0x60000354ab50      ← 会话 2（不同地址）
 **原因**：`rust/lilas-core/src/detector.rs` 的打分规则里 siglus 需要 `scene.pck`(70) / `gameexe.dat`(35)，reallive 需要 `Gameexe.ini` + `PDT`/`Seen.txt` 配对；我们这份「`Gameexe.ini` + `Scene/*.x`」既没到 siglus 阈值也没到 reallive 配对 → 识别为 unknown，`AUTO_GAME` 匹配不到就退回第一个游戏。
 
 **下一步（明确）**：把探测文件改成引擎认的形态——最省事是加一个空 `scene.pck`（70 分直达 siglus），或在 `detector.rs` 里补一条「`Gameexe.ini` + `Scene/*.x` → siglus 60 分」的规则（这属于宿主代码，改起来更干净，也更符合 SiglusEngine 的真实目录形态）。
+
+### D23 · 探测规则已补，但新游戏没进库（APP 仍跑老游戏）（2026-12-09 04:5x）
+
+| 项 | 结果 |
+|---|---|
+| 新增探测规则 `[DSH-DETECT 20261209]` | `rust/lilas-core/src/detector.rs`：`Gameexe.ini + Scene/*.x` → siglus **60 分**（补上「SiglusEngine 真实目录形态」这条，原来只认 `scene.pck`/`gameexe.dat`） |
+| App 重建 | ✅ rust core 重新编出 `LilaSCore.xcframework` 并链接 |
+| 目录就位 | ✅ `Documents/Games/SiglusProbe/`（`Gameexe.ini` + `Scene/` 9 个 `.x`）与 `星光咖啡馆与死神之蝶` 并列 |
+| 启动结果 | ❌ 仍跑 `星光咖啡馆`（`EngineId: krkr`）——`LILAS_SIM_AUTO_GAME=SiglusProbe` 没匹配到 |
+
+**推断**：App 的库是「启动时扫描 + 可能持久化在 UserDefaults/Application Support」，而 `Documents` 下没有任何 library JSON；也可能是 unknown 引擎的条目被过滤掉。无论哪种，**都需要一次 UI 上的「刷新/重新扫描」**才能把新目录收进来——夜间没有 UI 点击通道，这条到此为止。
+
+**白天要做的**（一条就够）：在 App 里点一次刷新（或加个 `LILAS_SIM_RESCAN=1` 的启动参数强制重扫），然后确认 `SiglusProbe` 被识别为 `EngineId: siglus`、`Framework: siglus_rs`，再跑 `siglus_rs` 的第一个端到端用例。

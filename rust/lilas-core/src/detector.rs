@@ -219,6 +219,8 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
     let mut has_krkr_data_xp3 = false;
     let mut has_startup_tjs = false;
     let mut has_gameexe_ini = false;
+    // [DSH-DETECT 20261209] SiglusEngine ships Gameexe.ini + Scene/*.x (no scene.pck)
+    let mut has_scene_x = false;
     let mut has_seen_txt = false;
     let mut has_tyrano_dir = false;
     let mut has_index_html = false;
@@ -275,6 +277,13 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
                 };
                 if replace {
                     best_cover = Some((prio, rel.clone()));
+                }
+            }
+
+            // [DSH-DETECT 20261209] remember Scene/*.x scene scripts
+            if !has_scene_x && lower.ends_with(".x") {
+                if lower.starts_with("scene/") || lower.contains("/scene/") {
+                    has_scene_x = true;
                 }
             }
 
@@ -458,6 +467,10 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
 
     if has_gameexe_ini && has_seen_txt {
         add_score(&mut scores, "reallive", 25, "pair:Gameexe.ini+Seen.txt".to_string(), None);
+    }
+    // [DSH-DETECT 20261209] SiglusEngine real layout: Gameexe.ini + Scene/*.x
+    if has_gameexe_ini && has_scene_x {
+        add_score(&mut scores, "siglus", 60, "pair:Gameexe.ini+Scene/*.x".to_string(), None);
     }
     if has_index_html && has_tyrano_dir {
         add_score(
