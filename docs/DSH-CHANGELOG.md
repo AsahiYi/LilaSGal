@@ -268,3 +268,14 @@ SystemClass=0x60000354ab50      ← 会话 2（不同地址）
 | 版本 | `0.1.7 (8)` → **`0.1.8 (9)`**；IPA 88,065,775 B，SHA-256 `2b6e4d025cfaae338a1a5b775658e373a8aef92d8197fa936144f912f24e4098` |
 
 > 这条不是根因修复，是**用户可用的兜底**。根因仍待：①游戏脚本原文（`data.xp3` 非标准 XP3）②或在 `TVPUninitScriptEngine()` 里彻底清跨会话引用后重试二次启动。
+
+### D18 · 0.1.8 模拟器验证通过；fvp 模拟器版仍被 vcpkg 卡住（2026-12-09 03:5x）
+
+| 项 | 结果 |
+|---|---|
+| 0.1.8 (9) 模拟器 App | ✅ 重编 + 安装 + 启动成功（`install_exit=0` / `launch_exit=0`），日志出现 `DSH-RUN` 循环 → 引擎在跑 |
+| fvp（rfvp）模拟器版 | ❌ 仍失败：`roukaku-libass` 的 build.rs 调 vcpkg，vcpkg **自己崩了**（`internal error: src/vcpkg/base/files.cpp(1438): vcpkg has crashed`），随后 `wgpu / image / egui` 连锁失败 |
+| 判断 | 不是 python3.12 的问题（那条已过），而是 vcpkg 在 6 GB 内存 / 高并发下崩；可尝试 `VCPKG_CONCURRENCY=2` 或复用已有 vcpkg 目录再重试——留作白天 |
+| 其它四引擎模拟器 | softpal / ethornell / siglus / krkr2 全部 ✅ |
+
+> 保活版 0.1.8 的「返回游戏库 → 再进入」需要手点验证，夜间无法自动化（无 UI 点击通道），留给主人早上试。
