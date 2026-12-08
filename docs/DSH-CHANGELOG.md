@@ -595,3 +595,26 @@ storage data.xp3             visible=false      ← 只有单独路径名不在 
 1. 在 `NativeSession.cpp` 里 `#include "tjsCommHead.h"`（而不是只 include `StorageIntf.h`）
 2. `auto *st = TVPOpenStream(name, TJS_BS_READ);` → 用 `st->Read(buf, len)` / `st->Seek` / `st->GetSize`（按 tjsCommHead 里的真实签名，别用 `ReadBuffer`）
 3. 调用点保持「第 60 帧」之后（`boot()` 里 storage 还没就绪，D35 已证）
+
+### D37 · dump 第二次尝试也回滚；结论：一次性诊断不要走「补丁脚本」这条路（2026-12-09 13:4x）
+
+| 尝试 | 结果 |
+|---|---|
+| `[DSH-PATCH-41]`：把 `dshDumpStoragesOnce()`（`Seek/Read/GetSize` 版本）写进 `NativeSession`，编译**通过** | ✅ 编译通过（说明 API 用法对了：`TVPOpenStream` + `Read` + `GetSize`） |
+| 但函数**没被调用**：脚本里三处「把调用插进 `tick()`」的写法都失败（`anchor` 重复 4 次 / 被 `join` 吞掉 / 嵌入 python 引号打架导致脚本语法坏掉） | ❌ 运行时零日志、`Documents/dumped` 为空 |
+| 处理 | **`[DSH-PATCH-41]` 整体回滚**，krkr2 sim 引擎重建**绿色**（13:46 的 35 MB 产物） |
+
+**教训（下一轮直接用这条）**：一次性诊断**不要**通过 `build_*.sh` 里的 heredoc/python 补丁去改 C++——引号与锚点会消耗掉大量时间。正确做法：
+
+```bash
+# 1) 直接在 VM 的构建缓存里改（那份源码不是仓库内容，改坏了大不了 git checkout）
+vim ~/.cache/shinki-krkr2-work/src/shinki/native/NativeSession.cpp   # 在 tick() 开头加一行调用
+# 2) 编一次模拟器引擎
+bash scripts/build_krkr2_ios.sh x86_64-apple-ios
+# 3) 跑 App 拿 dump
+bash ~/run_dump.sh
+# 4) 拿到文件后把源码还原
+git -C ~/.cache/shinki-krkr2-work/src checkout -- shinki/native/NativeSession.cpp
+```
+
+**已经确证的事实**（D36）：第 60 帧之后 `system/Initialize.tjs` / `override.tjs` / `mainwindow.tjs` 全部 `visible=true`，所以只要把那一行调用放进 `tick()`，dump 立刻能出。

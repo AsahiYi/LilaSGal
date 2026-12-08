@@ -3473,45 +3473,10 @@ PY_DSH38B
 grep -q 'DSH-PATCH-38b' "${SRC_DIR}/cpp/core/base/ScriptMgnIntf.cpp" || { echo "::error::[DSH-PATCH-38b] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-38b (persistent System pointer trace)"
 
-# [DSH-PATCH-40 20261209] log storage visibility (no file IO, tiny surface)
-python3 - "${SRC_DIR}/shinki/native/NativeSession.cpp" << 'PY_DSH40'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-t = p.read_text(encoding="utf-8")
-if "DSH-PATCH-40" in t:
-    raise SystemExit(0)
-anchor = "void NativeSession::tick(float seconds) {\n"
-probe = "\n".join([
-    "// [DSH-PATCH-40] one-shot storage visibility probe (see changelog D35)",
-    "static void dshProbeStorageOnce() {",
-    "    static int calls = 0;",
-    "    if(++calls < 60) return;  // wait until the game has actually started",
-    "    if(calls > 60) return;",
-    "    const char *names[] = {\"system/Initialize.tjs\", \"override.tjs\", \"mainwindow.tjs\", \"data.xp3\"};",
-    "    for(const char *n : names) {",
-    "        bool ok = false;",
-    "        try { ok = TVPIsExistentStorage(ttstr(n)); } catch(...) { ok = false; }",
-    "        spdlog::warn(\"SHINKI_EMU_KRKR_DBG DSH-PATCH-40 storage {} visible={}\", n, ok);",
-    "    }",
-    "}",
-    "",
-    anchor,
-])
-assert t.count(anchor) == 1, ("anchor", t.count(anchor))
-t = t.replace(anchor, probe, 1)
-t = t.replace("    auto director = cocos2d::Director::getInstance();\n", "    dshProbeStorageOnce();\n    auto director = cocos2d::Director::getInstance();\n", 1)
-if '#include "StorageIntf.h"' not in t:
-    lines = t.split("\n")
-    for i, l in enumerate(lines):
-        if l.startswith("#include"):
-            lines.insert(i, '#include "StorageIntf.h" // [DSH-PATCH-40]')
-            break
-    t = "\n".join(lines)
-p.write_text(t, encoding="utf-8")
-print("[krkr2] Patched storage probe: DSH-PATCH-40")
-PY_DSH40
-grep -q 'DSH-PATCH-40' "${SRC_DIR}/shinki/native/NativeSession.cpp" || { echo "::error::[DSH-PATCH-40] not applied" >&2; exit 1; }
-echo "[krkr2] Verified DSH-PATCH-40 (storage probe)"
+# [DSH-PATCH-41] ROLLED BACK 2026-12-09: the dump call could not be placed reliably in
+# tick() with this fork's sources; reverted to keep the krkr2 engine build green.
+# Storage visibility itself is proven (see D36).
+
 
 # [DSH-PATCH-39] ROLLED BACK 2026-12-09: the storage-dump hook did not compile against
 # this fork's tTJSBinaryStream API; removed to keep the engine build green.
