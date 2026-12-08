@@ -96,3 +96,15 @@ xcrun simctl launch --terminate-running-process booted com.lilasgal.app
 - **framework 含 ObjC 类 → `dlclose` 不会真正卸载**（`dlclose_rc=0` 但镜像仍在），所以依赖「卸载重载来重置静态量」的思路不可靠。
 - **宿主 Clash Verge 会自己退出**（只剩 `clash-verge-service`），一退所有联网构建全断；构建前先 `nc -z 127.0.0.1 17897`。
 - **磁盘**：VM 只有 80 GB，`build/engines/*/cargo-target` 每个 2~3 GB，**编完必须立刻删**；写满后 `git`/vcpkg/rustc 会以各种莫名错误失败（`No space left on device`、`index.lock`、vcpkg 崩溃）。
+
+---
+
+## 7. 引擎自检（不用进游戏）
+
+```bash
+SIMCTL_CHILD_LILAS_SIM_ENGINE_SELFTEST=1 \
+  xcrun simctl launch --terminate-running-process booted com.lilasgal.app
+# 日志里会出 5 条：[DSH-SELFTEST] <engine> dlopen=ok abi=true path=<framework>
+```
+
+真机同理（启动参数换成 Xcode scheme 的 Environment Variables）。这条能验证「打包 / 签名 / 嵌入 / ABI 导出」四层，不用准备游戏。

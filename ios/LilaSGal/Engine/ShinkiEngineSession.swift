@@ -1259,3 +1259,25 @@ final class ShinkiEngineSession: ObservableObject {
         stop()
     }
 }
+
+
+extension ShinkiEngineSession {
+    /// [DSH-ENGINE-SELFTEST] dlopen every bundled engine framework and verify the ABI entry point.
+    /// Used by the simulator hook `LILAS_SIM_ENGINE_SELFTEST=1` to prove packaging/signing is sane.
+    static func runBundledEngineSelfTest() {
+        for descriptor in EngineRegistry.allDescriptors {
+            guard let url = descriptor.binaryURL else {
+                LaunchDiagnostics.log("[DSH-SELFTEST] \(descriptor.engineId) framework-missing")
+                continue
+            }
+            if let handle = dlopen(url.path, RTLD_NOW | RTLD_LOCAL) {
+                let hasABI = dlsym(handle, "shinki_emu_query") != nil
+                LaunchDiagnostics.log("[DSH-SELFTEST] \(descriptor.engineId) dlopen=ok abi=\(hasABI) path=\(url.lastPathComponent)")
+                dlclose(handle)
+            } else {
+                let reason = dlerror().map { String(cString: $0) } ?? "unknown"
+                LaunchDiagnostics.log("[DSH-SELFTEST] \(descriptor.engineId) dlopen=FAILED \(reason)")
+            }
+        }
+    }
+}

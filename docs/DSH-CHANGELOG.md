@@ -472,3 +472,19 @@ wgpu: create_texture("siglus-hosted-output", 1280x720, Rgba8Unorm) + create_buff
 **解读**：我们的探针场景只有 `line(1)` + `EOF`，所以引擎启动 → 执行一行 → 立刻结束，这是**正确行为**，不是失败。等于证明了三件事：① `Scene.pck` 解析成功；② 场景 VM 跑起来了；③ 结束流程正常（能回到库）。
 
 **要让画面停在屏幕上做视觉验证**，把探针场景改成「循环等待」即可（例如 `line(1)` 后跳回自身标签，或用 `wait` 元素），这属于测试素材细节，改 `tools/emit_siglus_probe.rs` 里的 `Code` 构造即可。
+
+### D30 · 新增引擎自检钩子：五个 framework 在模拟器里**全部 dlopen 成功且 ABI 就位**（2026-12-09 09:0x）
+
+`LILAS_SIM_ENGINE_SELFTEST=1` → `ShinkiEngineSession.runBundledEngineSelfTest()` 逐个 `dlopen` + `dlsym("shinki_emu_query")`：
+
+```
+[DSH-SELFTEST] krkr      dlopen=ok abi=true path=krkr2
+[DSH-SELFTEST] siglus    dlopen=ok abi=true path=siglus_rs
+[DSH-SELFTEST] ethornell dlopen=ok abi=true path=ethornell_rs
+[DSH-SELFTEST] fvp       dlopen=ok abi=true path=rfvp
+[DSH-SELFTEST] softpal   dlopen=ok abi=true path=sena_rs
+```
+
+意义：**打包、签名、嵌入、ABI 导出**这四层对所有引擎都验证过了；任何「某个引擎装不上/加载失败」的问题都能用这一条命令定位（真机上也能跑，因为不依赖 UI 交互）。
+
+用法已补进 `docs/ENGINE-BRINGUP.md`。

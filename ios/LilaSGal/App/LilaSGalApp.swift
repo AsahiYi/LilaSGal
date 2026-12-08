@@ -315,6 +315,10 @@ struct LilaSGalApp: App {
                 .task {
                     // [DSH-SIM-RESCAN 20261209] test hook: force a library rescan so a freshly
                     // copied game folder becomes visible without any UI interaction.
+                    // [DSH-ENGINE-SELFTEST] prove every bundled engine loads and exports the ABI
+                    if ProcessInfo.processInfo.environment["LILAS_SIM_ENGINE_SELFTEST"] == "1" {
+                        ShinkiEngineSession.runBundledEngineSelfTest()
+                    }
                     if ProcessInfo.processInfo.environment["LILAS_SIM_RESCAN"] == "1" {
                         store.refreshManagedDocumentsGames()
                         LaunchDiagnostics.log("[DSH-SIM-RESCAN] forced library rescan")
