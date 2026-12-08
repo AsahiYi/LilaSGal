@@ -3176,6 +3176,55 @@ if ! grep -q "192 \* 1024 \* 1024" "${SRC_DIR}/cpp/core/visual/GraphicsLoaderInt
   echo "::error::[DSH-PATCH-24] GraphicsLoaderIntf.cpp does not contain the 192MB cap" >&2
   exit 1
 fi
+# [DSH-PATCH-26 20261208 · DSH/苏苏] NativeSession::shutdown(): 销毁 VM 前强制两轮 GC
+#   根因：第二次 open() 时，上一局残留的脚本对象（menus.tjs / mainwindow.tjs 的 finalize）会在
+#   已释放的全局上取属性 → "Accessing to nullptr object" → startup.tjs 抛错 → open() 返回 7；
+#   随后 system_uninit 再抛 "Cannot convert (() to Object)"，runtime_poisoned 被置位 → 再开 status=3。
+#   修法：在 TVPUninitScriptEngine() 之前先 GC，让这些对象在全局仍有效时完成析构。
+python3 - "${SRC_DIR}/shinki/native/NativeSession.cpp" << 'PY_DSH26'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+inc = '#include "base/SysInitIntf.h"'
+blk = ("    TJS::TJSExecutionCancelled = nullptr;\n"
+       "    TJS::TJSExecutionCancellationContext = nullptr;\n"
+       "    std::exception_ptr failure;")
+gc = ("    // [DSH-PATCH-26 20261208] destroy-VM 前先跑两轮 GC：让上一局残留的脚本对象\n"
+      "    // （menus.tjs / mainwindow.tjs 的 finalize）在全局仍有效时完成析构，\n"
+      "    // 避免第二次 open() 时访问已释放对象，进而把 runtime_poisoned 置位。\n"
+      "    if(auto *vm = TVPGetScriptEngine()) {\n"
+      "        vm->DoGarbageCollection();\n"
+      "        vm->DoGarbageCollection();\n"
+      "    }\n")
+assert t.count(inc) == 1, ("include", t.count(inc))
+assert t.count(blk) == 1, ("block", t.count(blk))
+t = t.replace(inc, inc + '\n#include "base/ScriptMgnIntf.h" // [DSH-PATCH-26] TVPGetScriptEngine()', 1)
+t = t.replace(blk, gc + blk, 1)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched shutdown GC: DSH-PATCH-26")
+PY_DSH26
+grep -q 'DSH-PATCH-26' "${SRC_DIR}/shinki/native/NativeSession.cpp" || { echo "::error::[DSH-PATCH-26] not applied" >&2; exit 1; }
+# [DSH-PATCH-27 20261208 · DSH/苏苏] shutdown 失败时打印 eTJS 脚本栈，定位 "Cannot convert (() to Object)" 来源
+python3 - "${SRC_DIR}/shinki/native/NativeSession.cpp" << 'PY_DSH27'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+old = '            spdlog::error("SHINKI_EMU_KRKR_NATIVE_SHUTDOWN_FAILED step={} tjs={}", step, ex.getMessage().AsStdString());'
+new = ('            // [DSH-PATCH-27] log TJS trace on shutdown failure\n'
+       '            std::string trace;\n'
+       '            if(auto *se = dynamic_cast<const TJS::eTJSScriptError *>(&ex)) { trace = se->GetTrace().AsStdString(); }\n'
+       '            spdlog::error("SHINKI_EMU_KRKR_NATIVE_SHUTDOWN_FAILED step={} tjs={} trace={}",\n'
+       '                step, ex.getMessage().AsStdString(), trace);')
+assert t.count(old) == 1, ("anchor", t.count(old))
+t = t.replace(old, new, 1)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched shutdown trace: DSH-PATCH-27")
+PY_DSH27
+grep -q 'DSH-PATCH-27' "${SRC_DIR}/shinki/native/NativeSession.cpp" || { echo "::error::[DSH-PATCH-27] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-27 (TJS trace on shutdown failure)"
+
+echo "[krkr2] Verified DSH-PATCH-26 (GC before VM teardown)"
+
 echo "[krkr2] Verified DSH-PATCH-24 source cap: 192MB (iOS branch)"
 
 echo "[krkr2] Patching vcpkg cocos2dx port so Director::~Director() does not call exit(0) on embedded iOS..."

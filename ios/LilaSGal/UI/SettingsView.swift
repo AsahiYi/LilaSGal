@@ -6,6 +6,8 @@ struct SettingsView: View {
     @AppStorage("lilas.appearanceMode") private var appearanceRaw: String = AppearanceMode.system.rawValue
     @Environment(\.colorScheme) private var colorScheme
     @State private var showDiagnosticsLog = false
+    // [DSH-AUTO-MODAL 20261208] 自动确认「提示类」游戏弹窗
+    @AppStorage("lilas.player.autoConfirmInfoModal") private var autoConfirmInfoModal = false
 
     private var appearanceMode: AppearanceMode {
         AppearanceMode(rawValue: appearanceRaw) ?? .system
@@ -31,6 +33,7 @@ struct SettingsView: View {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 20) {
                         appearanceCard
+                        gameplayCard
                         bundledEnginesCard
                         fontWorkshopCard
                         localizationCard
@@ -420,6 +423,26 @@ struct SettingsView: View {
             Spacer()
             Text(value)
                 .font(.subheadline.weight(.medium))
+        }
+    }
+
+    // MARK: - [DSH-AUTO-MODAL 20261208] 游戏体验
+    // TODO(Neon): 这张卡片的**位置、文案、视觉样式归 Neon 重做**。
+    //              苏苏这里只提供逻辑与一个最小可用卡片（默认关，不影响现有行为）；
+    //              要挪到别的分组、换图标/配色/说明，直接改这个 gameplayCard 即可。
+
+    private var gameplayCard: some View {
+        settingsCard(title: "游戏体验", subtitle: "提示弹窗的自动处理") {
+            Toggle(isOn: $autoConfirmInfoModal) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("自动确认游戏提示")
+                        .font(.system(size: 15, weight: .semibold, design: .rounded))
+                    Text("仅自动关闭 Information / 提示类弹窗；报错与选择框不会自动确认。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .tint(LilaSTheme.lilac)
         }
     }
 

@@ -15,6 +15,19 @@ struct EngineModalPrompt: Identifiable {
     let title: String
     let message: String
     let buttons: [EngineModalButton]
+
+    /// [DSH-AUTO-MODAL 20261208] 是否为「提示类」弹窗（可自动确认）。
+    /// 只认标题含 Information / 提示 / 情報，且正文不含 exception / 失败 / error 等字样，
+    /// 避免把报错弹窗也吞掉。
+    var isInformational: Bool {
+        let lowerTitle = title.lowercased()
+        let lowerMessage = message.lowercased()
+        let infoHints = ["information", "提示", "情報", "情报"]
+        let errorHints = ["exception", "失败", "error", "错误", "err:"]
+        let titleHit = infoHints.contains { lowerTitle.contains($0) }
+        let errorHit = errorHints.contains { lowerMessage.contains($0) }
+        return titleHit && !errorHit
+    }
 }
 
 struct EngineSessionMenuItem: Identifiable, Hashable {
@@ -146,8 +159,10 @@ private enum ShinkiCoreLoader {
         lock.lock(); defer { lock.unlock() }
         guard !loaded.isEmpty else { return }
         for (name, core) in loaded {
-            LaunchDiagnostics.log("[DSH-PATCH-25] evict resident core: \(name)")
-            dlclose(core.dlHandle)
+            let rc = dlclose(core.dlHandle)
+            // [DSH-PATCH-25c] rc==0 表示引用计数归零、镜像已卸载（framework 内 static 会重置）；
+            // rc!=0 说明仍有引用，镜像还在内存里，runtime_poisoned 之类 static 不会被清掉。
+            LaunchDiagnostics.log("[DSH-PATCH-25c] evict resident core: \(name) dlclose_rc=\(rc)")
         }
         loaded.removeAll()
     }

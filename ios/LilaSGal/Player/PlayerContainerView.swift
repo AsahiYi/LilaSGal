@@ -235,6 +235,8 @@ struct PlayerContainerView: View {
     @State private var copiedDebugHint = false
     @State private var aspectFillMode = false
     @AppStorage("lilas.player.orientation") private var orientationPrefRaw: String = PlayerOrientationPreference.landscape.rawValue
+    // [DSH-AUTO-MODAL 20261208] 自动确认「提示类」游戏弹窗（默认关，设置里开关）
+    @AppStorage("lilas.player.autoConfirmInfoModal") private var autoConfirmInfoModal = false
     @State private var sessionStartDate = Date()
     @State private var resolvedRootURL: URL?
     @State private var stopScopeHandler: (() -> Void)?
@@ -436,17 +438,12 @@ struct PlayerContainerView: View {
                 runSimulatorAutoScriptIfConfigured()
             }
         }
-        .onChange(of: shinkiSession.activeModal?.id) { _, _ in
-            if ProcessInfo.processInfo.environment["LILAS_SIM_AUTO_MODAL"] == "1",
-               let modal = shinkiSession.activeModal,
-               let first = modal.buttons.first {
-                LaunchDiagnostics.log("[SimAuto] auto-answering modal id=\(modal.id) title=\(modal.title) btn=\(first.label)")
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                    shinkiSession.answerModal(buttonId: first.id)
-                }
-            }
-        }
         #endif
+        // [DSH-AUTO-MODAL 20261208] 提示类弹窗自动确认：真机与模拟器都生效，受「设置 → 游戏体验」开关控制；
+        // 模拟器另可用 LILAS_SIM_AUTO_MODAL=1 强制打开（调试用）。
+        .onChange(of: shinkiSession.activeModal?.id) { _, _ in
+            handleAutoModalIfNeeded()
+        }
         .alert(
             shinkiSession.activeModal?.title ?? "游戏提示",
             isPresented: Binding(
@@ -531,6 +528,21 @@ struct PlayerContainerView: View {
 
         case .running, .paused:
             EmptyView()
+        }
+    }
+
+    /// [DSH-AUTO-MODAL 20261208] 命中「提示类」弹窗时自动点第一个按钮。
+    /// 报错弹窗（caption 为 ios / Error，或正文含 exception / 失败）不会被自动确认。
+    private func handleAutoModalIfNeeded() {
+        guard let modal = shinkiSession.activeModal, let first = modal.buttons.first else { return }
+        var enabled = autoConfirmInfoModal
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["LILAS_SIM_AUTO_MODAL"] == "1" { enabled = true }
+        #endif
+        guard enabled, modal.isInformational else { return }
+        LaunchDiagnostics.log("[DSH-AUTO-MODAL] auto-confirm id=\(modal.id) title=\(modal.title) btn=\(first.label)")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            shinkiSession.answerModal(buttonId: first.id)
         }
     }
 

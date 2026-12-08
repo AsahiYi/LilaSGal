@@ -69,3 +69,14 @@
 | 提交 | `70a718c [dsh] …`（**未 push**，按模式①） |
 
 > 构建踩坑补充：`TVPAddLog` 在 iOS 嵌入式构建里是**空宏**，写进去的标记字符串不会进二进制 → 不能做字符串门禁；已改为「patch 后 grep 源码常量」的构建期断言。
+
+### D5 · [DSH-AUTO-MODAL] 自动确认提示类弹窗（0.1.5 起）
+
+| 项 | 内容 |
+|---|---|
+| 位置 | `设置 → 游戏体验 → 自动确认游戏提示`（默认关） |
+| 逻辑 | `EngineModalPrompt.isInformational`：标题含 Information/提示/情報，且正文不含 exception/失败/error 才自动点第一个按钮 |
+| 触发点 | `PlayerContainerView.handleAutoModalIfNeeded()`（真机 + 模拟器；模拟器另可用 `LILAS_SIM_AUTO_MODAL=1` 强制） |
+| 实测 | 模拟器日志出现 `[DSH-AUTO-MODAL] auto-confirm …`，游戏那句「本资源完全免费…」不再挡手 |
+| **交接 Neon** | **这张设置卡片的 UI（位置、文案、图标、配色、分组）由 Neon 重做**；苏苏只留逻辑与最小卡片，代码里已标 `TODO(Neon)` |
+| 回滚 | 设置里关掉即可；彻底回滚删 `gameplayCard` 与 `handleAutoModalIfNeeded()` |
