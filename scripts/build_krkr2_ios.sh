@@ -74,11 +74,15 @@ fi
 
 (
   cd "${SRC_DIR}"
-  git fetch --depth 1 origin "${COMMIT}" || git fetch origin "${COMMIT}"
+  # [DSH-PATCH-33] offline-safe: only fetch when the pinned commit is missing
+git cat-file -e "${COMMIT}^{commit}" 2>/dev/null || git fetch --depth 1 origin "${COMMIT}" || git fetch origin "${COMMIT}"
   git checkout --force "${COMMIT}"
   git clean -fd
   git submodule sync --recursive
-  git submodule update --init --recursive --depth 1 || git submodule update --init --recursive
+  # [DSH-PATCH-34] offline-safe: submodules are usually already checked out; a network
+  # failure here must not abort the build.
+  git submodule update --init --recursive --depth 1 || git submodule update --init --recursive || \
+    echo "[krkr2] WARN: submodule update failed (offline?), continuing with the existing checkout"
 )
 
 if [[ ! -d "${UPSTREAM_SRC_DIR}/.git" ]]; then
@@ -89,7 +93,7 @@ fi
 (
   cd "${UPSTREAM_SRC_DIR}"
   git sparse-checkout set cpp/plugins cpp/core/kag
-  git fetch --depth 1 origin "${UPSTREAM_SYNC_COMMIT}" || git fetch origin "${UPSTREAM_SYNC_COMMIT}"
+  git cat-file -e "${UPSTREAM_SYNC_COMMIT}^{commit}" 2>/dev/null || git fetch --depth 1 origin "${UPSTREAM_SYNC_COMMIT}" || git fetch origin "${UPSTREAM_SYNC_COMMIT}"
   git checkout --force "${UPSTREAM_SYNC_COMMIT}"
 )
 
@@ -3329,6 +3333,35 @@ print("[krkr2] Patched at-exit registry reset: DSH-PATCH-31")
 PY_DSH31
 grep -q 'DSH-PATCH-31' "${SRC_DIR}/cpp/core/base/SysInitIntf.cpp" || { echo "::error::[DSH-PATCH-31] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-31 (at-exit registry reset)"
+
+# [DSH-PATCH-32 20261209] allow audio re-init per session
+python3 - "${SRC_DIR}/cpp/core/sound/win32/WaveImpl.cpp" << 'PY_DSH32'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+old = ('static void TVPInitDirectSound()\n'
+       '{\n'
+       '    TVPInitSoundOptions();\n'
+       '\n'
+       '    if(TVPDirectSound) return;\n'
+       '    if(TVPDirectSoundShutdown) return;\n')
+new = ('static void TVPInitDirectSound()\n'
+       '{\n'
+       '    TVPInitSoundOptions();\n'
+       '\n'
+       '    if(TVPDirectSound) return;\n'
+       '    // [DSH-PATCH-32] the shutdown flag is process-wide (set by the at-exit handler),\n'
+       '    // so a second session would silently skip audio init and later crash in\n'
+       '    // WaveSoundBuffer::Open. A fresh session asking for init means we may re-open it.\n'
+       '    TVPDirectSoundShutdown = false;\n')
+assert t.count(old) == 1, ("anchor", t.count(old))
+t = t.replace(old, new, 1)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched audio re-init: DSH-PATCH-32")
+PY_DSH32
+grep -q 'DSH-PATCH-32' "${SRC_DIR}/cpp/core/sound/win32/WaveImpl.cpp" || { echo "::error::[DSH-PATCH-32] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-32 (audio re-init)"
+
 
 
 

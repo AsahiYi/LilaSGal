@@ -99,7 +99,8 @@ fi
 
 (
   cd "${SRC_DIR}"
-  git fetch --depth 1 origin "${COMMIT}" || git fetch origin "${COMMIT}"
+  # [DSH-PATCH-E7] offline-safe: only fetch when the pinned commit is missing
+  git cat-file -e "${COMMIT}^{commit}" 2>/dev/null || git fetch --depth 1 origin "${COMMIT}" || git fetch origin "${COMMIT}"
   git checkout --force "${COMMIT}"
   if [[ -f ".gitmodules" ]]; then
     git submodule sync --recursive
@@ -110,6 +111,38 @@ fi
 # [DSH-PATCH-E1 20261208] macOS 自带 python3 只有 3.9，部分引擎仓库的 .shinki/core-ci.py
 # 用了 3.10 的 match/case → SyntaxError。这里在 checkout 之后把它降级成 if/elif（语义等价）。
 if [[ -f "${SRC_DIR}/.shinki/core-ci.py" ]]; then
+# [DSH-PATCH-E8 20261209] core-ci.py 会无条件 rustup toolchain install + target add；
+# 本机已装好 1.99.1 toolchain，网络一抖就整套构建失败。改成失败即降级。
+if [[ -f "${SRC_DIR}/.shinki/core-ci.py" ]]; then
+python3 - "${SRC_DIR}/.shinki/core-ci.py" <<'PY_E8'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+lines = p.read_text(encoding="utf-8").split("\n")
+idx = None
+for i, l in enumerate(lines):
+    if '"toolchain", "install"' in l:
+        idx = i
+        break
+if idx is None:
+    print("[engine] rustup install line not found; skipping E8")
+    raise SystemExit(0)
+if any("DSH-PATCH-E8" in l for l in lines):
+    print("[engine] E8 already applied")
+    raise SystemExit(0)
+indent = lines[idx][:len(lines[idx]) - len(lines[idx].lstrip())]
+block = [indent + "try:"]
+block.append(indent + "    " + lines[idx].strip())
+if idx + 1 < len(lines) and "target" in lines[idx + 1] and "add" in lines[idx + 1]:
+    block.append(indent + "    " + lines[idx + 1].strip())
+    del lines[idx + 1]
+block.append(indent + "except Exception:  # [DSH-PATCH-E8]")
+block.append(indent + '    print("[engine] rustup step failed; assuming toolchain/target are already installed")')
+lines[idx:idx + 1] = block
+p.write_text("\n".join(lines), encoding="utf-8")
+print("[engine] rustup install made non-fatal (DSH-PATCH-E8)")
+PY_E8
+fi
+
 # [DSH-PATCH-E5 20261209] core-ci.py 的 verify_cross_macos 把产物硬校验成 thin ARM64，
 # 交叉编 x86_64 模拟器时必失败；这里改成按请求目标校验架构。
 if [[ -f "${SRC_DIR}/.shinki/core-ci.py" ]]; then

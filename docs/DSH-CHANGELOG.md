@@ -177,3 +177,28 @@
 | 环境补记 2 | 反向代理隧道（`ssh -R 17897`）会随宿主侧 job 一起死，死了会让 `git fetch` 失败并中断引擎构建；现在构建统一用「前台 ssh + 工具后台 job」跑，不再依赖 nohup |
 
 **下一步（明确）**：给音频子系统补 per-session 清理（`TVPUninitDirectSound()` / 或 `WaveSoundBuffer` 实例表在 `TVPBeginSystemSession` 时清空），然后复用 `LILAS_SIM_REOPEN_LOOP` 复跑；目标是第二次 `open()` 也打印 `open() OK`。
+
+### D13 · 模拟器引擎：ethornell / siglus 编成，fvp 在编；krkr2 二次进入再推进一层（2026-12-09 01:4x）
+
+| 引擎（x86_64 模拟器） | 结果 |
+|---|---|
+| softpal (sena_rs) | ✅ 早前已出 |
+| **ethornell** | ✅ `ethornell_rs-ios-sim-x86_64.tar.gz`（12 MB）——`[DSH-PATCH-E4]` 的 JDK 生效 |
+| **siglus** | ✅ `siglus_rs-ios-sim-x86_64.tar.gz`（10 MB）——`[DSH-PATCH-E5]` 的架构感知校验生效 |
+| fvp (rfvp) | ⏳ 用 `[DSH-PATCH-E6]` 的 py312 在编（vcpkg 的 meson 工具要求 python≥3.10） |
+
+**新增基础设施补丁**
+
+| 补丁 | 内容 |
+|---|---|
+| `[DSH-PATCH-E7]` | 引擎构建脚本的 `git fetch` 加 `git cat-file -e` 前置判断：commit 已在本地就不联网（代理不稳时不再中断构建） |
+| `[DSH-PATCH-33]` | 同上，作用于 `build_krkr2_ios.sh` 的两处 fetch |
+| `[DSH-PATCH-34]` | `git submodule update` 失败降级为 WARN（离线构建不中断） |
+
+**krkr2 二次进入：又推进一层**
+
+- `[DSH-PATCH-32]`：`TVPInitDirectSound()` 里把 `TVPDirectSoundShutdown` 复位（该标志是进程级、由 at-exit 处理器置 true，第二会话会静默跳过音频初始化）
+- 现象：第二次 `open()` 不再崩在 `WaveSoundBuffer::Open`，改为 **SIGSEGV in `tTVPApplication::Run` → `TVPMainScene::update` → `doStartup`**（符号化栈已抓）
+- 解读：音频这一层已过；下一层是 `TVPMainScene` 的启动路径仍在复用上一会话的静态状态。继续按「每修一层就复跑 `LILAS_SIM_REOPEN_LOOP`」推进。
+
+**环境**：宿主 Clash Verge 之前没在跑（只剩 service），`127.0.0.1:7897` 无监听 → 构建里的 vcpkg/上游 clone 全断；已启动 `D:\clashvpn\Clash Verge\clash-verge.exe`，代理恢复（VM 侧 `proxy_http=200`）。
