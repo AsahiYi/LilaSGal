@@ -45,3 +45,27 @@
 - 任何 `[dsh]` 提交都必须能在本文件找到对应条目，否则可以整笔 revert。
 - 苏苏不碰 SwiftUI 布局、颜色、动效与产品文案；只改引擎/运行时/构建链。
 - 与 Neon 的分工：Neon 回归后以 Neon 的设计与版本节奏为准，苏苏的改动可整体保留或按条目回滚。
+### D4 · Patch #25：teardown 失败后不再永久锁死（已落盘，已随 0.1.4 出包）
+
+| 项 | 内容 |
+|---|---|
+| 症状 | 退出一次后（`system_uninit` 抛 TJS 异常 → `runtime_poisoned=true`），之后每次点「开始游戏」都返回 `KRKR_PREVIOUS_TEARDOWN_FAILED`（status=3），只能杀 App 重开 |
+| 文件 | `ios/LilaSGal/Engine/ShinkiEngineSession.swift`（+18 行） |
+| 做法 | 新增 `ShinkiCoreLoader.evictAll()`：`dlclose` 常驻 core 并清空 `loaded`；在 `stop()` 的 `closeStatus != ShinkiEmuOK` 分支调用。卸载 framework 后下一次 `dlopen` 重置静态区，等价软重启 |
+| 标记 | 代码内 `[DSH-PATCH-25]`，日志行 `[DSH-PATCH-25] evict resident core: <name>` |
+| 回滚 | 删掉 `evictAll()` 与 `stop()` 里的那行调用 |
+| 局限 | 这是「解除锁死」的兜底，不修 TJS 异常根因；根因需在 `shutdown()` 里打 `eTJS::GetTrace()` 才能定位（未做） |
+
+### D2 结果 · 0.1.4 (5) 已出包（2026-12-08）
+
+| 项 | 值 |
+|---|---|
+| IPA | `out/LilaSGal-unsigned.ipa` **88,052,840 B** |
+| SHA-256 | `e562c4742262866831c069c56213b68b775b40df01588f79bf16c36793ff88b2`（VM 与 Windows 两侧一致） |
+| 版本 | `Info.plist` = **0.1.4 (5)** |
+| 签名 | 主程序 + 5 个框架（krkr2 / siglus_rs / ethornell_rs / rfvp / sena_rs）全部 `LC_CODE_SIGNATURE` ✅ |
+| 门禁 | 22 项插件/字符串全过 + **`[DSH-PATCH-24]` 源码级断言**（`grep "192 * 1024 * 1024"`）通过 |
+| 直链 | `http://192.168.86.2:8800/LilaSGal-unsigned.ipa` → HTTP 200 / 88,052,840 B（8800 服务曾掉线，已用 `python -m http.server 8800` 在原目录重启） |
+| 提交 | `70a718c [dsh] …`（**未 push**，按模式①） |
+
+> 构建踩坑补充：`TVPAddLog` 在 iOS 嵌入式构建里是**空宏**，写进去的标记字符串不会进二进制 → 不能做字符串门禁；已改为「patch 后 grep 源码常量」的构建期断言。
