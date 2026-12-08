@@ -753,3 +753,19 @@ Scripts.exec("system/Initialize.tjs")           ← 真正的初始化脚本在�
 **下一枪（很短）**：把探针改成「第 5 帧无条件 `spdlog::warn("DSH-PROBE-TICK calls=%d env=%d")`」，只验证「tick 有没有被调用 / 环境变量有没有到」——这两个一确认，剩下的就是纯指针比较。
 
 **本轮仍算有产出**：XP3 解包 + TJS2 反编译这两把工具已经落地（D41/D42），`Initialize.tjs` 的逻辑已读通，只差「全局对象是否跨会话」这一个事实。
+
+### D44 · 探针静默之谜：字符串在二进制里、tick 第一行就是它，却没有一条日志（2026-12-09 20:5x）
+
+| 检查 | 结果 |
+|---|---|
+| 源码位置 | `NativeSession.cpp:279` `void NativeSession::tick(...)` → 280 行 `dshProbeGlobalOnce();` → 281 `dshDumpStoragesOnce();` ✅ |
+| 二进制里有没有字符串 | `strings krkr2.framework` → `DSH-PROBE-TICK` 命中 1 次；App 内嵌入副本同样命中 ✅ |
+| 运行时 | 仍然 **0 条 `DSH-PROBE-*` 日志**（连第 5 帧无条件那行也没有） |
+| 环境变量 | 同一批 `SIMCTL_CHILD_*` 里 `AUTO_GAME` / `REOPEN_LOOP` 都生效（日志可见），所以 env 通道没问题 |
+| 游戏 | `Documents/Games` 里游戏存在、`EngineId: krkr`、`open() OK`、`DSH-SIM-LOOP` 正常 |
+
+**推论**：这一版里 `NativeSession::tick()` **根本没被调用**（尽管它在二进制里）。以前 `#40` 的那条探针能出日志，说明当时 tick 有被调用——中间最大的变化是「会话保活 + 多条诊断补丁」叠加，可能是 `tick` 的调用点被 Rust 侧换成了 `TVPMainScene::update → Application->Run()` 这条路（`DSH-RUN` 日志就是那条）。
+
+**下一枪（改个位置就行）**：把探针挪到 `tApplication::Run()` 里（`DSH-RUN` 日志已经在那个函数里，证明它每帧都被调用），或用 `TVPMainScene::update`。
+
+> 累计到 D44，krkr2 二次进入的**事实链**已经齐了（Initialize.tjs 逻辑 + 三次失败实验 + 逐层修复），只差「全局对象是否跨会话」这一个观测点；工具（XP3 解包、TJS2 反编译、引擎自检、会话保活）都已落地可复用。
