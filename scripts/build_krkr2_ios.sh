@@ -3422,6 +3422,10 @@ PY_DSH36
 grep -q 'DSH-PATCH-36' "${SRC_DIR}/cpp/core/visual/WindowIntf.cpp" || { echo "::error::[DSH-PATCH-36] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-36 (window session reset)"
 
+# [DSH-PATCH-37] ROLLED BACK 2026-12-09: swallowing the access-denied made the KAG
+# script retry the write forever; kept here as a marker only.
+
+
 
 
 

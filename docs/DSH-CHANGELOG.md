@@ -219,3 +219,15 @@
 SIMCTL_CHILD_LILAS_SIM_AUTO_GAME=星光 SIMCTL_CHILD_LILAS_SIM_AUTO_MODAL=1 \
 SIMCTL_CHILD_LILAS_SIM_REOPEN_LOOP=1 xcrun simctl launch --terminate-running-process booted com.lilasgal.app
 ```
+
+### D15 · `[DSH-PATCH-37]` 试错并回滚：吞掉 `TJS_E_ACCESSDENYED` 会让 KAG 死循环重试（2026-12-09 02:3x）
+
+| 项 | 内容 |
+|---|---|
+| 做法 | 在 `TJSThrowFrom_tjs_error` 的 `TJS_E_ACCESSDENYED` 分支里，对 `debugWindowEnabled` 只 warn 不抛 |
+| 结果 | 不再抛错，但日志被同一条 warn 刷屏（每秒上千条）→ KAG 的 `initialize.tjs` 在**反复重试**这次赋值（写完读回校验失败 → 再写），等于死循环 |
+| 处理 | **已回滚**（脚本里保留一行 `# [DSH-PATCH-37] ROLLED BACK` 标记，记录原因） |
+| 结论 | 「吞异常」不是解法，必须让属性真的可写，或让第二次会话拿到**新建的 `System` 类对象** |
+
+**由此推出的关键假设（下一轮验证）**：第一次会话里 `System.debugWindowEnabled` 不存在 → `PropSet(MEMBERENSURE)` 凭空创建（可写）；第二次会话它**已存在且是 getter-only** → 说明 native class 的**类对象被跨会话缓存复用**了（`tjsNative::NativeClassNames` 与 `tTJSNC_System::ClassID` 都是 static，注册表不随 VM 销毁）。
+验证方法：在 `TVPInitScriptEngine()` 里打印 `TVPCreateNativeClass_System()` 返回的指针，比较两次会话是否同一个。
