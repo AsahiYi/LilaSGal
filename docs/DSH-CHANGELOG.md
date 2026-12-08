@@ -660,3 +660,20 @@ if(ar) { auto *st = ar->CreateStream(ttstr("system/Initialize.tjs")); /* Read/Ge
 第 2 条更可控，也不必再跟这个 fork 的 storage 抽象纠缠；工作量约 1~2 小时（PackinOne 若是简单的 XOR/表变换会更快）。
 
 **代码现状**：`[DSH-PATCH-42]` 保留，`LILAS_DUMP_ONCE` 环境变量门控（默认不跑、不刷日志）；krkr2 模拟器引擎构建绿色（14:37 产物）。这条线程**主动收工**，不再消耗夜间时间。
+
+### D40 · 关键发现：PackinOne 只是插件壳，**不负责加密**；XP3 是标准格式但 chunk 头需要逐字节核（2026-12-09 16:4x）
+
+**发现 1：`cpp/plugins/packinone.cpp` 只有 32 行**——它是个「插件打包壳」，只把 `addFont/csvParser/fstat/layerEx*/savestruct/scriptsEx/shrinkCopy/systemEx` 这些 DLL 名字注册进引擎，**没有任何解密逻辑**。
+→ 说明 `data.xp3` **不是 PackinOne 加密的**，之前「XP3 加密」的假设作废。
+
+**发现 2：`data.xp3` 头是标准 XP3**，但我的解析器对 chunk 头的字段布局还没完全对上：
+
+```
+前 32 字节 hex:
+58 50 33 0d 0a 20 0a 1a 8b 67 01   "XP3\r\n \n\x1a\x8bg\x01" (11 B magic)
+be 9b 4e a6 00 00 00 00 00  78 da   ← 我按 flag(1)+size(8) 解析时，size 读出来是天文数字
+```
+
+`78 da` 是 zlib 流头，说明**第一个 chunk 的 payload 是 zlib**、payload 起点在 `78`。也就是说 chunk 头不是「1 + 8」这种朴素切分——需要按引擎 `tTVPArchive` 的实际实现（`StorageImpl.cpp` 里 `tTVPXP3Archive` 的 `ParseArchive`）逐个字段核对。**下一步就是照那个函数把字节布局抄下来**，再改 `xp3dump2.py`。
+
+**已交付的工具**：`research/tools/xp3dump2.py`（本轮的解析器骨架：先扫 chunk 找 `Index`、再按索引解压导出；当前卡在上面这个字段布局上）。
