@@ -1,11 +1,11 @@
-// [dsh 20261209] Emit a minimal, engine-loadable Siglus project whose scene stays on screen
-// (it opens the system menu and waits), so we can visually verify rendering.
+// [dsh 20261209] Emit a minimal, engine-loadable Siglus project whose scene WAITS on screen
+// (TIMEWAIT), so the rendering can be verified visually with a screenshot.
 // Run: LILAS_SIGLUS_PROBE_OUT=/tmp/LilaSiglusProbe cargo test -p siglus_scene_vm --test emit_probe_project -- --nocapture
 #[path = "support/scene_fixture.rs"]
 mod scene_fixture;
 
 use scene_fixture::{Code, gameexe, scene_chunk, scene_pack};
-use siglus_scene_vm::runtime::forms::codes::{ELM_GLOBAL_SYSCOM, syscom_op};
+use siglus_scene_vm::runtime::forms::codes::ELM_GLOBAL_TIMEWAIT;
 use std::fs;
 
 #[test]
@@ -19,10 +19,10 @@ fn emit_probe_project() {
     };
     fs::create_dir_all(&out).expect("create out dir");
 
-    // start: one text line, then open the syscom menu (blocks waiting for input -> stays on screen)
+    // start: one line, then a long TIMEWAIT so the frame stays on screen for a screenshot
     let mut start = Code::default();
     start.line(1);
-    start.command(&[ELM_GLOBAL_SYSCOM, syscom_op::CALL_SYSCOM_MENU], &[]);
+    start.command(&[ELM_GLOBAL_TIMEWAIT], &[600000]);
     let start = start.eof();
     let menu = Code::default().line(1).eof();
 
@@ -32,5 +32,5 @@ fn emit_probe_project() {
     )
     .expect("write Scene.pck");
     fs::write(out.join("Gameexe.dat"), gameexe(1280, "menu")).expect("write Gameexe.dat");
-    println!("emitted probe project at {} (scene waits in syscom menu)", out.display());
+    println!("emitted probe project at {} (scene waits on TIMEWAIT)", out.display());
 }
