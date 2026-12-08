@@ -1090,11 +1090,16 @@ final class ShinkiEngineSession: ObservableObject {
                 } else {
                     let closeMsg = formatShinkiError(err, status: closeStatus)
                     LaunchDiagnostics.log("close() FAILED status=\(closeStatus) msg=\(closeMsg)")
-                    // [DSH-PATCH-25 20261208] 见 ShinkiCoreLoader.evictAll() 注释：
-                    // teardown 失败会永久毒化 framework 内的 runtime_poisoned，这里卸载常驻 core 以解除。
-                    ShinkiCoreLoader.evictAll()
                 }
             }
+            // [DSH-PATCH-25b 20261208] 每次 stop 都卸载常驻 core（无论有没有 session、close 成功与否）。
+            // 实测「退出 → 再进」：上一局的 TJS 对象（menus.tjs / mainwindow.tjs 的 finalize）会在
+            // 新一局启动时访问已释放的全局 → "Accessing to nullptr object" → startup.tjs 抛错
+            // → open() 返回 KRKR_NATIVE_EXCEPTION(status=7)；随后 framework 内 runtime_poisoned 被置位，
+            // 再开就是 status=3。只卸载 close 失败的 core 不够（本例 close 是 OK 的），
+            // 且 open 直接失败时没有 session 可 close —— 所以放在 if 之外，无条件执行。
+            // 代价约百毫秒，换来每局都是干净 dlopen。
+            ShinkiCoreLoader.evictAll()
             if let rawPtr {
                 Unmanaged<SessionCallbackBox>.fromOpaque(rawPtr).release()
             }
