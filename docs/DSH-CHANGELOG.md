@@ -742,3 +742,14 @@ Scripts.exec("system/Initialize.tjs")           ← 真正的初始化脚本在�
 **下一枪（很明确）**：用之前那套「第 60 帧打点」的办法，打印这个 global 对象的指针（以及 `debugWindowEnabled` 是否存在），比较两次会话——
 - 同址 → 该对象是引擎级 static，需要在 `TVPBeginSystemSession()` 里清成员
 - 不同址 → 属性定义来自别处（例如 `Config.tjs` 预定义），再顺藤
+
+### D43 · global 探针已接入但没出日志；工具链能力已就位（2026-12-09 20:0x）
+
+| 项 | 结果 |
+|---|---|
+| `[DSH-PATCH-43]`：`dshProbeGlobalOnce()`（第 60 帧打印 `TVPGetScriptEngine()` / `GetGlobalNoAddRef()` 指针 + `debugWindowEnabled` 的 `PropGet` 返回值） | 编译通过、源码里确认 `tick()` 第一行就是它（`NativeSession.cpp:277-279`），但运行时**一条日志都没有** |
+| 为什么没日志（待查） | 三种可能：① `SIMCTL_CHILD_LILAS_PROBE_GLOBAL` 没传到（但同一套写法 `AUTO_GAME` 有效）；② `tick()` 在前 60 帧内被 `NativeCancelled` 打断；③ 该函数的 `spdlog::warn` 走的是 `core` logger，被 `LaunchDiagnostics` 的过滤规则吞掉（之前 `#40/#42` 的日志确实能出来，所以这条最可疑的是①或②） |
+
+**下一枪（很短）**：把探针改成「第 5 帧无条件 `spdlog::warn("DSH-PROBE-TICK calls=%d env=%d")`」，只验证「tick 有没有被调用 / 环境变量有没有到」——这两个一确认，剩下的就是纯指针比较。
+
+**本轮仍算有产出**：XP3 解包 + TJS2 反编译这两把工具已经落地（D41/D42），`Initialize.tjs` 的逻辑已读通，只差「全局对象是否跨会话」这一个事实。

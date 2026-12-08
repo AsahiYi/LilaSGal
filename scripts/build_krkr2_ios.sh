@@ -3546,6 +3546,51 @@ PY_DSH42
 grep -q 'DSH-DUMP-ONCE' "${SRC_DIR}/shinki/native/NativeSession.cpp" || { echo "::error::[DSH-PATCH-42] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-42 (storage dump)"
 
+# [DSH-PATCH-43 20261209] probe script-global identity + debugWindowEnabled presence
+python3 - "${SRC_DIR}/shinki/native/NativeSession.cpp" << 'PY_DSH43'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-PROBE-GLOBAL" in t:
+    raise SystemExit(0)
+tick = "void NativeSession::tick(float seconds) {"
+if t.count(tick) != 1:
+    raise SystemExit("tick anchor count=%d" % t.count(tick))
+probe = "\n".join([
+    "// [DSH-PROBE-GLOBAL] one-shot: who is the script global, and does it already own",
+    "// debugWindowEnabled? Compared between the first and the second session.",
+    "static void dshProbeGlobalOnce() {",
+    "    if(!std::getenv(\"LILAS_PROBE_GLOBAL\")) return;",
+    "    static int calls = 0;",
+    "    if(++calls != 60) return;",
+    "    try {",
+    "        tTJS *vm = TVPGetScriptEngine();",
+    "        if(!vm) { spdlog::warn(\"SHINKI_EMU_KRKR_DBG DSH-PROBE-GLOBAL no-vm\"); return; }",
+    "        iTJSDispatch2 *g = vm->GetGlobalNoAddRef();",
+    "        tTJSVariant v;",
+    "        const tjs_error er = g->PropGet(0, TJS_W(\"debugWindowEnabled\"), nullptr, &v, g);",
+    "        spdlog::warn(\"SHINKI_EMU_KRKR_DBG DSH-PROBE-GLOBAL vm={} global={} dbgwin_er={} type={}\",",
+    "            static_cast<const void *>(vm), static_cast<const void *>(g), static_cast<int>(er), static_cast<int>(v.Type()));",
+    "    } catch(...) { spdlog::warn(\"SHINKI_EMU_KRKR_DBG DSH-PROBE-GLOBAL failed\"); }",
+    "}",
+    "",
+])
+t = t.replace(tick, probe + tick, 1)
+t = t.replace(tick, tick + "\n    dshProbeGlobalOnce();", 1)
+if '#include "tjs.h"' not in t and "#include \"tjs2/tjs.h\"" not in t:
+    lines = t.split("\n")
+    for i, l in enumerate(lines):
+        if l.startswith("#include"):
+            lines.insert(i, '#include "tjs.h" // [DSH-PROBE-GLOBAL]')
+            break
+    t = "\n".join(lines)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched global probe: DSH-PROBE-GLOBAL")
+PY_DSH43
+grep -q 'DSH-PROBE-GLOBAL' "${SRC_DIR}/shinki/native/NativeSession.cpp" || { echo "::error::[DSH-PATCH-43] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-43 (global probe)"
+
+
 : the dump call could not be placed reliably in
 # tick() with this fork's sources; reverted to keep the krkr2 engine build green.
 # Storage visibility itself is proven (see D36).
