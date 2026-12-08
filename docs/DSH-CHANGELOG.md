@@ -811,3 +811,36 @@ run=200 vm=0x6000021704b0 global=0x6000033169e0 dbgwin_propget=0
 **下一步（非常具体）**：把探针换成 `PropSet(TJS_MEMBERENSURE | TJS_IGNOREPROP, …)` 与 `PropGet` 带 `TJS_MEMBERMUSTEXIST` 对照，并把 `TJS_MEMBERENSURE` 去掉再试——三个组合的返回值就能确定这个成员当前挂的是哪种标志；然后在 `TVPUninitScriptEngine()`/`TVPBeginSystemSession()` 里对**同名全局变量**做一次清理，第二次会话就不会撞。
 
 **本轮交付**：`[DSH-PATCH-45]` 文件探针（默认 `LILAS_PROBE_GLOBAL` 门控，不刷文件）。
+
+### D47 · 四路对照结果：global 上这条属性**四种写模式全部返回 0** → 失败对象不是 global（2026-12-09 22:0x）
+
+```
+run=1 vm=0x600002191680 global=0x60000331b3e0 propget=0 ensure=0 ignore=0 plain=0 must=0
+run=2 … 同上
+run=3 … 同上
+```
+
+`PropSet` 的四种组合全部 `0`（成功）：
+- `TJS_MEMBERENSURE`
+- `TJS_MEMBERENSURE | TJS_IGNOREPROP`
+- `0`（不带 flag，纯覆盖写）
+- `TJS_MEMBERMUSTEXIST`
+
+**推论（把之前的假设推翻）**：`vm->GetGlobalNoAddRef()` 这个对象上写 `debugWindowEnabled` **完全没问题**，所以游戏里报「read-only」的那个对象**不是脚本全局对象**。
+
+回到 D42 的反汇编再看：
+
+```
+global %2            ← 这个 opcode 取出来的可能是「名为 %2 的全局变量」而不是全局对象本身
+spde %2.*10, %1      ← 于是在那个对象上写 debugWindowEnabled
+```
+
+在 KAG 里最可能就是 **`System` 对象**（`System` 是全局变量、是个 cpp 注册的 dispatch 对象，`debugWindowEnabled` 是它的**只读属性**）。这也解释了「第一次进能过、第二次进不过」：第一次会话里这段 `Initialize.tjs` 走的分支与第二次不同（`inXP3archivePacked` / `convertMode` 的取值来自 `System.getArgument` 与 `Scripts.eval`，两次会话环境参数不同）。
+
+**下一步（一条 probe 就能判定）**：取 `global.System` 对象，对它做同样的四路 `PropSet` —— 如果 `ensure/must` 返回非 0，就实锤「写的是 `System.debugWindowEnabled`」，修法也就清楚了：**在 `TVPBeginSystemSession()` 里把这个只读标志复位**（或让 `Initialize.tjs` 选另一条分支）。
+
+---
+
+### 本轮小结（D45→D47 这条线）
+
+`spdlog` 在 `tTVPApplication::Run()` 里不出日志 → 改用文件探针（成功，200 条样本）→ 确认 VM/global 全程只有一份 → 四路写测试全部成功 → 失败对象被排除出 global，锁定 `System`。每一步都有可复现命令与样本文件。
