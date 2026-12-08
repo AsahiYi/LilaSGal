@@ -504,3 +504,26 @@ wgpu: create_texture("siglus-hosted-output", 1280x720, Rgba8Unorm) + create_buff
 
 **结论**：`keep()` / `adopt()` 全链路不崩、key 正确、会话对象交接成功。
 唯一注意点：adopt 之后立刻读 `phase` 仍是 `paused`——`setPaused(false)` 是走 `engineQueue` 的异步调用，且 `phase` 不由 `setPaused` 直接改写。**真机上视图重建后有 `.onAppear` 的 scenePhase 分支会再 `setPaused(false)` 一次**，所以实际操作路径没问题；这条仅记录该时序特性，避免以后误判。
+
+### D32 · 0.2.0 (11) 发布：整夜成果打包（2026-12-09 09:5x）
+
+| 项 | 值 |
+|---|---|
+| IPA | **0.2.0 (11)**，88,065,574 B，SHA-256 `8aab57d06f61f279021ad849dbb6f8d1f87657c7c0b59c55bb1823c1d61935c2` |
+| 8800 | 已覆盖，HTTP 200 |
+| 提交 | `65612b4` 已 push |
+
+**这个版本相对 0.1.5 的全部变化**
+
+1. **krkr2 引擎**：`#31`（at-exit 回调会话级重置）、`#32`（音频 `TVPDirectSoundShutdown` 复位）、`#35/#36`（Run 打点 + 窗口静态量复位，**消除二次进入的 SIGSEGV**）
+2. **siglus_rs 引擎**：`[DSH-PATCH-E10]`（wgpu `required_limits: adapter.limits()`，修 iOS 模拟器/真机的 `max_inter_stage_shader_variables` 16>15）
+3. **宿主**：会话保活 `GameSessionKeeper`（返回库不销毁，再进直接 resume）；`detector.rs` 认 `Gameexe.ini + Scene/*.x`；`tests/detect_probe.rs` 调试工具
+4. **测试钩子**：`LILAS_SIM_ENGINE_SELFTEST`（五引擎 dlopen+ABI 自检）、`LILAS_SIM_KEEPALIVE_TEST`（保活链路）、`LILAS_SIM_RESCAN`（强制重扫）、`LILAS_SIM_REOPEN_LOOP`（二次进入复现）
+5. **产物**：`out/engines/` 5 引擎 × 设备/模拟器 = 10 个 tarball
+
+**仍被外部条件挡住的两件事**
+
+| 事项 | 卡点 |
+|---|---|
+| krkr2 二次进入根因 | 需要游戏 `data.xp3` 里的 `system/Initialize.tjs` / `override.tjs` 原文；该包是 PackinOne 加密的非标准 XP3，现有解析器读不出 |
+| ethornell / rfvp / sena 端到端 | 需要对应格式的真实游戏目录（这三个引擎仓库没有可用的工程级 testdata） |
