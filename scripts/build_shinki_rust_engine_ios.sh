@@ -11,6 +11,13 @@ set -euo pipefail
 #   ./scripts/build_shinki_rust_engine_ios.sh softpal
 
 ENGINE_ID="${1:-}"
+# [DSH-PATCH-E3 20261209] explicit target: device (default) or simulator x86_64
+TARGET="${LILAS_ENGINE_TARGET:-aarch64-apple-ios}"
+case "${TARGET}" in
+  aarch64-apple-ios) TARGET_KIND="device" ;;
+  x86_64-apple-ios)  TARGET_KIND="simulator" ;;
+  *) echo "unsupported LILAS_ENGINE_TARGET=${TARGET}" >&2; exit 1 ;;
+esac
 if [[ -z "${ENGINE_ID}" ]]; then
   echo "Usage: $0 <siglus|ethornell|fvp|softpal>" >&2
   exit 1
@@ -23,7 +30,16 @@ SRC_DIR="${WORK_DIR}/src"
 REPORT_DIR="${WORK_DIR}/report"
 LOG_FILE="${WORK_DIR}/build.log"
 OUT_ENGINES_DIR="${ROOT_DIR}/out/engines"
-VENDOR_FW_DIR="${ROOT_DIR}/ios/Vendor/Frameworks"
+if [[ "${TARGET_KIND}" == "simulator" ]]; then
+  VENDOR_FW_DIR="${ROOT_DIR}/ios/Vendor/SimFrameworks"
+else
+  VENDOR_FW_DIR="${ROOT_DIR}/ios/Vendor/Frameworks"
+fi
+if [[ "${TARGET_KIND}" == "simulator" ]]; then
+  PLATFORM_NAME="iPhoneSimulator"
+else
+  PLATFORM_NAME="iPhoneOS"
+fi
 
 mkdir -p "${WORK_DIR}" "${OUT_ENGINES_DIR}" "${VENDOR_FW_DIR}"
 export CARGO_TARGET_DIR="${WORK_DIR}/cargo-target"
@@ -140,7 +156,7 @@ echo "[${ENGINE_ID}] Building iOS arm64 cdylib via upstream .shinki/core-ci.py..
 (
   cd "${SRC_DIR}"
   python3 -B .shinki/core-ci.py \
-    --target aarch64-apple-ios \
+    --target "${TARGET}" \
     --mode signed-input \
     --out "${REPORT_DIR}"
 ) 2>&1 | tee "${LOG_FILE}"
@@ -209,7 +225,7 @@ cat > "${FW_DIR}/Info.plist" << EOF
     <string>16.0</string>
     <key>CFBundleSupportedPlatforms</key>
     <array>
-        <string>iPhoneOS</string>
+        <string>${PLATFORM_NAME}</string>
     </array>
 </dict>
 </plist>
@@ -225,6 +241,9 @@ grep -Fqx "_shinki_emu_query" <<< "${NM_OUT}"
 
 plutil -lint "${FW_DIR}/Info.plist"
 
+if [[ "${TARGET_KIND}" == "simulator" ]]; then
+  ASSET_NAME="${FW_NAME}-ios-sim-x86_64.tar.gz"
+fi
 ARCHIVE_PATH="${OUT_ENGINES_DIR}/${ASSET_NAME}"
 rm -f "${ARCHIVE_PATH}" "${ARCHIVE_PATH}.sha256"
 tar -C "${VENDOR_FW_DIR}" -czf "${ARCHIVE_PATH}" "${FW_NAME}.framework"

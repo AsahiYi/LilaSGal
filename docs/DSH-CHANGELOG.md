@@ -104,3 +104,12 @@
 | `[DSH-PATCH-E2]` | 同上 | `core-ci.py` 只允许 x86_64→aarch64 **macOS** 交叉；把 `aarch64-apple-ios` / `x86_64-apple-ios` 纳入 cross 白名单（Intel Mac 上交叉编 iOS 已验证可行） |
 
 构建入口：`bash scripts/build_shinki_rust_engine_ios.sh siglus|ethornell|fvp|softpal`（commit 由 `engines/manifest.json` pin）。
+
+### D8 · siglus_rs 设备版首次构建成功 + 四个 Rust 引擎模拟器版开编（2026-12-09 00:1x）
+
+| 项 | 结果 |
+|---|---|
+| siglus_rs（arm64 设备） | ✅ `out/engines/siglus_rs-ios-arm64.tar.gz`（10 MB），framework 内 `shinki_emu_query` 导出、`@rpath/siglus_rs.framework/siglus_rs` 正确 |
+| 排障记录 | 首次失败是 `python3 -c` 取 `cargo.jsonl` 时的瞬时错误（同命令重跑即过）；`[DSH-PATCH-E1]`（py3.9 降级）与 `[DSH-PATCH-E2]`（iOS 交叉白名单）是真正的两道门 |
+| 设备侧 framework 复核 | krkr2 / siglus_rs / ethornell_rs / rfvp / sena_rs 五个全部 `arm64` + `shinki_emu_query` 导出，IPA 里也都在（`LC_CODE_SIGNATURE` 全绿） |
+| 模拟器版 | 新增 `[DSH-PATCH-E3]`：`build_shinki_rust_engine_ios.sh` 支持 `LILAS_ENGINE_TARGET=x86_64-apple-ios`，产物落到 `ios/Vendor/SimFrameworks`、asset 名 `*-ios-sim-x86_64.tar.gz`、Info.plist 平台切 `iPhoneSimulator`；驱动脚本 `~/sim_engines.sh` 顺序编 ethornell → fvp → softpal → siglus |
