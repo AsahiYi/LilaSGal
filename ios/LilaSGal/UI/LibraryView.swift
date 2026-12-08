@@ -172,7 +172,7 @@ struct LibraryView: View {
                 }
             }
             .orientationLockedFullScreenCover(item: $activeGameForPlay) { item in
-                PlayerContainerView(game: item, store: store)
+                PlayerContainerView(game: item, store: store, adoptedSession: GameSessionKeeper.shared.peek(key: "\(item.id)|\(item.title)"))
             }
             .onAppear {
                 if heroSelectionID == nil {

@@ -224,6 +224,15 @@ struct MinimalGestureCaptureView: UIViewRepresentable {
 struct PlayerContainerView: View {
     let game: GameItem
     @ObservedObject var store: GameLibraryStore
+    // [DSH-KEEPALIVE] session handed over from the previous (paused) play-through, if any
+    private let adoptedSession: ShinkiEngineSession?
+
+    init(game: GameItem, store: GameLibraryStore, adoptedSession: ShinkiEngineSession? = nil) {
+        self.game = game
+        self._store = ObservedObject(wrappedValue: store)
+        self.adoptedSession = adoptedSession
+        self._shinkiSession = StateObject(wrappedValue: adoptedSession ?? ShinkiEngineSession())
+    }
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
@@ -408,12 +417,18 @@ struct PlayerContainerView: View {
                     cleanStaleLilaSStartupStubIfNeeded(at: resolved.url)
                 }
             }
+            // [DSH-KEEPALIVE] reuse a paused session for the same game instead of re-initialising
+            adoptKeptSessionIfAvailable()
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
             AppOrientationController.restoreLibraryOrientation()
             let elapsed = Int(Date().timeIntervalSince(sessionStartDate))
             store.recordPlayDuration(elapsed, for: game)
+            // [DSH-KEEPALIVE] a running session is kept alive; teardown happens in GameSessionKeeper.drop()
+            if keepSessionForLater() {
+                return
+            }
             let releaseScope = stopScopeHandler
             stopScopeHandler = nil
             shinkiSession.stop {
@@ -646,6 +661,28 @@ struct PlayerContainerView: View {
             encoding: game.encoding,
             customFontPath: store.resolvedFontPath(for: game)
         )
+    }
+
+    // [DSH-KEEPALIVE] identity of the session that may survive a return to the library
+    // [DSH-KEEPALIVE] stable key: same game => same session may be resumed
+    private var sessionKeepKey: String {
+        "\(game.id)|\(game.title)"
+    }
+
+    private func adoptKeptSessionIfAvailable() {
+        guard adoptedSession != nil else { return }
+        _ = GameSessionKeeper.shared.take(key: sessionKeepKey)
+        hasStartedEngine = true
+        shinkiSession.setPaused(false)
+        LaunchDiagnostics.log("[DSH-KEEPALIVE] adopted session for \(game.title)")
+    }
+
+    private func keepSessionForLater() -> Bool {
+        guard usesLiveShinkiCore, shinkiSession.phase == .running else { return false }
+        shinkiSession.setPaused(true)
+        GameSessionKeeper.shared.keep(session: shinkiSession, key: sessionKeepKey, releaseScope: stopScopeHandler)
+        stopScopeHandler = nil
+        return true
     }
 
     @ViewBuilder
