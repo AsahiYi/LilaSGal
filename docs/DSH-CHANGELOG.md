@@ -677,3 +677,33 @@ be 9b 4e a6 00 00 00 00 00  78 da   ← 我按 flag(1)+size(8) 解析时，size 
 `78 da` 是 zlib 流头，说明**第一个 chunk 的 payload 是 zlib**、payload 起点在 `78`。也就是说 chunk 头不是「1 + 8」这种朴素切分——需要按引擎 `tTVPArchive` 的实际实现（`StorageImpl.cpp` 里 `tTVPXP3Archive` 的 `ParseArchive`）逐个字段核对。**下一步就是照那个函数把字节布局抄下来**，再改 `xp3dump2.py`。
 
 **已交付的工具**：`research/tools/xp3dump2.py`（本轮的解析器骨架：先扫 chunk 找 `Index`、再按索引解压导出；当前卡在上面这个字段布局上）。
+
+### D41 · 🎉 XP3 解包打通：46976 个文件全可导出（2026-12-09 18:2x）
+
+**照着引擎自己的解析器抄出来的布局**（`cpp/core/archive/xp3/XP3Archive.cpp` 的 `Init()` / `FindChunk()`）：
+
+```
+0..10    magic "XP3\r\n \n\x1a\x8bg\x01"
+11..18   index_offset (u64 LE)      ← 关键：这里不是 chunk 头，是索引位置！
+at index_offset: flag(1) [+ comp_size(u64) + raw_size(u64) 当压缩] + index data
+index data = 若干 chunk: tag(4) + size(u64 LE) + payload
+  'File' chunk 内含：
+    'info': flags(u32) orgSize(u64) arcSize(u64) nameLen(i16) name(UTF-16LE)
+    'segm': N × 28 字节: flags(u32) start(u64) orgSize(u64) arcSize(u64)
+```
+
+工具：`tools/xp3dump4.py`
+
+```bash
+python3 tools/xp3dump4.py data.xp3 --list 20          # 46976 条
+python3 tools/xp3dump4.py data.xp3 out/ 'Initialize.tjs' 'Menus.tjs'
+```
+
+**实解结果**：`data.xp3` → **46,976 个条目**全部可读；`patch.xp3` → 1,155 个（场景/影片）。
+拿到 `system/Initialize.tjs`、`system/Menus.tjs`、`system/MainWindow.tjs`、`sysscn/Override.tjs`、`main/Config.tjs` 等。
+
+**新发现**：这些 `.tjs` 是**编译过的 TJS2 字节码**（文件头 `TJS2100…DATA…OBJS…`），不是源码文本——所以 grep 不到 `debugWindowEnabled`，但字节码里能看到字符串表（`getArgument` / `-debugwin` / `inXP3archivePacked` / `convertMode` / `debugWindowEnabled`）。
+
+**下一步**：反编译这些字节码（krkrz 生态里有 TJS2 反编译器；或者用引擎自带的 `-dump` 能力/我们自己写个 tjs2 反汇编器），拿到 `Initialize.tjs` 的可读逻辑，定位第二次会话为什么会写只读属性。
+
+**说明**：PackinOne 已确认只是插件壳（D40），所以**没有加密层**，纯粹是我们之前把 chunk 头解析错了。
