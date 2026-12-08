@@ -137,6 +137,21 @@ private enum ShinkiCoreLoader {
         return String(decoding: buf, as: UTF8.self)
     }
 
+    /// [DSH-PATCH-25 20261208 · DSH/苏苏]
+    /// teardown 失败后 native 的 `runtime_poisoned` 会被永久置位，之后 open() 恒返回
+    /// KRKR_PREVIOUS_TEARDOWN_FAILED（status=3），只能重启 App 才能再开游戏。
+    /// 该标志是 framework 内的 static，Swift 无法直接清零 —— 卸载 framework，让下一次
+    /// dlopen 重新初始化静态区，等价一次「软重启」。只在失败路径调用，正常路径零代价。
+    static func evictAll() {
+        lock.lock(); defer { lock.unlock() }
+        guard !loaded.isEmpty else { return }
+        for (name, core) in loaded {
+            LaunchDiagnostics.log("[DSH-PATCH-25] evict resident core: \(name)")
+            dlclose(core.dlHandle)
+        }
+        loaded.removeAll()
+    }
+
     static func load(frameworkName: String, binaryURL: URL) throws -> LoadedShinkiCore {
         lock.lock()
         defer { lock.unlock() }
@@ -1075,6 +1090,9 @@ final class ShinkiEngineSession: ObservableObject {
                 } else {
                     let closeMsg = formatShinkiError(err, status: closeStatus)
                     LaunchDiagnostics.log("close() FAILED status=\(closeStatus) msg=\(closeMsg)")
+                    // [DSH-PATCH-25 20261208] 见 ShinkiCoreLoader.evictAll() 注释：
+                    // teardown 失败会永久毒化 framework 内的 runtime_poisoned，这里卸载常驻 core 以解除。
+                    ShinkiCoreLoader.evictAll()
                 }
             }
             if let rawPtr {

@@ -3143,7 +3143,40 @@ bool MobileFileBackend::Exists(const ttstr &path) {
         ),
     ],
 )
+
+# 24. [DSH-PATCH-24 20261208 · DSH/苏苏] GraphicsLoaderIntf.cpp: iOS 图形缓存上限 512MB → 192MB
+#     桌面默认 512MB 的 TVPGraphicCacheLimit 在 iPhone/LiveContainer 上会把切景峰值推到 ~1.0GB
+#     （Neon 模拟器实测 physFootprint 1001.9MB），长局/快进易被 Jetsam 静默杀。
+#     192MB 约合 24 张 1080p 原图，可把峰值压到 ~600MB 以内；非 iOS 平台行为保持不变。
+#     回滚：删除本段（第 24 段）后重新构建 krkr2 即可恢复 512MB。
+patch_one(
+    "cpp/core/visual/GraphicsLoaderIntf.cpp",
+    [
+        (
+            "iOS: cap TVPGraphicCacheLimit at 192MB",
+            """    if(TVPGraphicCacheLimit > 512 * 1024 * 1024) // max for 512M
+        TVPGraphicCacheLimit = 512 * 1024 * 1024;""",
+            """#ifdef TVP_PLATFORM_IOS
+    // [DSH-PATCH-24] iPhone / LiveContainer: 桌面 512MB 缓存在 iOS 上峰值过高，收紧到 192MB。
+    // 192MB ≈ 24 张 1080p 原图，切景峰值压到 ~600MB 以内；非 iOS 分支保持原行为。
+    if(TVPGraphicCacheLimit > 192 * 1024 * 1024)
+        TVPGraphicCacheLimit = 192 * 1024 * 1024;
+#else
+    if(TVPGraphicCacheLimit > 512 * 1024 * 1024) // max for 512M
+        TVPGraphicCacheLimit = 512 * 1024 * 1024;
+#endif""",
+        ),
+    ],
+)
 PY
+
+# [DSH-PATCH-24 20261208] TVPAddLog 在 iOS 嵌入式构建里是空宏（字符串不会进二进制），
+# 因此门禁改为「源码级断言」：patch 后必须能在源文件里看到 192MB 常量。
+if ! grep -q "192 \* 1024 \* 1024" "${SRC_DIR}/cpp/core/visual/GraphicsLoaderIntf.cpp"; then
+  echo "::error::[DSH-PATCH-24] GraphicsLoaderIntf.cpp does not contain the 192MB cap" >&2
+  exit 1
+fi
+echo "[krkr2] Verified DSH-PATCH-24 source cap: 192MB (iOS branch)"
 
 echo "[krkr2] Patching vcpkg cocos2dx port so Director::~Director() does not call exit(0) on embedded iOS..."
 python3 - "${SRC_DIR}/vcpkg/ports/cocos2dx" << 'PY'
