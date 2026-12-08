@@ -240,6 +240,9 @@ struct PlayerContainerView: View {
     @State private var stopScopeHandler: (() -> Void)?
     @State private var lastGestureHint: String = "三指轻点呼出菜单"
     @State private var hasStartedEngine = false
+    #if targetEnvironment(simulator)
+    @State private var hasScheduledSimScript = false
+    #endif
 
     private var orientationPreference: PlayerOrientationPreference {
         PlayerOrientationPreference(rawValue: orientationPrefRaw) ?? .landscape
@@ -269,6 +272,9 @@ struct PlayerContainerView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
+            OrientationLifecycleHost(preference: orientationPreference)
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
 
             if let rootURL = resolvedRootURL {
                 playerSurface(rootURL: rootURL)
@@ -423,6 +429,24 @@ struct PlayerContainerView: View {
                 shinkiSession.setPaused(showing)
             }
         }
+        #if targetEnvironment(simulator)
+        .onChange(of: shinkiSession.phase) { _, newPhase in
+            if newPhase == .running && !hasScheduledSimScript {
+                hasScheduledSimScript = true
+                runSimulatorAutoScriptIfConfigured()
+            }
+        }
+        .onChange(of: shinkiSession.activeModal?.id) { _, _ in
+            if ProcessInfo.processInfo.environment["LILAS_SIM_AUTO_MODAL"] == "1",
+               let modal = shinkiSession.activeModal,
+               let first = modal.buttons.first {
+                LaunchDiagnostics.log("[SimAuto] auto-answering modal id=\(modal.id) title=\(modal.title) btn=\(first.label)")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    shinkiSession.answerModal(buttonId: first.id)
+                }
+            }
+        }
+        #endif
         .alert(
             shinkiSession.activeModal?.title ?? "游戏提示",
             isPresented: Binding(
@@ -645,6 +669,85 @@ struct PlayerContainerView: View {
     private func mappedPixel(_ pt: CGPoint, in viewSize: CGSize) -> CGPoint? {
         metalRenderer?.mapViewPointToFramePixel(pt, in: viewSize)
     }
+
+    #if targetEnvironment(simulator)
+    private func runSimulatorAutoScriptIfConfigured() {
+        let env = ProcessInfo.processInfo.environment
+        let script = env["LILAS_SIM_AUTO_SCRIPT"] ?? ""
+        let autoGame = env["LILAS_SIM_AUTO_GAME"] ?? ""
+        guard !script.isEmpty || !autoGame.isEmpty else { return }
+
+        let session = shinkiSession
+        let renderer = metalRenderer
+        Task { @MainActor in
+            let mb0 = LaunchDiagnostics.currentMemoryFootprintMB()
+            let src0 = renderer?.sourceSize ?? session.rasterSize
+            LaunchDiagnostics.log(String(format: "[SimAuto] started source=%dx%d physFootprint=%.1f MB script=%@", Int(src0.width), Int(src0.height), mb0, script))
+            guard !script.isEmpty else { return }
+
+            let steps = script.split(separator: ";").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            for rawStep in steps {
+                let parts = rawStep.split(separator: ":").map(String.init)
+                guard let cmd = parts.first else { continue }
+                switch cmd {
+                case "click":
+                    guard parts.count >= 4,
+                          let delay = Double(parts[1]),
+                          let nx = Double(parts[2]),
+                          let ny = Double(parts[3]) else { continue }
+                    if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+                    let sz = (renderer?.sourceSize.width ?? 0) > 0 ? renderer!.sourceSize : (session.rasterSize.width > 0 ? session.rasterSize : CGSize(width: 1280, height: 720))
+                    let fp = CGPoint(x: nx * sz.width, y: ny * sz.height)
+                    renderer?.wakeHighRefreshRate()
+                    session.sendPointerMove(framePixel: fp)
+                    session.sendPointerButton(framePixel: fp, secondary: false, pressed: true)
+                    try? await Task.sleep(nanoseconds: 55_000_000)
+                    session.sendPointerMove(framePixel: fp)
+                    session.sendPointerButton(framePixel: fp, secondary: false, pressed: false)
+                    let mb = LaunchDiagnostics.currentMemoryFootprintMB()
+                    LaunchDiagnostics.log(String(format: "[SimAuto] click (%.3f,%.3f)->(%d,%d) physFootprint=%.1f MB", nx, ny, Int(fp.x), Int(fp.y), mb))
+
+                case "burst":
+                    guard parts.count >= 6,
+                          let delay = Double(parts[1]),
+                          let count = Int(parts[2]),
+                          let interval = Double(parts[3]),
+                          let nx = Double(parts[4]),
+                          let ny = Double(parts[5]) else { continue }
+                    if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+                    for i in 1...max(1, count) {
+                        let sz = (renderer?.sourceSize.width ?? 0) > 0 ? renderer!.sourceSize : (session.rasterSize.width > 0 ? session.rasterSize : CGSize(width: 1280, height: 720))
+                        let fp = CGPoint(x: nx * sz.width, y: ny * sz.height)
+                        renderer?.wakeHighRefreshRate()
+                        session.sendPointerMove(framePixel: fp)
+                        session.sendPointerButton(framePixel: fp, secondary: false, pressed: true)
+                        try? await Task.sleep(nanoseconds: 45_000_000)
+                        session.sendPointerButton(framePixel: fp, secondary: false, pressed: false)
+                        if i == 1 || i == count || i % 10 == 0 {
+                            let mb = LaunchDiagnostics.currentMemoryFootprintMB()
+                            LaunchDiagnostics.log(String(format: "[SimAuto] burst %d/%d physFootprint=%.1f MB", i, count, mb))
+                        }
+                        if interval > 0.045 {
+                            try? await Task.sleep(nanoseconds: UInt64((interval - 0.045) * 1_000_000_000))
+                        }
+                    }
+
+                case "logmem":
+                    guard parts.count >= 3, let delay = Double(parts[1]) else { continue }
+                    if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+                    let mb = LaunchDiagnostics.currentMemoryFootprintMB()
+                    let sz = renderer?.sourceSize ?? session.rasterSize
+                    LaunchDiagnostics.log(String(format: "[SimAuto] mem(%@) source=%dx%d physFootprint=%.1f MB", parts[2], Int(sz.width), Int(sz.height), mb))
+
+                default:
+                    break
+                }
+            }
+            let mbEnd = LaunchDiagnostics.currentMemoryFootprintMB()
+            LaunchDiagnostics.log(String(format: "[SimAuto] done physFootprint=%.1f MB", mbEnd))
+        }
+    }
+    #endif
 
     /// `krkr2.framework` natively mounts `data.xp3` when no loose `startup.tjs` is present.
     /// If an earlier dev build wrote LilaSGal's auto-generated stub next to `data.xp3`,

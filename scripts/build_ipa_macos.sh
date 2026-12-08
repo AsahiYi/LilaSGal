@@ -106,7 +106,8 @@ if [[ "${MODE}" == "device" ]]; then
   echo "SUCCESS: ${IPA_PATH}"
 
 elif [[ "${MODE}" == "simulator" ]]; then
-  echo "[3/4] Compiling iOS Simulator Debug .app..."
+  SIM_ARCH="${LILAS_SIM_ARCH:-$(uname -m)}"
+  echo "[3/4] Compiling iOS Simulator Debug .app (arch=${SIM_ARCH})..."
   run_xcodebuild \
     -project "${IOS_DIR}/LilaSGal.xcodeproj" \
     -scheme LilaSGal \
@@ -114,11 +115,35 @@ elif [[ "${MODE}" == "simulator" ]]; then
     -sdk iphonesimulator \
     -destination "generic/platform=iOS Simulator" \
     -derivedDataPath "${BUILD_DIR}/DerivedData" \
+    ARCHS="${SIM_ARCH}" \
+    ONLY_ACTIVE_ARCH=YES \
     CODE_SIGNING_ALLOWED=NO \
     CODE_SIGNING_REQUIRED=NO \
     build
 
   APP_PATH="${BUILD_DIR}/DerivedData/Build/Products/Debug-iphonesimulator/LilaSGal.app"
+  if [[ ! -d "${APP_PATH}" ]]; then
+    echo "Expected simulator app bundle not found at ${APP_PATH}" >&2
+    exit 1
+  fi
+
+  SIM_FW_SRC_DIR="${IOS_DIR}/Vendor/SimFrameworks"
+  if [[ -d "${SIM_FW_SRC_DIR}" ]]; then
+    shopt -s nullglob
+    SIM_FW_LIST=("${SIM_FW_SRC_DIR}"/*.framework)
+    shopt -u nullglob
+    if [[ "${#SIM_FW_LIST[@]}" -gt 0 ]]; then
+      mkdir -p "${APP_PATH}/Frameworks"
+      for fw in "${SIM_FW_LIST[@]}"; do
+        fw_name="$(basename "${fw}")"
+        echo "  Embedding Simulator ${fw_name} into LilaSGal.app/Frameworks/"
+        rm -rf "${APP_PATH}/Frameworks/${fw_name}"
+        cp -R "${fw}" "${APP_PATH}/Frameworks/"
+        codesign --force --timestamp=none --sign - "${APP_PATH}/Frameworks/${fw_name}"
+      done
+    fi
+  fi
+  codesign --force --timestamp=none --sign - "${APP_PATH}"
   echo "[4/4] Simulator bundle ready: ${APP_PATH}"
 else
   echo "Unknown mode: ${MODE} (expected: device | simulator)" >&2

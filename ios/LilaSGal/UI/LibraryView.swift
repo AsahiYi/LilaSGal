@@ -171,7 +171,7 @@ struct LibraryView: View {
                     }
                 }
             }
-            .fullScreenCover(item: $activeGameForPlay) { item in
+            .orientationLockedFullScreenCover(item: $activeGameForPlay) { item in
                 PlayerContainerView(game: item, store: store)
             }
             .onAppear {
@@ -182,6 +182,22 @@ struct LibraryView: View {
                 if LaunchDiagnostics.consumePreviousCrashSummary() != nil {
                     store.showToast("检测到上次启动异常中断，可在「设置 → 诊断日志」查看并复制原因")
                 }
+                #if targetEnvironment(simulator)
+                if activeGameForPlay == nil,
+                   let autoTitle = ProcessInfo.processInfo.environment["LILAS_SIM_AUTO_GAME"],
+                   !autoTitle.isEmpty {
+                    store.refreshManagedDocumentsGames()
+                    let target = store.games.first(where: { $0.title.localizedCaseInsensitiveContains(autoTitle) })
+                        ?? store.games.first
+                    if let target {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                            if activeGameForPlay == nil {
+                                activeGameForPlay = target
+                            }
+                        }
+                    }
+                }
+                #endif
             }
             .onChange(of: heroSelectionID) { _, _ in
                 syncAmbientColorWithHero()

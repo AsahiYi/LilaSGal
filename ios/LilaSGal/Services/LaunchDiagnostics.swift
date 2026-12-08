@@ -80,6 +80,27 @@ enum LaunchDiagnostics {
             action.sa_flags = SA_RESETHAND
             sigaction(sig, &action, nil)
         }
+
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            let mb = LaunchDiagnostics.currentMemoryFootprintMB()
+            LaunchDiagnostics.log(String(format: "[WARN][MEM] iOS MemoryWarning received! physFootprint=%.1f MB", mb))
+        }
+    }
+
+    static func currentMemoryFootprintMB() -> Double {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size) / 4
+        let kr: kern_return_t = withUnsafeMutablePointer(to: &info) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), intPtr, &count)
+            }
+        }
+        guard kr == KERN_SUCCESS else { return -1.0 }
+        return Double(info.phys_footprint) / (1024.0 * 1024.0)
     }
 
     static func beginLaunchSession(gameTitle: String, engineId: String, frameworkName: String, gamePath: String) {

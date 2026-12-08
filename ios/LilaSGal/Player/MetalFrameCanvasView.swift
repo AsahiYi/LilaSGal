@@ -189,6 +189,10 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate {
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
         let scale = view.window?.screen.scale ?? UIScreen.main.scale
+        if abs(view.contentScaleFactor - scale) > 0.01 {
+            view.contentScaleFactor = scale
+        }
+        LaunchDiagnostics.log("[Metal] drawableResize \(Int(size.width))x\(Int(size.height)) scale=\(scale) bounds=\(Int(view.bounds.width))x\(Int(view.bounds.height))")
         onDrawableResize?(size, scale)
     }
 
@@ -268,6 +272,8 @@ struct MetalFrameCanvasView: UIViewRepresentable {
         let view = MTKView()
         view.backgroundColor = .black
         view.isUserInteractionEnabled = false
+        view.autoResizeDrawable = true
+        view.contentScaleFactor = UIScreen.main.scale
         if let renderer = MetalFrameRenderer(mtkView: view) {
             renderer.aspectFill = aspectFill
             renderer.onFrameTick = onFrameTick
@@ -286,6 +292,10 @@ struct MetalFrameCanvasView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: MTKView, context: Context) {
+        let scale = uiView.window?.screen.scale ?? UIScreen.main.scale
+        if abs(uiView.contentScaleFactor - scale) > 0.01 {
+            uiView.contentScaleFactor = scale
+        }
         context.coordinator.renderer?.aspectFill = aspectFill
         context.coordinator.renderer?.onFrameTick = onFrameTick
         context.coordinator.renderer?.onDrawableResize = onDrawableResize

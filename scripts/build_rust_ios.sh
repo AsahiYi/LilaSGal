@@ -4,8 +4,8 @@ set -euo pipefail
 # Build Rust `lilas-core` static libraries and package `ios/Vendor/LilaSCore.xcframework`.
 # Usage:
 #   ./scripts/build_rust_ios.sh device     # arm64 iOS device only (fastest for IPA)
-#   ./scripts/build_rust_ios.sh simulator  # arm64 iOS simulator only
-#   ./scripts/build_rust_ios.sh both       # device + simulator universal XCFramework
+#   ./scripts/build_rust_ios.sh simulator  # host-arch iOS simulator only (x86_64 on Intel, arm64 on Apple Silicon)
+#   ./scripts/build_rust_ios.sh both       # device + host-arch simulator XCFramework
 
 MODE="${1:-device}"
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -31,11 +31,17 @@ if [[ "${MODE}" == "device" || "${MODE}" == "both" ]]; then
 fi
 
 if [[ "${MODE}" == "simulator" || "${MODE}" == "both" ]]; then
-  echo "[lilas-core] Building aarch64-apple-ios-sim (release)..."
-  rustup target add aarch64-apple-ios-sim >/dev/null 2>&1 || true
-  cargo build --manifest-path "${RUST_DIR}/Cargo.toml" --release --target aarch64-apple-ios-sim -p lilas-core
+  SIM_ARCH="${LILAS_SIM_ARCH:-$(uname -m)}"
+  if [[ "${SIM_ARCH}" == "x86_64" ]]; then
+    SIM_TARGET="x86_64-apple-ios"
+  else
+    SIM_TARGET="aarch64-apple-ios-sim"
+  fi
+  echo "[lilas-core] Building ${SIM_TARGET} (release)..."
+  rustup target add "${SIM_TARGET}" >/dev/null 2>&1 || true
+  cargo build --manifest-path "${RUST_DIR}/Cargo.toml" --release --target "${SIM_TARGET}" -p lilas-core
   XCF_ARGS+=(
-    -library "${RUST_DIR}/target/aarch64-apple-ios-sim/release/liblilas_core.a"
+    -library "${RUST_DIR}/target/${SIM_TARGET}/release/liblilas_core.a"
     -headers "${HEADERS_DIR}"
   )
 fi

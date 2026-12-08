@@ -1,21 +1,53 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build compliant BSD/MIT KiriKiri2 (`krkr2.framework`) for iOS arm64 from pinned
+# Build compliant BSD/MIT KiriKiri2 (`krkr2.framework`) for iOS device or simulator from pinned
 # `engines/manifest.json` entry (Project-Shinkirou/krkr2, zero GPL, zero FMOD).
 #
+# Usage:
+#   ./scripts/build_krkr2_ios.sh                        # default: aarch64-apple-ios (device)
+#   ./scripts/build_krkr2_ios.sh x86_64-apple-ios       # Intel macOS iOS Simulator
+#   ./scripts/build_krkr2_ios.sh aarch64-apple-ios-sim  # Apple Silicon iOS Simulator
+#
 # Output:
-#   - ios/Vendor/Frameworks/krkr2.framework/
-#   - out/engines/krkr2-ios-arm64.tar.gz (+ .sha256)
+#   - Device:    ios/Vendor/Frameworks/krkr2.framework/ & out/engines/krkr2-ios-arm64.tar.gz
+#   - Simulator: ios/Vendor/SimFrameworks/krkr2.framework/ & out/engines/krkr2-ios-sim-<arch>.tar.gz
+
+KRKR2_TARGET="${1:-aarch64-apple-ios}"
+case "${KRKR2_TARGET}" in
+  aarch64-apple-ios)
+    IS_SIMULATOR=0
+    SUPPORTED_PLATFORM="iPhoneOS"
+    SIM_ARCHIVE_NAME=""
+    ;;
+  x86_64-apple-ios)
+    IS_SIMULATOR=1
+    SUPPORTED_PLATFORM="iPhoneSimulator"
+    SIM_ARCHIVE_NAME="krkr2-ios-sim-x86_64.tar.gz"
+    ;;
+  aarch64-apple-ios-sim)
+    IS_SIMULATOR=1
+    SUPPORTED_PLATFORM="iPhoneSimulator"
+    SIM_ARCHIVE_NAME="krkr2-ios-sim-arm64.tar.gz"
+    ;;
+  *)
+    echo "Unsupported KRKR2_TARGET: ${KRKR2_TARGET} (expected: aarch64-apple-ios | x86_64-apple-ios | aarch64-apple-ios-sim)" >&2
+    exit 1
+    ;;
+esac
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 MANIFEST="${ROOT_DIR}/engines/manifest.json"
 WORK_DIR="${LILAS_ENGINE_WORK_DIR:-${ROOT_DIR}/build/engines/krkr2}"
 SRC_DIR="${WORK_DIR}/src"
 UPSTREAM_SRC_DIR="${WORK_DIR}/upstream_src"
-REPORT_DIR="${WORK_DIR}/report"
+REPORT_DIR="${WORK_DIR}/report-${KRKR2_TARGET}"
 OUT_ENGINES_DIR="${ROOT_DIR}/out/engines"
-VENDOR_FW_DIR="${ROOT_DIR}/ios/Vendor/Frameworks"
+if [[ "${IS_SIMULATOR}" -eq 1 ]]; then
+  VENDOR_FW_DIR="${ROOT_DIR}/ios/Vendor/SimFrameworks"
+else
+  VENDOR_FW_DIR="${ROOT_DIR}/ios/Vendor/Frameworks"
+fi
 
 mkdir -p "${WORK_DIR}" "${OUT_ENGINES_DIR}" "${VENDOR_FW_DIR}"
 
@@ -26,6 +58,11 @@ e = next(x for x in m["engines"] if x["id"] == "krkr")
 print(e["repo"], e["commit"], e["upstream_repo"], e["upstream_sync_commit"], e["asset_name"])
 ' "${MANIFEST}")
 
+if [[ -n "${SIM_ARCHIVE_NAME}" ]]; then
+  ASSET_NAME="${SIM_ARCHIVE_NAME}"
+fi
+
+echo "[krkr2] Target:        ${KRKR2_TARGET} (${SUPPORTED_PLATFORM})"
 echo "[krkr2] Repo:          ${REPO}"
 echo "[krkr2] Commit:        ${COMMIT}"
 echo "[krkr2] Upstream sync: ${UPSTREAM_REPO} @ ${UPSTREAM_SYNC_COMMIT}"
@@ -211,7 +248,7 @@ TVP_DEFINE_LOG_CATEGORY(Engine, "engine");
 TVP_DEFINE_LOG_CATEGORY(Exception, "exception");
 
 #endif
-''', encoding="utf-8", newline="\n")
+''', encoding="utf-8")
 print("[krkr2] Installed header-only cpp/core/log/TVPLog.h shim OK.")
 
 # 2. Sync KAGParserEx (adds taglist, ParamMacros, MultiLineTagEnabled — fixes KAGEx silent black screen)
@@ -224,7 +261,7 @@ for old_inc, new_inc in [
     if kag_cpp.count(old_inc) != 1:
         raise SystemExit(f"KAGParserEx.cpp: expected 1 match for {old_inc}, got {kag_cpp.count(old_inc)}")
     kag_cpp = kag_cpp.replace(old_inc, new_inc, 1)
-(src / "cpp/core/base/KAGParser.cpp").write_text(kag_cpp, encoding="utf-8", newline="\n")
+(src / "cpp/core/base/KAGParser.cpp").write_text(kag_cpp, encoding="utf-8")
 print("[krkr2] Synced KAGParserEx (taglist + ParamMacros + MultiLineTagEnabled) into cpp/core/base/KAGParser.* OK.")
 
 # 3. Sync motionplayer sources (keeping Shinki's PUBLIC main.cpp CMakeLists layout!)
@@ -244,7 +281,7 @@ mp_add = (
 )
 if mp_txt.count(mp_anchor) != 1:
     raise SystemExit(f"motionplayer/CMakeLists.txt: expected 1 RuntimeSupport.cpp anchor, got {mp_txt.count(mp_anchor)}")
-mp_cmake.write_text(mp_txt.replace(mp_anchor, mp_add, 1), encoding="utf-8", newline="\n")
+mp_cmake.write_text(mp_txt.replace(mp_anchor, mp_add, 1), encoding="utf-8")
 print(f"[krkr2] Synced {mp_count} motionplayer source files + BlinkControl/PhysicsControl/BezierPatch CMake entries OK.")
 
 # 4. Sync psbfile sources (keeping Shinki's CMakeLists.txt)
@@ -958,7 +995,7 @@ NCB_ATTACH_CLASS(ScriptsJson, Scripts) {
     RawCallback("saveJSON", &ScriptsJson::saveJSON, TJS_STATICMEMBER);
     RawCallback("toJSONString", &ScriptsJson::toJSONString, TJS_STATICMEMBER);
 }
-''', encoding="utf-8", newline="\n")
+''', encoding="utf-8")
 print("[krkr2] Wrote clean-room zero-dependency cpp/plugins/json/jsonPlugin.cpp OK.")
 
 # 7. Patch cpp/plugins/CMakeLists.txt to compile & force-load all 7 new plugins (PUBLIC sources)
@@ -1004,7 +1041,7 @@ for label, old, new in repls:
         raise SystemExit(f"cpp/plugins/CMakeLists.txt: expected 1 match for {label}, got {pl_txt.count(old)}")
     pl_txt = pl_txt.replace(old, new, 1)
     print(f"[krkr2] Patched cpp/plugins/CMakeLists.txt: {label}")
-pl_cmake.write_text(pl_txt, encoding="utf-8", newline="\n")
+pl_cmake.write_text(pl_txt, encoding="utf-8")
 PY
 
 echo "[krkr2] Patching shinki/static_link.rs to retain all built-in NCB plugins via -force_load on iOS..."
@@ -2580,6 +2617,532 @@ patch_one(
         ),
     ],
 )
+
+# 17. PSBValue.h:
+#     - Allow valid empty PSB arrays (count == 0 with entryLength 0..4, common in PSB v4 extra chunks).
+#     - Include exact (n, count, rawType, width, pos, size) diagnostics on malformed arrays.
+patch_one(
+    "cpp/plugins/psbfile/PSBValue.h",
+    [
+        (
+            "Allow empty PSB v4 arrays and add diagnostic details on truncated arrays",
+            """            std::uint32_t count{};
+            stream->ReadBuffer(&count, n);
+            entryLength = stream->ReadI8LE() -
+                static_cast<std::uint32_t>(PSBObjType::NumberN8);
+            if(entryLength < 1 || entryLength > 4 ||
+               stream->GetPosition() > stream->GetSize() ||
+               count >
+                   (stream->GetSize() - stream->GetPosition()) / entryLength)
+                throw std::runtime_error("Invalid or truncated PSB array");""",
+            """            std::uint32_t count{};
+            stream->ReadBuffer(&count, n);
+            const auto rawType = stream->ReadI8LE();
+            const int width = static_cast<int>(rawType) -
+                static_cast<int>(PSBObjType::NumberN8);
+            if(count == 0 && width >= 0 && width <= 4) {
+                entryLength = static_cast<std::uint8_t>(width);
+                return;
+            }
+            if(width < 1 || width > 4 ||
+               stream->GetPosition() > stream->GetSize() ||
+               count > (stream->GetSize() - stream->GetPosition()) /
+                       static_cast<std::uint32_t>(width))
+                throw std::runtime_error(fmt::format(
+                    "Invalid or truncated PSB array (n={}, count={}, rawType=0x{:02x}, width={}, pos={}, size={})",
+                    n, count, static_cast<unsigned>(rawType), width,
+                    stream->GetPosition(), stream->GetSize()));
+            entryLength = static_cast<std::uint8_t>(width);""",
+        ),
+    ],
+)
+
+# 18. D3DAdaptor.cpp:
+#     - Zero-clear newly created RGBA render textures immediately so failed motion loads
+#       never display uninitialized heap noise / TV static on screen.
+patch_one(
+    "cpp/plugins/motionplayer/D3DAdaptor.cpp",
+    [
+        (
+            "Clear newly allocated target texture immediately in ensureTargetTexture",
+            """        _targetTexture = TVPGetRenderManager()->CreateTexture2D(
+            nullptr, 0, static_cast<unsigned int>(_width),
+            static_cast<unsigned int>(_height), TVPTextureFormat::RGBA, 0);
+        return _targetTexture != nullptr;""",
+            """        _targetTexture = TVPGetRenderManager()->CreateTexture2D(
+            nullptr, 0, static_cast<unsigned int>(_width),
+            static_cast<unsigned int>(_height), TVPTextureFormat::RGBA, 0);
+        if(_targetTexture) {
+            clearTargetTexture();
+        }
+        return _targetTexture != nullptr;""",
+        ),
+    ],
+)
+
+# 19. TextStream.cpp:
+#     - Fix 5-byte simple-encrypted text header (FE FE <mode> FF FE) from zero-GPL upstream
+#       2468785842/krkr2 commit dad1cb1e (previously skipped 4 bytes, shifting UTF-16LE by 1 byte
+#       and corrupting encrypted DSP/script files into mojibake).
+#     - Also update `size = raw.size()` after stripping BOM to avoid over-reading.
+patch_one(
+    "cpp/core/base/TextStream.cpp",
+    [
+        (
+            "Include <limits> in TextStream.cpp",
+            """#include <cstdint>
+#include <uchardet.h>""",
+            """#include <cstdint>
+#include <limits>
+#include <uchardet.h>""",
+        ),
+        (
+            "Read simple-encrypted Kirikiri text from 5-byte header and refresh size after BOM erase",
+            """        auto size = static_cast<size_t>(_stream->GetSize() - ofs);
+        std::vector<std::uint8_t> raw(size);
+        _stream->ReadBuffer(raw.data(), size);
+
+        // ---------- 检查是否加密/压缩 ----------
+        if(size >= 3 && raw[0] == 0xFE && raw[1] == 0xFE) {
+            std::uint8_t m = raw[2];
+            if(m == 0 || m == 1) {
+                // 解密 UTF-16 数据
+                const auto *src =
+                    reinterpret_cast<const char16_t *>(raw.data() + 4);
+                size_t len = (size - 4) / 2;
+                _buffer.resize(len);
+                for(size_t i = 0; i < len; i++) {
+                    char16_t ch = src[i];
+                    if(m == 0) {
+                        if(ch >= 0x20)
+                            ch ^= (((ch & 0xfe) << 8) ^ 1);
+                    } else if(m == 1) {
+                        ch =
+                            ((ch & 0xaaaaaaaa) >> 1) | ((ch & 0x55555555) << 1);
+                    }
+                    _buffer[i] = ch;
+                }
+                return;
+            }""",
+            """        const auto fileSize = _stream->GetSize();
+        if(ofs > fileSize ||
+           fileSize - ofs > std::numeric_limits<size_t>::max())
+            TVPThrowExceptionMessage(TVPReadError);
+        auto size = static_cast<size_t>(fileSize - ofs);
+        if(size == 0)
+            return;
+        std::vector<std::uint8_t> raw(size);
+        _stream->ReadBuffer(raw.data(), size);
+
+        // ---------- 检查是否加密/压缩 ----------
+        if(size >= 2 && raw[0] == 0xFE && raw[1] == 0xFE) {
+            // Three-byte mode signature + 2-byte UTF-16LE BOM (0xFF 0xFE).
+            constexpr size_t headerSize = 5;
+            if(size < headerSize || raw[3] != 0xff || raw[4] != 0xfe)
+                TVPThrowExceptionMessage(TVPUnsupportedCipherMode, name);
+            std::uint8_t m = raw[2];
+            if(m == 0 || m == 1) {
+                if((size - headerSize) % 2 != 0)
+                    TVPThrowExceptionMessage(TVPUnsupportedCipherMode, name);
+                const size_t len = (size - headerSize) / 2;
+                _buffer.resize(len);
+                for(size_t i = 0; i < len; i++) {
+                    const size_t offset = headerSize + i * 2;
+                    char16_t ch = static_cast<char16_t>(
+                        raw[offset] |
+                        (static_cast<unsigned int>(raw[offset + 1]) << 8));
+                    if(m == 0) {
+                        if(ch >= 0x20)
+                            ch ^= (((ch & 0xfe) << 8) ^ 1);
+                    } else if(m == 1) {
+                        ch =
+                            ((ch & 0xaaaaaaaa) >> 1) | ((ch & 0x55555555) << 1);
+                    }
+                    _buffer[i] = ch;
+                }
+                return;
+            }""",
+        ),
+        (
+            "Update size after BOM erase in TextStream.cpp",
+            """        std::uint8_t bomSize = 0;
+        std::string encoding = checkTextEncoding(raw.data(), size, bomSize);
+        raw.erase(raw.begin(), raw.begin() + bomSize);""",
+            """        std::uint8_t bomSize = 0;
+        std::string encoding = checkTextEncoding(raw.data(), size, bomSize);
+        raw.erase(raw.begin(), raw.begin() + bomSize);
+        size = raw.size();
+        if(size == 0)
+            return;""",
+        ),
+    ],
+)
+
+# 20. FreeType.h & FreeType.cpp:
+#     - For CJK fonts whose hhea.ascender exceeds units_per_EM (e.g. bundled NotoSansCJK-Regular.ttc
+#       with unitsPerEm=1000, hhea.ascender=1160 vs OS/2 sTypoAscender=880), use OS/2 sTypoAscender
+#       so the baseline does not push glyphs downward past per-character fade layer bounds.
+patch_one(
+    "cpp/core/visual/FreeType.h",
+    [
+        (
+            "Route GetAscent and GetUnderline through GetEffectiveAscender",
+            """    [[nodiscard]] tjs_int GetAscent() const {
+        tjs_int ppem = FTFace->size->metrics.y_ppem;
+        tjs_int upe = FTFace->units_per_EM;
+        return FTFace->ascender * ppem / upe;
+    }
+    void GetUnderline(tjs_int &pos, tjs_int &thickness) const {
+        tjs_int ppem = FTFace->size->metrics.y_ppem;
+        tjs_int upe = FTFace->units_per_EM;
+        tjs_int liney = 0; // 下線の位置
+        tjs_int height = FT_PosToInt(FTFace->size->metrics.height);
+        liney = ((FTFace->ascender - FTFace->underline_position) * ppem) / upe;""",
+            """    [[nodiscard]] tjs_int GetEffectiveAscender() const;
+    [[nodiscard]] tjs_int GetAscent() const {
+        tjs_int ppem = FTFace->size->metrics.y_ppem;
+        tjs_int upe = FTFace->units_per_EM;
+        return GetEffectiveAscender() * ppem / upe;
+    }
+    void GetUnderline(tjs_int &pos, tjs_int &thickness) const {
+        tjs_int ppem = FTFace->size->metrics.y_ppem;
+        tjs_int upe = FTFace->units_per_EM;
+        tjs_int liney = 0; // 下線の位置
+        tjs_int height = FT_PosToInt(FTFace->size->metrics.height);
+        liney = ((GetEffectiveAscender() - FTFace->underline_position) * ppem) / upe;""",
+        ),
+    ],
+)
+patch_one(
+    "cpp/core/visual/FreeType.cpp",
+    [
+        (
+            "Include FT_TRUETYPE_TABLES_H in FreeType.cpp",
+            """#include <ft2build.h>
+#include FT_TRUETYPE_UNPATENTED_H""",
+            """#include <ft2build.h>
+#include FT_TRUETYPE_TABLES_H
+#include FT_TRUETYPE_UNPATENTED_H""",
+        ),
+        (
+            "Implement GetEffectiveAscender using OS/2 sTypoAscender when hhea.ascender > units_per_EM",
+            """void tFreeTypeFace::SetHeight(int height) {""",
+            """tjs_int tFreeTypeFace::GetEffectiveAscender() const {
+    tjs_int asc = FTFace->ascender;
+    if(asc > FTFace->units_per_EM) {
+        if(const auto *os2 = static_cast<const TT_OS2 *>(
+               FT_Get_Sfnt_Table(FTFace, FT_SFNT_OS2))) {
+            if(os2->sTypoAscender > 0 &&
+               os2->sTypoAscender <= FTFace->units_per_EM) {
+                asc = os2->sTypoAscender;
+            }
+        }
+    }
+    return asc;
+}
+//---------------------------------------------------------------------------
+
+void tFreeTypeFace::SetHeight(int height) {""",
+        ),
+        (
+            "Use GetAscent() in GetGlyphFromCharcode",
+            """        int baseline = (int)(FTFace->ascender) * FTFace->size->metrics.y_ppem /
+            FTFace->units_per_EM;""",
+            """        int baseline = GetAscent();""",
+        ),
+        (
+            "Use GetAscent() in GetGlyphRectFromCharcode",
+            """    int baseline = (int)(FTFace->ascender) * FTFace->size->metrics.y_ppem /
+        FTFace->units_per_EM;""",
+            """    int baseline = GetAscent();""",
+        ),
+    ],
+)
+
+# 21. StorageIntf.cpp:
+#     - Short-circuit empty path in TVPGetLocallyAccessibleName so fstat.dll Storages.deleteFile()
+#       on a non-existent backup file (where TVPGetPlacedPath returns "") returns "" instead of
+#       throwing `Not supported media type ""` and breaking KAG safeSaveStruct / saveSystemVariables.
+patch_one(
+    "cpp/core/base/StorageIntf.cpp",
+    [
+        (
+            "Guard empty path in TVPGetLocallyAccessibleName",
+            """ttstr TVPGetLocallyAccessibleName(const ttstr &name) {
+    if(TJS_strchr(name.c_str(), TVPArchiveDelimiter))
+        return TJS_W("");""",
+            """ttstr TVPGetLocallyAccessibleName(const ttstr &name) {
+    if(name.IsEmpty())
+        return TJS_W("");
+    if(TJS_strchr(name.c_str(), TVPArchiveDelimiter))
+        return TJS_W("");""",
+        ),
+    ],
+)
+
+# 22. motionplayer (PlayerRenderTargets.cpp, PrivateMotionGLL.cpp, PlayerRenderInternal.cpp):
+#     - Under software RenderManager (`mgr->IsSoftware()`), `bmAlpha` maps to `AlphaBlend`
+#       (`TVPAlphaBlend_HDA`), which holds destination alpha unchanged (0x00 on a freshly cleared
+#       D3DAdaptor RGBA texture!). When `captureCanvas` copies that texture to an `ltAlpha` Layer,
+#       every pixel has alpha == 0 and the entire motion (e.g. yuzulogo.mtn, title_bg4.mtn) is
+#       completely invisible. Switch default software blend to `bmAlphaOnAlpha` (`AlphaBlend_d` /
+#       `TVPAlphaBlend_d`), which computes proper Porter-Duff destination alpha.
+#     - Also ensure `ensureSharedD3DAdaptor` enables `canvasCaptureEnabled`, allow software
+#       `D3DAdaptor` rendering whenever `canvasCaptureEnabled || visible`, and log first 8 draws.
+patch_one(
+    "cpp/plugins/motionplayer/PlayerRenderTargets.cpp",
+    [
+        (
+            "Include TVPLog.h in PlayerRenderTargets.cpp",
+            """#include "RenderManager.h"
+#include "SourceCache.h\"""",
+            """#include "RenderManager.h"
+#include "SourceCache.h"
+#include "TVPLog.h\"""",
+        ),
+        (
+            "Use bmAlphaOnAlpha (AlphaBlend_d) for software D3DAdaptor compositing so destination alpha is written",
+            """        tTVPBBBltMethod softwareMethodForD3DBlend(int blendLowNibble) {
+            switch(blendLowNibble) {
+                case 1:
+                    return bmPsAdditive;
+                case 2:
+                case 5:
+                    return bmPsSubtractive;
+                case 3:
+                    return bmPsMultiplicative;
+                case 4:
+                    return bmPsScreen;
+                default:
+                    return bmAlpha;
+            }
+        }""",
+            """        tTVPBBBltMethod softwareMethodForD3DBlend(int blendLowNibble) {
+            switch(blendLowNibble) {
+                case 1:
+                    return bmPsAdditive;
+                case 2:
+                case 5:
+                    return bmPsSubtractive;
+                case 3:
+                    return bmPsMultiplicative;
+                case 4:
+                    return bmPsScreen;
+                default:
+                    return bmAlphaOnAlpha;
+            }
+        }""",
+        ),
+        (
+            "Render software D3DAdaptor target texture when canvasCaptureEnabled or visible is true",
+            """        // libkrkr2.so D3DAdaptor_renderFromPlayer @ 0x6ADE24 gates the whole
+        // GPU texture pipeline on adaptor+21 canvasCaptureEnabled.
+        if(!adaptor->getCanvasCaptureEnabled()) {
+            return true;
+        }""",
+            """        // On embedded software hosts without a native D3D child overlay window,
+        // populate the offscreen target texture whenever capture or visible is enabled.
+        if(!adaptor->getCanvasCaptureEnabled() && !adaptor->getVisible()) {
+            return true;
+        }""",
+        ),
+        (
+            "Log first 8 D3DAdaptor software/GPU render passes with alpha coverage telemetry",
+            """        for(auto &item : _runtime->preparedRenderItems) {
+            if(shouldSkipD3DRenderItemLike_0x6ADFBC(item, _preview)) {
+                continue;
+            }""",
+            """        int drawnItems = 0;
+        for(auto &item : _runtime->preparedRenderItems) {
+            if(shouldSkipD3DRenderItemLike_0x6ADFBC(item, _preview)) {
+                continue;
+            }""",
+        ),
+        (
+            "Count drawn items and log alpha coverage on first 8 D3DAdaptor renders",
+            """            if(item.meshType == 0) {
+                operateD3DAffine(method, targetTexture, targetRect, item,
+                                 sourceTexture);
+            } else if(item.meshType == 1) {
+                const auto meshPoints = tessellateBezierPatch(
+                    item.meshPoints, item.meshDivX, item.meshDivY, 0.5, 0.5);
+                operateD3DMesh(method, targetTexture, targetRect, item,
+                               sourceTexture, meshPoints);
+            } else if(item.meshType == 2) {
+                const auto meshPoints =
+                    buildOffsetMeshPoints(item.meshPoints, 0.5, 0.5);
+                operateD3DMesh(method, targetTexture, targetRect, item,
+                               sourceTexture, meshPoints);
+            }
+        }
+
+        return true;""",
+            """            if(item.meshType == 0) {
+                operateD3DAffine(method, targetTexture, targetRect, item,
+                                 sourceTexture);
+                ++drawnItems;
+            } else if(item.meshType == 1) {
+                const auto meshPoints = tessellateBezierPatch(
+                    item.meshPoints, item.meshDivX, item.meshDivY, 0.5, 0.5);
+                operateD3DMesh(method, targetTexture, targetRect, item,
+                               sourceTexture, meshPoints);
+                ++drawnItems;
+            } else if(item.meshType == 2) {
+                const auto meshPoints =
+                    buildOffsetMeshPoints(item.meshPoints, 0.5, 0.5);
+                operateD3DMesh(method, targetTexture, targetRect, item,
+                               sourceTexture, meshPoints);
+                ++drawnItems;
+            }
+        }
+
+        static int s_d3dDrawLogCount = 0;
+        if(s_d3dDrawLogCount < 8) {
+            ++s_d3dDrawLogCount;
+            int alphaNZ = 0;
+            int rgbNZ = 0;
+            int samples = 0;
+            if(const auto *base = static_cast<const std::uint8_t *>(
+                   targetTexture->GetScanLineForRead(0))) {
+                const int pitch = targetTexture->GetPitch();
+                const int tw = static_cast<int>(targetTexture->GetWidth());
+                const int th = static_cast<int>(targetTexture->GetHeight());
+                if(pitch > 0 && tw > 0 && th > 0) {
+                    for(int r = 0; r < 16; ++r) {
+                        const int y = (r * th) / 16;
+                        const auto *row = base + static_cast<size_t>(y) * pitch;
+                        for(int c = 0; c < 16; ++c) {
+                            const int x = (c * tw) / 16;
+                            const int off = x * 4;
+                            ++samples;
+                            if(row[off + 3] != 0)
+                                ++alphaNZ;
+                            if(row[off] != 0 || row[off + 1] != 0 ||
+                               row[off + 2] != 0)
+                                ++rgbNZ;
+                        }
+                    }
+                }
+            }
+            G_PluginLog.info(
+                "SHINKI_EMU_KRKR_DBG D3DAdaptor::render #{} path={} cap={} vis={} items={} drawn={} alphaNZ={}/{} rgbNZ={}/{}",
+                s_d3dDrawLogCount, motionPath,
+                adaptor->getCanvasCaptureEnabled() ? 1 : 0,
+                adaptor->getVisible() ? 1 : 0,
+                _runtime->preparedRenderItems.size(), drawnItems,
+                alphaNZ, samples, rgbNZ, samples);
+        }
+
+        return true;""",
+        ),
+    ],
+)
+patch_one(
+    "cpp/plugins/motionplayer/PrivateMotionGLL.cpp",
+    [
+        (
+            "Use bmAlphaOnAlpha (AlphaBlend_d) for software PrivateMotionGLL compositing",
+            """            case 4:
+                return bmPsScreen;
+            default:
+                return bmAlpha;
+        }
+    }
+
+    const char *
+    gpuMethodNameForPrivateMotionGLLLike_0x6DD56C(int blendLowNibble,""",
+            """            case 4:
+                return bmPsScreen;
+            default:
+                return bmAlphaOnAlpha;
+        }
+    }
+
+    const char *
+    gpuMethodNameForPrivateMotionGLLLike_0x6DD56C(int blendLowNibble,""",
+        ),
+    ],
+)
+patch_one(
+    "cpp/plugins/motionplayer/PlayerRenderInternal.cpp",
+    [
+        (
+            "Enable canvasCaptureEnabled on shared D3DAdaptor",
+            """        s_sharedAdaptor->setVisible(true);
+        return s_sharedAdaptor.get();""",
+            """        s_sharedAdaptor->setVisible(true);
+        s_sharedAdaptor->setCanvasCaptureEnabled(true);
+        return s_sharedAdaptor.get();""",
+        ),
+    ],
+)
+
+# 23. MobileFileBackend.cpp:
+#     CRITICAL iOS OOM & startup-latency fix!
+#     Upstream MobileFileBackend::Open() tried CocosFileBackend::Open() BEFORE LocalFileBackend::Open().
+#     Because CocosFileBackend::OpenRead() calls FileUtils::getDataFromFile() and copies the entire file
+#     into a tTVPMemoryStream, EVERY read open of a real local .xp3 archive (including 2.6 GB data.xp3
+#     and multi-hundred-MB voice.xp3/bgimage.xp3 across up to 8 cached archive handles) allocated 2x the
+#     entire archive in RAM and read gigabytes sequentially — causing multi-minute boot times and
+#     deterministic iOS Jetsam SIGKILL crashes mid-story during fast-forward.
+#     Prefer streaming LocalFileBackend whenever the file exists on the local filesystem, keeping
+#     CocosFileBackend strictly as fallback for bundled virtual assets.
+patch_one(
+    "cpp/core/environ/MobileFileBackend.cpp",
+    [
+        (
+            "Prefer streaming LocalFileBackend over whole-file CocosFileBackend for real local files",
+            """std::unique_ptr<tTJSBinaryStream>
+MobileFileBackend::Open(const ttstr &storageName, const ttstr &localName,
+                        tjs_uint32 flags) {
+    if((flags & TJS_BS_ACCESS_MASK) == TJS_BS_READ) {
+        if(auto stream = Cocos.Open(storageName, localName, flags))
+            return stream;
+    }
+    return Local.Open(storageName, localName, flags);
+}
+
+//---------------------------------------------------------------------------
+std::unique_ptr<tTJSBinaryStream>
+MobileFileBackend::OpenRead(const ttstr &path) {
+    if(auto stream = Cocos.OpenRead(path))
+        return stream;
+    return Local.OpenRead(path);
+}
+
+//---------------------------------------------------------------------------
+bool MobileFileBackend::Exists(const ttstr &path) {
+    return Cocos.Exists(path) || Local.Exists(path);
+}""",
+            """std::unique_ptr<tTJSBinaryStream>
+MobileFileBackend::Open(const ttstr &storageName, const ttstr &localName,
+                        tjs_uint32 flags) {
+    if((flags & TJS_BS_ACCESS_MASK) == TJS_BS_READ) {
+        if(!localName.IsEmpty() && Local.Exists(localName))
+            return Local.Open(storageName, localName, flags);
+        if(auto stream = Cocos.Open(storageName, localName, flags))
+            return stream;
+    }
+    return Local.Open(storageName, localName, flags);
+}
+
+//---------------------------------------------------------------------------
+std::unique_ptr<tTJSBinaryStream>
+MobileFileBackend::OpenRead(const ttstr &path) {
+    if(!path.IsEmpty() && Local.Exists(path))
+        return Local.OpenRead(path);
+    if(auto stream = Cocos.OpenRead(path))
+        return stream;
+    return Local.OpenRead(path);
+}
+
+//---------------------------------------------------------------------------
+bool MobileFileBackend::Exists(const ttstr &path) {
+    return (!path.IsEmpty() && Local.Exists(path)) || Cocos.Exists(path);
+}""",
+        ),
+    ],
+)
 PY
 
 echo "[krkr2] Patching vcpkg cocos2dx port so Director::~Director() does not call exit(0) on embedded iOS..."
@@ -2602,7 +3165,7 @@ patch_content = """diff --git a/cocos/base/CCDirector.cpp b/cocos/base/CCDirecto
  
  void Director::setDefaultValues(void)
 """
-patch_file.write_text(patch_content, encoding="utf-8", newline="\n")
+patch_file.write_text(patch_content, encoding="utf-8")
 
 portfile = port_dir / "portfile.cmake"
 txt = portfile.read_text(encoding="utf-8")
@@ -2636,14 +3199,14 @@ print("[krkr2] Enabled ccache in shinki/build.rs OK.")
 PY
 fi
 
-echo "[krkr2] Running upstream verified iOS arm64 build (.shinki/core-ci.py)..."
+echo "[krkr2] Running upstream verified iOS build (.shinki/core-ci.py --target ${KRKR2_TARGET})..."
 rm -rf "${REPORT_DIR}"
 mkdir -p "${REPORT_DIR}"
 
 (
   cd "${SRC_DIR}"
   python3 -B .shinki/core-ci.py \
-    --target aarch64-apple-ios \
+    --target "${KRKR2_TARGET}" \
     --mode signed-input \
     --out "${REPORT_DIR}"
 )
@@ -2685,7 +3248,7 @@ if [[ -f "${SRC_DIR}/MODIFICATIONS.md" ]]; then
   cp "${SRC_DIR}/MODIFICATIONS.md" "${FW_DIR}/MODIFICATIONS.md"
 fi
 
-cat > "${FW_DIR}/Info.plist" << 'EOF'
+cat > "${FW_DIR}/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -2710,7 +3273,7 @@ cat > "${FW_DIR}/Info.plist" << 'EOF'
     <string>16.0</string>
     <key>CFBundleSupportedPlatforms</key>
     <array>
-        <string>iPhoneOS</string>
+        <string>${SUPPORTED_PLATFORM}</string>
     </array>
 </dict>
 </plist>
@@ -2748,7 +3311,9 @@ required = [
     "taglist",
     "SHINKI_EMU_KRKR_DBG Dict::loadStruct FAIL",
     "not support psb file format version > 4",
+    "Invalid or truncated PSB array (n=",
     "SHINKI_EMU_KRKR_DBG PrimaryMouseDown",
+    "SHINKI_EMU_KRKR_DBG D3DAdaptor::render",
 ]
 missing = []
 for name in required:
