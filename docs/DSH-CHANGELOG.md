@@ -413,3 +413,36 @@ open() FAILED status=6 [SIGLUS_ENGINE] Scene.pck not found for append ""  ← �
 | 提交 | `ae9a552` 已 push |
 
 **当前 siglus 端到端还差的最后一步**：`Scene.pck`。仓库的 `siglus_scene_linker` 只吃它自己编译出的 `.dat`；`testdata/x/*.x` 是另一种容器（试探时 `scene header_size 543584120, expected 132`）。白天可以：① 用 `siglus_script_compiler` 编 `.ss` → `.dat` 再 link；或 ② 直接丢一份真 Siglus 游戏进 `Documents/Games`。
+
+### D27 · 🎉 siglus_rs 端到端跑通（模拟器）：`open() OK raster=1280x720`（2026-12-09 08:3x）
+
+第一个 krkr 之外真正跑起来的引擎。
+
+**怎么造出能跑的最小工程**（`tools/emit_siglus_probe.rs`，放进 siglus 仓库 `crates/siglus_scene_vm/tests/` 执行）：
+
+```bash
+LILAS_SIGLUS_PROBE_OUT=/tmp/LilaSiglusProbe   cargo test -p siglus_scene_vm --test emit_probe_project -- --nocapture
+# → /tmp/LilaSiglusProbe/{Scene.pck (434 B), Gameexe.dat (172 B)}
+```
+
+做法照抄仓库自己的 `tests/host_exit.rs`：用测试 fixture 里的 `Code`/`scene_chunk`/`scene_pack`/`gameexe`
+生成「start + menu 两个场景」的未压缩 `Scene.pck` 和加密的 `Gameexe.dat`。
+
+**模拟器实测（`SiglusProbe2`）**
+
+```
+EngineId: siglus | Framework: siglus_rs
+Step 1/5 dlopen … siglus_rs.framework/siglus_rs   bytes=26343056
+open() OK raster=1280x720 stride=5120 fmt=1
+wgpu: create_texture("siglus-hosted-output", 1280x720, Rgba8Unorm) + create_buffer("siglus-hosted-readback")
+[WARN] text_render: configured font "ＭＳ ゴシック" not found → fallback .../siglus_scene_vm/assets/fonts/default.ttf
+```
+
+**两个新发现**
+1. **字体资源路径指进 build 目录**（`build/engines/siglus/src/crates/.../assets/fonts/default.ttf`）→ 真机上这个路径不存在，打包时必须把 `siglus_scene_vm/assets/fonts/default.ttf` 放进 App bundle 并改查找逻辑（记作待办）。
+2. 引擎侧 `wgpu` 的 `adapter.limits()` 修复（`[DSH-PATCH-E10]`）是这次能起画面的前提。
+
+**复现步骤（含在文档里）**
+1. 造工程：上面那条 `cargo test` 命令
+2. 拷进 App 容器：`Documents/Games/SiglusProbe2/{Scene.pck, Gameexe.dat}`
+3. 启动：`SIMCTL_CHILD_LILAS_SIM_AUTO_GAME=SiglusProbe2 SIMCTL_CHILD_LILAS_SIM_RESCAN=1 xcrun simctl launch …`
