@@ -446,3 +446,18 @@ wgpu: create_texture("siglus-hosted-output", 1280x720, Rgba8Unorm) + create_buff
 1. 造工程：上面那条 `cargo test` 命令
 2. 拷进 App 容器：`Documents/Games/SiglusProbe2/{Scene.pck, Gameexe.dat}`
 3. 启动：`SIMCTL_CHILD_LILAS_SIM_AUTO_GAME=SiglusProbe2 SIMCTL_CHILD_LILAS_SIM_RESCAN=1 xcrun simctl launch …`
+
+### D28 · 更正 D27 的一个误判：siglus 的默认字体是 `include_bytes!` 内嵌，不需要额外打包（2026-12-09 08:4x）
+
+| 项 | 内容 |
+|---|---|
+| D27 里的待办「字体路径指进 build 目录，真机不存在」 | **判断错误**。`crates/siglus_scene_vm/src/text_render.rs:20` 是 `DEFAULT_FONT_BYTES = include_bytes!("../assets/fonts/default.ttf")`——字体字节已编进 dylib，运行时那条路径只是 `EMBEDDED_DEFAULT_FONT_SOURCE` 的**元信息**，不是文件读取 |
+| 结论 | siglus 真机不存在字体缺失问题，D27 的这条待办作废 |
+
+**其余引擎的合成工程可行性评估（本轮顺带看的）**
+
+| 引擎 | 仓库测试里有没有「造可运行工程」的 fixture | 判断 |
+|---|---|---|
+| fvp (rfvp) | `crates/rfvp/tests/localization_resources.rs` 只有 `Vfs::add_pack_bytes` 级别的单文件读写（`pack()` 是 5×u32 头 + 名字 + payload），没有整套脚本/场景 | 造完整工程成本高，优先用真游戏 |
+| softpal (sena) | 只有 `pal-script` / `pal-vm` 的**反汇编与操作码** fixture，没有工程级 fixture | 同上 |
+| ethornell | 没有 `tests/` 目录 | 同上 |
