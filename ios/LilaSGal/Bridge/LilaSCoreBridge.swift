@@ -9,7 +9,7 @@ enum LilaSCoreBridge {
 
     static var versionString: String {
         guard let ptr = lilas_core_version_string() else {
-            return "0.1.9 (unknown)"
+            return "0.2.0 (unknown)"
         }
         defer { lilas_string_free(ptr) }
         return String(cString: ptr)
