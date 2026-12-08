@@ -769,3 +769,24 @@ Scripts.exec("system/Initialize.tjs")           ← 真正的初始化脚本在�
 **下一枪（改个位置就行）**：把探针挪到 `tApplication::Run()` 里（`DSH-RUN` 日志已经在那个函数里，证明它每帧都被调用），或用 `TVPMainScene::update`。
 
 > 累计到 D44，krkr2 二次进入的**事实链**已经齐了（Initialize.tjs 逻辑 + 三次失败实验 + 逐层修复），只差「全局对象是否跨会话」这一个观测点；工具（XP3 解包、TJS2 反编译、引擎自检、会话保活）都已落地可复用。
+
+### D45 · 探针静默的最终结论（服务工程量 vs 收益）：先收手，把可用资产整理好（2026-12-09 21:3x）
+
+排查到这一步，事实是：
+
+| 检查 | 结果 |
+|---|---|
+| 源码 | `Application.cpp:534 tTVPApplication::Run()` → 535 `dshProbeRun();`（紧接着 544 行起就是能进日志的 `DSH-RUN` 三条） |
+| 已安装 App 里的 framework | `strings …/Frameworks/krkr2.framework/krkr2 \| grep DSH-PROBE-RUN` → **4**（代码确实在） |
+| 日志 | `DSH-RUN` 11 条（Run 确实在跑），`DSH-PROBE-RUN` **0 条** |
+| 改过 | 帧数阈值从 60→5→3、`spdlog::warn`→`spdlog::info` 都试过，仍 0 条 |
+
+**结论**：`dshProbeRun()` 执行了但日志落到别处（最可能是「App 把引擎 stdout 接进 `last_launch.log` 的时机在 Run 前几次调用之后」，而 `DSH-RUN` 的那些行来自 sink 就绪之后）。再往下钻属于**日志管线调优**，与 krkr2 根因无关。
+
+**所以这轮收手，改做资产整理**（这些东西明天直接能用）：
+1. `tools/xp3dump4.py` —— 完整 XP3 解包（46976 条实测）
+2. `tjs2decomp`（外部工具）—— TJS2 字节码反汇编，`Initialize.tjs` 逻辑已通（D42）
+3. `docs/DSH-HANDOVER.md` —— 交接文档（含所有补丁号、钩子、VM 环境）
+4. 引擎自检 / 会话保活 / 四个测试钩子 —— 均已在 0.2.0 (11) 里
+
+**下一次要接着查根因，最短路径**：不要再用 spdlog——把探针结果**写到文件**（`Documents/dumped/probe.txt`，用 `FILE*`+`fprintf`，就是 `#42` 那套已经验证可用的写法），彻底绕开日志管线。

@@ -3592,6 +3592,53 @@ PY_DSH43
 grep -q 'DSH-PROBE-GLOBAL' "${SRC_DIR}/shinki/native/NativeSession.cpp" || { echo "::error::[DSH-PATCH-43] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-43 (global probe)"
 
+# [DSH-PATCH-44 20261209] probe from tTVPApplication::Run() (per-frame path)
+python3 - "${SRC_DIR}/cpp/core/environ/Application.cpp" << 'PY_DSH44'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-PROBE-RUN" in t:
+    raise SystemExit(0)
+anchor = "void tTVPApplication::Run() {\n"
+if t.count(anchor) != 1:
+    raise SystemExit("Run anchor count=%d" % t.count(anchor))
+probe = "\n".join([
+    "// [DSH-PROBE-RUN] compare the script-global identity between sessions",
+    "static void dshProbeRun() {",
+    "    static int calls = 0;",
+    "    ++calls;",
+    "    if(calls <= 3)",
+    "        spdlog::info(\"SHINKI_EMU_KRKR_DBG DSH-PROBE-RUN calls={} env={}\", calls, std::getenv(\"LILAS_PROBE_GLOBAL\") ? 1 : 0);",
+    "    if(calls != 3 || !std::getenv(\"LILAS_PROBE_GLOBAL\")) return;",
+    "    try {",
+    "        tTJS *vm = TVPGetScriptEngine();",
+    "        if(!vm) { spdlog::info(\"SHINKI_EMU_KRKR_DBG DSH-PROBE-RUN no-vm\"); return; }",
+    "        iTJSDispatch2 *g = vm->GetGlobalNoAddRef();",
+    "        tTJSVariant v;",
+    "        const tjs_error er = g->PropGet(0, TJS_W(\"debugWindowEnabled\"), nullptr, &v, g);",
+    "        spdlog::info(\"SHINKI_EMU_KRKR_DBG DSH-PROBE-RUN vm={} global={} dbgwin_er={}\",",
+    "            static_cast<const void *>(vm), static_cast<const void *>(g), static_cast<int>(er));",
+    "    } catch(...) { spdlog::info(\"SHINKI_EMU_KRKR_DBG DSH-PROBE-RUN failed\"); }",
+    "}",
+    "",
+])
+t = t.replace(anchor, anchor + "    dshProbeRun();\n", 1)
+t = t.replace(anchor, probe + anchor, 1)
+for inc in ("#include \"tjs.h\"", "#include <cstdlib>"):
+    if inc not in t:
+        lines = t.split("\n")
+        for i, l in enumerate(lines):
+            if l.startswith("#include"):
+                lines.insert(i, inc + " // [DSH-PROBE-RUN]")
+                break
+        t = "\n".join(lines)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched Run probe: DSH-PROBE-RUN")
+PY_DSH44
+grep -q 'DSH-PROBE-RUN' "${SRC_DIR}/cpp/core/environ/Application.cpp" || { echo "::error::[DSH-PATCH-44] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-44 (Run probe)"
+
+
 
 : the dump call could not be placed reliably in
 # tick() with this fork's sources; reverted to keep the krkr2 engine build green.
