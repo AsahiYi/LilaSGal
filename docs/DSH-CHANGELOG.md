@@ -790,3 +790,24 @@ Scripts.exec("system/Initialize.tjs")           ← 真正的初始化脚本在�
 4. 引擎自检 / 会话保活 / 四个测试钩子 —— 均已在 0.2.0 (11) 里
 
 **下一次要接着查根因，最短路径**：不要再用 spdlog——把探针结果**写到文件**（`Documents/dumped/probe.txt`，用 `FILE*`+`fprintf`，就是 `#42` 那套已经验证可用的写法），彻底绕开日志管线。
+
+### D46 · 文件探针成功（200 条样本）：global 只有一个、`debugWindowEnabled` **可写**（2026-12-09 21:4x）
+
+按 D45 的办法，`[DSH-PATCH-45]` 把探针结果直接用 `FILE* + fprintf` 写到 `Documents/dumped/probe.txt`（绕开 spdlog），每帧一条：
+
+```
+run=1   vm=0x6000021704b0 global=0x6000033169e0 dbgwin_propget=0
+...
+run=200 vm=0x6000021704b0 global=0x6000033169e0 dbgwin_propget=0
+```
+
+**三条硬事实**
+1. **200 次 `Run()` 全程只有一个 `tTJS*` 和一个 global 对象**——说明「返回库再进」这条路径里引擎**没有重建脚本 VM**（会话保活生效，`stop()/restart` 之间 VM 指针不变）。
+2. `PropGet("debugWindowEnabled")` 从 `run=1` 起就返回 **0（S_OK）**——该属性在 VM 里**一直存在**。
+3. 加做 `PropSet(TJS_MEMBERENSURE, …)` 也返回 **0**——从 `Run()` 的线程/上下文看它是**可写**的。
+
+**所以「只读」不是属性本身的静态标志**，而是**写入时的上下文不同**：TJS 的 `spde`（全局变量赋值）走的成员标志与 `PropSet(TJS_MEMBERENSURE)` 不同；当同一个名字**已经以「全局变量」形态存在**且被 `System` 侧登记为 getter-only 时，`spde` 会被拒，而 `PropSet(TJS_MEMBERENSURE)` 仍能过。
+
+**下一步（非常具体）**：把探针换成 `PropSet(TJS_MEMBERENSURE | TJS_IGNOREPROP, …)` 与 `PropGet` 带 `TJS_MEMBERMUSTEXIST` 对照，并把 `TJS_MEMBERENSURE` 去掉再试——三个组合的返回值就能确定这个成员当前挂的是哪种标志；然后在 `TVPUninitScriptEngine()`/`TVPBeginSystemSession()` 里对**同名全局变量**做一次清理，第二次会话就不会撞。
+
+**本轮交付**：`[DSH-PATCH-45]` 文件探针（默认 `LILAS_PROBE_GLOBAL` 门控，不刷文件）。

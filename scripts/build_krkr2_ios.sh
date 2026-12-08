@@ -3592,51 +3592,60 @@ PY_DSH43
 grep -q 'DSH-PROBE-GLOBAL' "${SRC_DIR}/shinki/native/NativeSession.cpp" || { echo "::error::[DSH-PATCH-43] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-43 (global probe)"
 
-# [DSH-PATCH-44 20261209] probe from tTVPApplication::Run() (per-frame path)
-python3 - "${SRC_DIR}/cpp/core/environ/Application.cpp" << 'PY_DSH44'
+# [DSH-PATCH-45 20261209] file-based probe (log pipeline unreliable, see D45)
+python3 - "${SRC_DIR}/cpp/core/environ/Application.cpp" << 'PY_DSH45'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text(encoding="utf-8")
-if "DSH-PROBE-RUN" in t:
-    raise SystemExit(0)
 anchor = "void tTVPApplication::Run() {\n"
 if t.count(anchor) != 1:
     raise SystemExit("Run anchor count=%d" % t.count(anchor))
-probe = "\n".join([
-    "// [DSH-PROBE-RUN] compare the script-global identity between sessions",
-    "static void dshProbeRun() {",
+body = "\n".join([
+    "// [DSH-PROBE-FILE] write session-identity facts to Documents/dumped/probe.txt",
+    "// (the engine's log pipeline drops these lines; a plain FILE* does not)",
+    "static void dshProbeFile() {",
+    "    if(!std::getenv(\"LILAS_PROBE_GLOBAL\")) return;",
     "    static int calls = 0;",
     "    ++calls;",
-    "    if(calls <= 3)",
-    "        spdlog::info(\"SHINKI_EMU_KRKR_DBG DSH-PROBE-RUN calls={} env={}\", calls, std::getenv(\"LILAS_PROBE_GLOBAL\") ? 1 : 0);",
-    "    if(calls != 3 || !std::getenv(\"LILAS_PROBE_GLOBAL\")) return;",
+    "    if(calls > 200) return;",
+    "    const char *home = std::getenv(\"HOME\");",
+    "    const std::string dir = std::string(home ? home : \".\") + \"/Documents/dumped\";",
+    "    std::filesystem::create_directories(dir);",
+    "    FILE *f = std::fopen((dir + \"/probe.txt\").c_str(), \"a\");",
+    "    if(!f) return;",
+    "    tTJS *vm = nullptr;",
+    "    iTJSDispatch2 *g = nullptr;",
+    "    int er = -999;",
     "    try {",
-    "        tTJS *vm = TVPGetScriptEngine();",
-    "        if(!vm) { spdlog::info(\"SHINKI_EMU_KRKR_DBG DSH-PROBE-RUN no-vm\"); return; }",
-    "        iTJSDispatch2 *g = vm->GetGlobalNoAddRef();",
-    "        tTJSVariant v;",
-    "        const tjs_error er = g->PropGet(0, TJS_W(\"debugWindowEnabled\"), nullptr, &v, g);",
-    "        spdlog::info(\"SHINKI_EMU_KRKR_DBG DSH-PROBE-RUN vm={} global={} dbgwin_er={}\",",
-    "            static_cast<const void *>(vm), static_cast<const void *>(g), static_cast<int>(er));",
-    "    } catch(...) { spdlog::info(\"SHINKI_EMU_KRKR_DBG DSH-PROBE-RUN failed\"); }",
+    "        vm = TVPGetScriptEngine();",
+    "        if(vm) g = vm->GetGlobalNoAddRef();",
+    "        if(g) { tTJSVariant v; er = static_cast<int>(g->PropGet(0, TJS_W(\"debugWindowEnabled\"), nullptr, &v, g)); }",
+    "        if(g) { tTJSVariant nv((tjs_int)1); int seter = static_cast<int>(g->PropSet(TJS_MEMBERENSURE, TJS_W(\"debugWindowEnabled\"), nullptr, &nv, g)); if(seter != 0) er = er * 1000 + seter; }",
+    "    } catch(...) { er = -1000; }",
+    "    std::fprintf(f, \"run=%d vm=%p global=%p dbgwin_propget=%d\\n\", calls,",
+    "        static_cast<void *>(vm), static_cast<void *>(g), er);",
+    "    std::fclose(f);",
     "}",
     "",
 ])
-t = t.replace(anchor, anchor + "    dshProbeRun();\n", 1)
-t = t.replace(anchor, probe + anchor, 1)
-for inc in ("#include \"tjs.h\"", "#include <cstdlib>"):
+t = t.replace(anchor, body + anchor, 1)
+t = t.replace(anchor, anchor + "    dshProbeFile();\n", 1)
+for inc in ("#include <cstdio>", "#include <cstdlib>", "#include <filesystem>", '#include "tjs.h"'):
     if inc not in t:
         lines = t.split("\n")
         for i, l in enumerate(lines):
-            if l.startswith("#include"):
-                lines.insert(i, inc + " // [DSH-PROBE-RUN]")
+            if l.startswith("#include") or (l.startswith("#include") is False and l.startswith('#include')):
+                lines.insert(i, inc + " // [DSH-PROBE-FILE]")
                 break
+        else:
+            lines.insert(0, inc + " // [DSH-PROBE-FILE]")
         t = "\n".join(lines)
 p.write_text(t, encoding="utf-8")
-print("[krkr2] Patched Run probe: DSH-PROBE-RUN")
-PY_DSH44
-grep -q 'DSH-PROBE-RUN' "${SRC_DIR}/cpp/core/environ/Application.cpp" || { echo "::error::[DSH-PATCH-44] not applied" >&2; exit 1; }
-echo "[krkr2] Verified DSH-PATCH-44 (Run probe)"
+print("[krkr2] Patched file probe: DSH-PROBE-FILE")
+PY_DSH45
+grep -q 'DSH-PROBE-FILE' "${SRC_DIR}/cpp/core/environ/Application.cpp" || { echo "::error::[DSH-PATCH-45] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-45 (file probe)"
+
 
 
 
