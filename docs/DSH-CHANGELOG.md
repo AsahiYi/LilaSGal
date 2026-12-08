@@ -329,3 +329,15 @@ SystemClass=0x60000354ab50      ← 会话 2（不同地址）
 - 找到一条更干净的替代路线：**引擎仓库自带 testdata**
   - `build/engines/siglus/src/testdata/x/*.x`（9 个 Siglus/RealLive 场景文件，1.5 MB）
   - 计划：拼一个最小游戏目录（`Gameexe.ini` + `Scene/*.x`），让 `detector.rs` 识别成 `siglus`（它的打分规则：`scene.pck` 70 / `gameexe.dat` 35 / `Gameexe.ini` 配对 reallive），然后塞进模拟器 `Documents/Games/` 跑通 siglus_rs——这是**第一个不用外网的端到端引擎验证**。
+
+### D22 · 第一次尝试「自带 testdata 跑 siglus」：被引擎识别卡住（2026-12-09 04:2x）
+
+| 步骤 | 结果 |
+|---|---|
+| 用 `siglus/src/testdata/x/*.x` 拼最小工程 | ✅ `~/SimGames/SiglusProbe/`：`Gameexe.ini` + `Scene/` 9 个 `.x`（1.5 MB） |
+| 复制进模拟器 App 的 `Documents/Games/SiglusProbe` | ✅ 1.5 MB 复制完成 |
+| 用 `LILAS_SIM_AUTO_GAME=SiglusProbe` 启动 | ❌ App 仍跑 **krkr/CafeStella**：日志 `EngineId: krkr | Framework: krkr2`，`open() OK 1920x1080`（说明 krkr 链路正常，但没切到新游戏） |
+
+**原因**：`rust/lilas-core/src/detector.rs` 的打分规则里 siglus 需要 `scene.pck`(70) / `gameexe.dat`(35)，reallive 需要 `Gameexe.ini` + `PDT`/`Seen.txt` 配对；我们这份「`Gameexe.ini` + `Scene/*.x`」既没到 siglus 阈值也没到 reallive 配对 → 识别为 unknown，`AUTO_GAME` 匹配不到就退回第一个游戏。
+
+**下一步（明确）**：把探测文件改成引擎认的形态——最省事是加一个空 `scene.pck`（70 分直达 siglus），或在 `detector.rs` 里补一条「`Gameexe.ini` + `Scene/*.x` → siglus 60 分」的规则（这属于宿主代码，改起来更干净，也更符合 SiglusEngine 的真实目录形态）。
