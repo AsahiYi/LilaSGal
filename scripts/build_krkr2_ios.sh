@@ -3223,6 +3223,34 @@ PY_DSH27
 grep -q 'DSH-PATCH-27' "${SRC_DIR}/shinki/native/NativeSession.cpp" || { echo "::error::[DSH-PATCH-27] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-27 (TJS trace on shutdown failure)"
 
+# [DSH-PATCH-28 20261208] log member name on TJS_E_ACCESSDENYED (read-only property write)
+python3 - "${SRC_DIR}/cpp/core/tjs2/tjsError.cpp" << 'PY_DSH28'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+old = ("            case TJS_E_ACCESSDENYED:\n"
+       "                TJS_eTJSError(TJSAccessDenyed);\n")
+new = ("            case TJS_E_ACCESSDENYED:\n"
+       "                // [DSH-PATCH-28] include the member name so the caller can see\n"
+       "                // which property rejected the write (diagnostics only).\n"
+       "                if(name) {\n"
+       "                    ttstr _dshMsg(TJSAccessDenyed);\n"
+       "                    _dshMsg += TJS_W(\" [member=\");\n"
+       "                    _dshMsg += name;\n"
+       "                    _dshMsg += TJS_W(\"]\");\n"
+       "                    TJS_eTJSError(_dshMsg);\n"
+       "                } else {\n"
+       "                    TJS_eTJSError(TJSAccessDenyed);\n"
+       "                }\n")
+assert t.count(old) == 1, ("anchor", t.count(old))
+t = t.replace(old, new, 1)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched access-denied member logging: DSH-PATCH-28")
+PY_DSH28
+grep -q 'DSH-PATCH-28' "${SRC_DIR}/cpp/core/tjs2/tjsError.cpp" || { echo "::error::[DSH-PATCH-28] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-28 (access-denied member logging)"
+
+
 echo "[krkr2] Verified DSH-PATCH-26 (GC before VM teardown)"
 
 echo "[krkr2] Verified DSH-PATCH-24 source cap: 192MB (iOS branch)"

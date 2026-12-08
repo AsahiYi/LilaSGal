@@ -80,3 +80,27 @@
 | 实测 | 模拟器日志出现 `[DSH-AUTO-MODAL] auto-confirm …`，游戏那句「本资源完全免费…」不再挡手 |
 | **交接 Neon** | **这张设置卡片的 UI（位置、文案、图标、配色、分组）由 Neon 重做**；苏苏只留逻辑与最小卡片，代码里已标 `TODO(Neon)` |
 | 回滚 | 设置里关掉即可；彻底回滚删 `gameplayCard` 与 `handleAutoModalIfNeeded()` |
+
+### D6 · krkr2 二次初始化：根因链与诊断补丁（2026-12-09 夜）
+
+| 补丁 | 内容 | 结论 |
+|---|---|---|
+| `[DSH-PATCH-25c]` | `evictAll()` 记录 `dlclose` 返回值 | `dlclose_rc=0` 但行为等同「未卸载」→ framework 含 ObjC 类，macOS 不允许真正卸载 image，framework 内 static（`TVPSystemUninitCalled` 等）跨会话残留 |
+| `[DSH-PATCH-26]` | `TVPSystemUninit()` 前跑两轮 `DoGarbageCollection()` | 第一次 `stop()` 已经是干净的（`cleanup_failed=false`），GC 不是瓶颈 |
+| `[DSH-PATCH-27]` | shutdown 失败时打印 `eTJSScriptError::GetTrace()` | 普通 `eTJS` 无 trace（`dynamic_cast` 失败），日志 `trace=` 为空 |
+| `[DSH-PATCH-28]` | `TJS_E_ACCESSDENYED` 抛出点附加 `[member=…]` | 二次 init 崩在 `System.debugWindowEnabled` 只读写入（`eTJSAccessDenyed`） |
+
+**根因链（实测）**：第一次会话正常 → `stop()` 干净、`close() OK` → `dlclose` 无法真正卸载 → 第二次 `TVPSystemInit` 带着残留 static 起 VM → 游戏 `startup.tjs` 里 `menus.tjs finalize` 取到 nullptr → fallback `system/Initialize.tjs` 写 `System.debugWindowEnabled` 撞只读 → `open()` status=7 → 之后 `runtime_poisoned` 置位再开变 status=3。
+
+**已具备的复现能力**：模拟器环境变量 `LILAS_SIM_REOPEN_LOOP=<n>`（`[DSH-SIM-LOOP]`），5 秒自动复现，无需人工点击。
+
+**下一步方向（待主人拍板）**：① 让 `TVPSystemInit` 在残留 static 下安全重建（根治，工作量大）；② 「退出到库 = 暂停保活，不销毁引擎」（半小时可落地，规避二次 init）。
+
+### D7 · 其余四个引擎开始接入（2026-12-09 夜）
+
+| 补丁 | 文件 | 作用 |
+|---|---|---|
+| `[DSH-PATCH-E1]` | `scripts/build_shinki_rust_engine_ios.sh` | 引擎仓库自带 `.shinki/core-ci.py` 用了 python 3.10 `match/case`，VM 只有 3.9 → checkout 后自动降级成 `if/elif` |
+| `[DSH-PATCH-E2]` | 同上 | `core-ci.py` 只允许 x86_64→aarch64 **macOS** 交叉；把 `aarch64-apple-ios` / `x86_64-apple-ios` 纳入 cross 白名单（Intel Mac 上交叉编 iOS 已验证可行） |
+
+构建入口：`bash scripts/build_shinki_rust_engine_ios.sh siglus|ethornell|fvp|softpal`（commit 由 `engines/manifest.json` pin）。

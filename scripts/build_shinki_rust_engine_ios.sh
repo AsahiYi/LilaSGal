@@ -73,6 +73,66 @@ fi
   fi
 )
 
+# [DSH-PATCH-E1 20261208] macOS 自带 python3 只有 3.9，部分引擎仓库的 .shinki/core-ci.py
+# 用了 3.10 的 match/case → SyntaxError。这里在 checkout 之后把它降级成 if/elif（语义等价）。
+if [[ -f "${SRC_DIR}/.shinki/core-ci.py" ]]; then
+# [DSH-PATCH-E2 20261209] x86_64 macOS 交叉编 iOS：core-ci.py 只允许 cross macOS，
+# 这里把 iOS 目标也纳入 cross 白名单（同一台 Intel Mac 上编 aarch64-apple-ios 已验证可行）。
+if [[ -f "${SRC_DIR}/.shinki/core-ci.py" ]]; then
+python3 - "${SRC_DIR}/.shinki/core-ci.py" <<'PY_E2'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+old = '    cross_macos = host == "x86_64-apple-darwin" and target == "aarch64-apple-darwin"'
+new = ('    # [DSH-PATCH-E2] also allow iOS targets when the host is an Intel Mac\n'
+       '    cross_macos = host == "x86_64-apple-darwin" and target in (\n'
+       '        "aarch64-apple-darwin", "aarch64-apple-ios", "x86_64-apple-ios")')
+if t.count(old) != 1:
+    print("[engine] core-ci.py cross guard not found; skipping E2")
+    raise SystemExit(0)
+p.write_text(t.replace(old, new, 1), encoding="utf-8")
+print("[engine] core-ci.py cross-build guard relaxed for iOS (DSH-PATCH-E2)")
+PY_E2
+fi
+
+python3 - "${SRC_DIR}/.shinki/core-ci.py" <<'PY_E1'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if 'match message.get("reason")' not in t:
+    print("[engine] core-ci.py already py3.9-compatible")
+    raise SystemExit(0)
+old = '''            match message.get("reason"):
+                case "build-script-executed":
+                    reports[message["package_id"]] = Path(message["out_dir"]) / "core-build.json"
+                case "compiler-artifact" if "cdylib" in message["target"]["crate_types"]:
+                    if Path(message["manifest_path"]).resolve() == ROOT / MANIFEST:
+                        images = [Path(name) for name in message["filenames"] if Path(name).suffix == extension]
+                        if library is not None or len(images) != 1 or not images[0].is_file():
+                            raise RuntimeError("Expected exactly one adapter cdylib in the Cargo report")
+                        library = message["package_id"], images[0]
+                case "build-finished":
+                    finished = message["success"]
+'''
+new = '''            reason = message.get("reason")
+            if reason == "build-script-executed":
+                reports[message["package_id"]] = Path(message["out_dir"]) / "core-build.json"
+            elif reason == "compiler-artifact" and "cdylib" in message["target"]["crate_types"]:
+                if Path(message["manifest_path"]).resolve() == ROOT / MANIFEST:
+                    images = [Path(name) for name in message["filenames"] if Path(name).suffix == extension]
+                    if library is not None or len(images) != 1 or not images[0].is_file():
+                        raise RuntimeError("Expected exactly one adapter cdylib in the Cargo report")
+                    library = message["package_id"], images[0]
+            elif reason == "build-finished":
+                finished = message["success"]
+'''
+if t.count(old) != 1:
+    raise SystemExit("core-ci.py match block not found exactly once")
+p.write_text(t.replace(old, new, 1), encoding="utf-8")
+print("[engine] core-ci.py downgraded to py3.9 syntax (match -> if/elif)")
+PY_E1
+fi
+
 rm -rf "${REPORT_DIR}" "${LOG_FILE}"
 mkdir -p "${REPORT_DIR}"
 
