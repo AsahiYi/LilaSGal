@@ -129,3 +129,29 @@
 **下一条假设（已落地待验，`[DSH-PATCH-30]`）**：只销毁 TJS VM、保留图形/音频/系统层（`LILAS_UNINIT_VM_ONLY=1` → `TVPUninitScriptEngine()` 代替 `TVPSystemUninit()`），下次 `open()` 让 `TVPInitScriptEngine` 重建一个**全新 VM**（脚本全局都是干净的），从而既不做全量 system re-init、也不用重跑旧 VM。
 
 补丁清单（本轮新增）：`[DSH-PATCH-29]`（skip-uninit 诊断）、`[DSH-PATCH-25d]`（LILAS_NO_EVICT 保留常驻 core）、`[DSH-PATCH-30]`（VM-only teardown）。
+
+### D10 · 引擎构建矩阵（2026-12-09 01:0x）与 krkr2 实验收束
+
+**模拟器（x86_64）构建结果**
+
+| 引擎 | 结果 | 卡点 |
+|---|---|---|
+| softpal (sena_rs) | ✅ `sena_rs-ios-sim-x86_64.tar.gz` | — |
+| ethornell | ❌ | 依赖 `ruffle_core` 的 build.rs 需要 **JDK**（`playerglobal` 编译）；已装 Temurin 17 到 `~/tools/jdk`，并加 `[DSH-PATCH-E4]` 自动接 `JAVA_HOME`，待重跑 |
+| fvp (rfvp) | ❌ | `roukaku-libass` → vcpkg `vcpkg-tool-meson:x64-osx` BUILD_FAILED（vcpkg 需要 meson/ninja 宿主工具，网络/工具链问题） |
+| siglus | ❌ | 待看日志（`out/vm_sim_engines.log` 3972 行起） |
+
+**设备（arm64）框架**：五个全绿（krkr2 / siglus_rs / ethornell_rs / rfvp / sena_rs）。
+
+**krkr2 二次进入：实验收束**
+
+| 实验 | 结果 |
+|---|---|
+| A 默认（uninit + dlclose + dlopen） | ❌ `initialize.tjs` → `[member=debugWindowEnabled]` 只读 |
+| B 跳过 uninit + dlclose | ❌ 同上 |
+| C 跳过 uninit + 不卸载（真复用 `Reuse resident core`） | ❌ 同上 |
+| D 只销毁 VM + 不卸载 core（`[DSH-PATCH-30]`，`TVPUninitScriptEngine()`） | ❌ 同上（日志 16956 `APP_EXCEPTION`） |
+
+四次对照说明：**问题不在 teardown，也不在 framework 卸载，而是同一进程里第二次跑游戏 `system/Initialize.tjs` 必然撞只读属性**。下一步需要的是游戏脚本原文（`data.xp3` 是加密/自定义 XP3，写了 `tools/xp3dump.py` 解析器但该包 chunk 结构与标准不符），或从引擎侧把 `System` 的属性写入改成容错（把 `TJS_E_ACCESSDENYED` 的写降级成 warn）。
+
+> 备注：磁盘一度只剩 2.1 GiB，已清掉 `build/engines/*/cargo-target`、`report/` 与陈旧 `build/engines/krkr2`，现 9.2 GiB 可用。
