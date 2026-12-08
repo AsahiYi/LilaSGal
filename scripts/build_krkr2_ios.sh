@@ -3303,6 +3303,34 @@ PY_DSH30
 grep -q 'DSH-PATCH-30' "${SRC_DIR}/shinki/native/NativeSession.cpp" || { echo "::error::[DSH-PATCH-30] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-30 (VM-only teardown)"
 
+# [DSH-PATCH-31 20261209] clear the at-exit registry at session start (no duplicate handlers)
+python3 - "${SRC_DIR}/cpp/core/base/SysInitIntf.cpp" << 'PY_DSH31'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+old = ('void TVPBeginSystemSession() {\n'
+       '    // Called before any VM/configuration initialization, after the previous\n'
+       '    // session has joined its producers and released its application.\n'
+       '    TVPSystemUninitCalled = false;\n'
+       '}')
+new = ('void TVPBeginSystemSession() {\n'
+       '    // Called before any VM/configuration initialization, after the previous\n'
+       '    // session has joined its producers and released its application.\n'
+       '    TVPSystemUninitCalled = false;\n'
+       '    // [DSH-PATCH-31] Each session registers its own at-exit handlers during init.\n'
+       '    // Keeping the previous session\'s entries makes them run twice and doubles every\n'
+       '    // teardown (double free), which corrupts the engine on the second boot.\n'
+       '    if(TVPAtExitInfos) TVPAtExitInfos->clear();\n'
+       '}')
+assert t.count(old) == 1, ("anchor", t.count(old))
+t = t.replace(old, new, 1)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched at-exit registry reset: DSH-PATCH-31")
+PY_DSH31
+grep -q 'DSH-PATCH-31' "${SRC_DIR}/cpp/core/base/SysInitIntf.cpp" || { echo "::error::[DSH-PATCH-31] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-31 (at-exit registry reset)"
+
+
 
 
 

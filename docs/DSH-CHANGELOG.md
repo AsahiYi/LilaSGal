@@ -165,3 +165,15 @@
 | siglus ❌ | `core-ci.py` 的 `verify_cross_macos` 硬校验产物是 **thin ARM64**，x86_64 模拟器必失败 | `[DSH-PATCH-E5]` 改成按 `--target` 校验架构（aarch64→arm64、x86_64→x86_64） |
 
 状态：ethornell 正在用 JDK 重编（ruffle 依赖树大，预计 15+ 分钟）；siglus 排队；fvp 待 ethornell 结束后用 py312 重跑。
+
+### D12 · `[DSH-PATCH-31]` 起效：二次进入的错误从「只读属性」变成「音频初始化崩溃」（2026-12-09 01:1x）
+
+| 项 | 内容 |
+|---|---|
+| 补丁 | `[DSH-PATCH-31]`：`TVPBeginSystemSession()` 里 `TVPAtExitInfos->clear()`（每个会话重新注册 at-exit 回调，避免上一会话的回调二次执行造成双释放） |
+| 现象变化 | 加补丁前：第二次 `open()` → `initialize.tjs` 写 `System.debugWindowEnabled` 撞只读（status=7）；加补丁后：**第一次 open 正常（1920x1080，`open() OK`）**，退出再进时不再报只读，而是**崩溃在 `tTJSNI_WaveSoundBuffer::Open` → `TVPInitDirectSound`**（符号化栈已抓到，见 `last_launch.log`） |
+| 解读 | 「at-exit 回调重复执行」确实是二次 init 毒化的一环（已修掉）；下一层是**音频子系统**在第二会话重入时炸——`TVPInitDirectSound` 没有对应的 per-session 反初始化，或 SoundBuffer 的 native 实例跨会话残留 |
+| 环境补记 | 期间 VM 的 **Metal Toolchain 组件消失**（`DVTDownloads` 为 0B），导致 `xcodebuild` 报 `cannot execute tool 'metal'`；已用 `xcodebuild -downloadComponent MetalToolchain` 重新装回，模拟器 App 恢复可编 |
+| 环境补记 2 | 反向代理隧道（`ssh -R 17897`）会随宿主侧 job 一起死，死了会让 `git fetch` 失败并中断引擎构建；现在构建统一用「前台 ssh + 工具后台 job」跑，不再依赖 nohup |
+
+**下一步（明确）**：给音频子系统补 per-session 清理（`TVPUninitDirectSound()` / 或 `WaveSoundBuffer` 实例表在 `TVPBeginSystemSession` 时清空），然后复用 `LILAS_SIM_REOPEN_LOOP` 复跑；目标是第二次 `open()` 也打印 `open() OK`。
