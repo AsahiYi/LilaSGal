@@ -550,3 +550,19 @@ wgpu: create_texture("siglus-hosted-output", 1280x720, Rgba8Unorm) + create_buff
 **证据**：`probe4.png`（纯黑 + 菜单按钮）；日志 `open() OK raster=1280x720`，无 `finished`。
 
 探针工程清理：容器里只保留 `星光咖啡馆与死神之蝶` 与 `SiglusProbe4`。
+
+### D35 · 尝试「引擎自身 dump XP3 脚本」失败并回滚；磁盘与网络插曲（2026-12-09 13:1x）
+
+**目标**：拿到 `data.xp3` 里 `system/Initialize.tjs` / `override.tjs` 原文，收 krkr2 二次进入的根因。
+
+| 步骤 | 结果 |
+|---|---|
+| `[DSH-PATCH-39]`：在 `NativeSession` 里加 `dshDumpStorageIfRequested()`（`TVPOpenStream` + `WriteBuffer` 落到 `Documents/dumped`） | ❌ 编译不过——这个 fork 的 `tTJSBinaryStream` 接口与我按 upstream 写的用法不一致（`ReadBuffer`/`GetSize` 签名不同） |
+| 首次运行时（旧引擎） | `DSH-PATCH-39 dump failed for system/Initialize.tjs` —— 即便在 `boot()` 里调用，此时 storage 还没就绪 |
+| 尝试把调用点移到 `tick()`（`[DSH-PATCH-39b]`） | 嵌入的 python 补丁写法出错，脚本语法坏了一次，已修 |
+| 最终 | **`[DSH-PATCH-39]` 整体回滚**（脚本里留 `ROLLED BACK` 标记）；krkr2 模拟器引擎重新构建**恢复绿色**（`krkr2-ios-sim-x86_64.tar.gz` 35 MB） |
+
+**插曲**
+- 磁盘再次被写满（1.2 GiB），vcpkg 下载 `libpng` 失败（curl 56）。清 `~/LilaSGal/build/engines`（6.3 GB 的克隆与中间件，产物都已在 `out/engines` 与 `Vendor/`）后恢复 **7.2 GiB**。
+
+**结论**：dump 工具这条路要重写（需要按本 fork 的 `StorageIntf.h` 真实签名来，且调用点必须在 `Application` 起来之后，比如 KAG 首个 `tick` 之后）。下一次若要继续：先只做「打印 `TVPIsExistentStorage("system/Initialize.tjs")` 的布尔值」这一行，确认 storage 可见，再谈读文件。

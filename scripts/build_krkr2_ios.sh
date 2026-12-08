@@ -3473,6 +3473,12 @@ PY_DSH38B
 grep -q 'DSH-PATCH-38b' "${SRC_DIR}/cpp/core/base/ScriptMgnIntf.cpp" || { echo "::error::[DSH-PATCH-38b] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-38b (persistent System pointer trace)"
 
+# [DSH-PATCH-39] ROLLED BACK 2026-12-09: the storage-dump hook did not compile against
+# this fork's tTJSBinaryStream API; removed to keep the engine build green.
+# (Root-cause work on the krkr2 second-session problem needs the game's script text;
+#  see docs/DSH-CHANGELOG.md D27/D35.)
+
+
 
 # [DSH-PATCH-37] ROLLED BACK 2026-12-09: swallowing the access-denied made the KAG
 # script retry the write forever; kept here as a marker only.
