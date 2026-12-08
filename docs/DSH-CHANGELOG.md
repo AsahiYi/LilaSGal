@@ -253,3 +253,18 @@ SystemClass=0x60000354ab50      ← 会话 2（不同地址）
 **下一步（明确）**：给 `startup.tjs` 的失败路径加 `eTJSScriptError` trace（`[DSH-PATCH-27]` 只覆盖 shutdown），抓出具体是哪个全局/对象为 null；同时确认这些 finalize 对象是不是上一次会话遗留（若是，需要在 `TVPUninitScriptEngine()` 里彻底清引用）。
 
 补丁现状：#35/#36 保留（修 SEGV），#37 已回滚，**#38/38b 只做诊断，不改变行为**。
+
+### D17 · 0.1.8 (9)：会话保活（`GameSessionKeeper`）——绕开 krkr2 同进程二次初始化（2026-12-09 03:4x）
+
+**背景**：krkr2 的脚本层不支持同一进程里第二次 `open()`（D16 已证：`System` 类对象每次都是新对象，只读属性是 fallback 次生现象，真正的首错是第二次 `startup.tjs` 在 `override.tjs → KAGWindow_createMyMenus` 访问 null）。在拿到游戏脚本原文或引擎侧根治之前，先用**产品层保活**保证用户体验。
+
+| 项 | 设计 |
+|---|---|
+| 新文件 | `ios/LilaSGal/Engine/GameSessionKeeper.swift` |
+| 行为 | 「返回游戏库」时**不 stop**：`setPaused(true)` + 把会话与 security-scope 交给 keeper；再次进入同一游戏时用 `init(adoptedSession:)` 注入同一会话 → `setPaused(false)` 直接恢复，**不跑第二次 startup** |
+| 失效条件 | 换另一个游戏 / App 后台被杀 / `keeper.drop()` 被调用时，才真正 `stop()` |
+| 注入点 | `LibraryView` 传 `adoptedSession: GameSessionKeeper.shared.peek(key:)`；`PlayerContainerView` 自定义 `init` 用 `StateObject(wrappedValue:)` 接收（`@StateObject` 是 get-only，不能运行时替换） |
+| 代价 | 退出到库后引擎仍占内存（约 600 MB），直到切游戏或被杀 |
+| 版本 | `0.1.7 (8)` → **`0.1.8 (9)`**；IPA 88,065,775 B，SHA-256 `2b6e4d025cfaae338a1a5b775658e373a8aef92d8197fa936144f912f24e4098` |
+
+> 这条不是根因修复，是**用户可用的兜底**。根因仍待：①游戏脚本原文（`data.xp3` 非标准 XP3）②或在 `TVPUninitScriptEngine()` 里彻底清跨会话引用后重试二次启动。
