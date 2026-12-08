@@ -639,3 +639,24 @@ if(ar) { auto *st = ar->CreateStream(ttstr("system/Initialize.tjs")); /* Read/Ge
 ```
 
 **当前代码状态**：`[DSH-PATCH-42]` 保留（已用 `LILAS_DUMP_ONCE` 环境变量门控，默认不跑、不产生日志噪音），krkr2 模拟器引擎构建绿色（14:13 产物）。
+
+### D39 · dump 第四次到第六次：`TVPOpenArchive` 打不开已挂载的归档——这条线程到此收工（2026-12-09 14:4x）
+
+按 D38 的建议改用归档 API，依次试了 5 种写法，报错链条如下（每次都是**编译通过**、运行时给出更精确的错误）：
+
+| 写法 | 运行时报错 |
+|---|---|
+| `ar = TVPOpenArchive(ttstr("data.xp3"), true)` + `ar->CreateStream("system/Initialize.tjs")` | `Cannot get local name from …data.xp3>system/initialize.tjs` |
+| `ar->GetName(i)` 遍历 + `CreateStreamByIndex(i)` | `Cannot open storage data.xp3` |
+| `TVPOpenArchive(TVPNormalizeStorageName("data.xp3"), true)` | 名字被规范成归档成员：`…data.xp3>data.xp3` |
+| `TVPOpenArchive(TVPProjectDir + "data.xp3", false)` | 同名拼接错误（`TVPProjectDir` 本身就是 `…data.xp3`） |
+| `TVPOpenArchive(TVPProjectDir, false)` | `Cannot open storage …/data.xp3>` —— `data.xp3` 已被引擎挂载占用，重复打开被拒 |
+
+**结论**：用 `TVPOpenArchive` **重新打开一个已经在用的归档**这条路走不通（引擎已持有它）。正确方向只剩两条：
+
+1. **走引擎自己的归档注册表**：找到 `data.xp3` 对应的 `tTVPArchive*` 实例（`iTVPStorageMedia::Open` / 内部的 archive 列表），直接 `CreateStreamByIndex`；不需要重新 open
+2. **脱离引擎自己解包**：把 `cpp/plugins/packinone.cpp` 的解密算法（及其依赖的密钥）移植成 Python/Rust 工具，按标准 XP3 索引解析（我们已经有 `research/tools/xp3dump.py` 的骨架）
+
+第 2 条更可控，也不必再跟这个 fork 的 storage 抽象纠缠；工作量约 1~2 小时（PackinOne 若是简单的 XOR/表变换会更快）。
+
+**代码现状**：`[DSH-PATCH-42]` 保留，`LILAS_DUMP_ONCE` 环境变量门控（默认不跑、不刷日志）；krkr2 模拟器引擎构建绿色（14:37 产物）。这条线程**主动收工**，不再消耗夜间时间。
