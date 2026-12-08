@@ -244,6 +244,14 @@ struct PlayerContainerView: View {
     @State private var hasStartedEngine = false
     #if targetEnvironment(simulator)
     @State private var hasScheduledSimScript = false
+    /// [DSH-SIM-LOOP] 剩余自动「退回→再进」轮数（仅模拟器，环境变量 LILAS_SIM_REOPEN_LOOP 指定）
+    @State private var simReopenRemaining: Int = {
+        #if targetEnvironment(simulator)
+        return Int(ProcessInfo.processInfo.environment["LILAS_SIM_REOPEN_LOOP"] ?? "") ?? 0
+        #else
+        return 0
+        #endif
+    }()
     #endif
 
     private var orientationPreference: PlayerOrientationPreference {
@@ -437,6 +445,21 @@ struct PlayerContainerView: View {
                 hasScheduledSimScript = true
                 runSimulatorAutoScriptIfConfigured()
             }
+            // [DSH-SIM-LOOP] 自动 stop → 再 start，无人值守复现「第二次进不去」
+            if newPhase == .running, simReopenRemaining > 0,
+               let root = resolvedRootURL, let bin = bundledDescriptor?.binaryURL {
+                let remaining = simReopenRemaining - 1
+                simReopenRemaining = remaining
+                DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+                    LaunchDiagnostics.log("[DSH-SIM-LOOP] stop() remaining=\(remaining)")
+                    shinkiSession.stop()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                        LaunchDiagnostics.log("[DSH-SIM-LOOP] restart remaining=\(remaining)")
+                        startEngine(binaryURL: bin, rootURL: root,
+                                    size: CGSize(width: 2622, height: 1206), scale: 3.0)
+                    }
+                }
+            }
         }
         #endif
         // [DSH-AUTO-MODAL 20261208] 提示类弹窗自动确认：真机与模拟器都生效，受「设置 → 游戏体验」开关控制；
@@ -610,6 +633,21 @@ struct PlayerContainerView: View {
         .padding(.horizontal, 20)
     }
 
+    // [DSH-SIM-LOOP 20261208] engine start helper (extracted so the auto loop can restart)
+    private func startEngine(binaryURL: URL, rootURL: URL, size: CGSize, scale: CGFloat) {
+        shinkiSession.start(
+            gameTitle: game.title,
+            engineId: game.engineId,
+            frameworkName: bundledDescriptor?.frameworkName ?? game.engineId,
+            binaryURL: binaryURL,
+            gameRootURL: rootURL,
+            drawableSize: size,
+            scaleFactor: scale,
+            encoding: game.encoding,
+            customFontPath: store.resolvedFontPath(for: game)
+        )
+    }
+
     @ViewBuilder
     private func playerSurface(rootURL: URL) -> some View {
         if game.renderMode == .webview {
@@ -626,17 +664,7 @@ struct PlayerContainerView: View {
                     metalRenderer = renderer
                     if !hasStartedEngine {
                         hasStartedEngine = true
-                        shinkiSession.start(
-                            gameTitle: game.title,
-                            engineId: game.engineId,
-                            frameworkName: desc.frameworkName,
-                            binaryURL: binURL,
-                            gameRootURL: rootURL,
-                            drawableSize: initialSize,
-                            scaleFactor: scale,
-                            encoding: game.encoding,
-                            customFontPath: store.resolvedFontPath(for: game)
-                        )
+                        startEngine(binaryURL: binURL, rootURL: rootURL, size: initialSize, scale: scale)
                     }
                 },
                 onFrameTick: { renderer in
