@@ -44,6 +44,15 @@ fi
 mkdir -p "${WORK_DIR}" "${OUT_ENGINES_DIR}" "${VENDOR_FW_DIR}"
 export CARGO_TARGET_DIR="${WORK_DIR}/cargo-target"
 
+# [DSH-PATCH-E6 20261209] vcpkg 的 vcpkg-tool-meson 要求 python >= 3.10，系统只有 3.9；
+# 本地装了 standalone CPython 3.12，放到 PATH 最前面，并显式告知 vcpkg。
+if [[ -x "$HOME/tools/py312/bin/python3" ]]; then
+  export PATH="$HOME/tools/py312/bin:$PATH"
+  export VCPKG_PYTHON3="$HOME/tools/py312/bin/python3"
+  export PYTHON3="$HOME/tools/py312/bin/python3"
+  echo "[${ENGINE_ID}] python3=$(command -v python3) ($(python3 -V 2>&1))"
+fi
+
 # [DSH-PATCH-E4 20261209] ethornell 的依赖链里有 ruffle_core，其 build.rs 需要 javac
 # 生成 playerglobal；VM 上只有 /usr/bin/java 存根，这里接本地 Temurin JDK。
 if [[ -d "$HOME/tools/jdk/Contents/Home" ]]; then
@@ -101,6 +110,30 @@ fi
 # [DSH-PATCH-E1 20261208] macOS 自带 python3 只有 3.9，部分引擎仓库的 .shinki/core-ci.py
 # 用了 3.10 的 match/case → SyntaxError。这里在 checkout 之后把它降级成 if/elif（语义等价）。
 if [[ -f "${SRC_DIR}/.shinki/core-ci.py" ]]; then
+# [DSH-PATCH-E5 20261209] core-ci.py 的 verify_cross_macos 把产物硬校验成 thin ARM64，
+# 交叉编 x86_64 模拟器时必失败；这里改成按请求目标校验架构。
+if [[ -f "${SRC_DIR}/.shinki/core-ci.py" ]]; then
+python3 - "${SRC_DIR}/.shinki/core-ci.py" <<'PY_E5'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+call_old = '    verify_cross_macos(image, target_env)'
+call_new = '    verify_cross_macos(image, target_env, target)'
+sig_old = 'def verify_cross_macos(image, env):'
+sig_new = 'def verify_cross_macos(image, env, target="aarch64-apple-darwin"):'
+arch_old = '    if archs.stdout.split() != ["arm64"]:\n        raise RuntimeError(f"expected a thin ARM64 Mach-O image: {image}")'
+arch_new = ('    _expected_arch = "arm64" if target.startswith("aarch64") else "x86_64"\n'
+            '    if archs.stdout.split() != [_expected_arch]:\n'
+            '        raise RuntimeError(f"expected a thin {_expected_arch} Mach-O image: {image}")')
+if t.count(call_old) != 1 or t.count(sig_old) != 1 or t.count(arch_old) != 1:
+    print("[engine] verify_cross_macos anchors not found; skipping E5")
+    raise SystemExit(0)
+t = t.replace(call_old, call_new, 1).replace(sig_old, sig_new, 1).replace(arch_old, arch_new, 1)
+p.write_text(t, encoding="utf-8")
+print("[engine] verify_cross_macos now target-aware (DSH-PATCH-E5)")
+PY_E5
+fi
+
 # [DSH-PATCH-E2 20261209] x86_64 macOS 交叉编 iOS：core-ci.py 只允许 cross macOS，
 # 这里把 iOS 目标也纳入 cross 白名单（同一台 Intel Mac 上编 aarch64-apple-ios 已验证可行）。
 if [[ -f "${SRC_DIR}/.shinki/core-ci.py" ]]; then

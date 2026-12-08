@@ -155,3 +155,13 @@
 四次对照说明：**问题不在 teardown，也不在 framework 卸载，而是同一进程里第二次跑游戏 `system/Initialize.tjs` 必然撞只读属性**。下一步需要的是游戏脚本原文（`data.xp3` 是加密/自定义 XP3，写了 `tools/xp3dump.py` 解析器但该包 chunk 结构与标准不符），或从引擎侧把 `System` 的属性写入改成容错（把 `TJS_E_ACCESSDENYED` 的写降级成 warn）。
 
 > 备注：磁盘一度只剩 2.1 GiB，已清掉 `build/engines/*/cargo-target`、`report/` 与陈旧 `build/engines/krkr2`，现 9.2 GiB 可用。
+
+### D11 · 模拟器引擎构建：三个卡点全部定位并各配一个补丁（2026-12-09 01:0x）
+
+| 卡点 | 根因 | 补丁 |
+|---|---|---|
+| ethornell ❌ | 依赖链 `ruffle_core` 的 build.rs 要 **javac** 生成 playerglobal | 已装 Temurin JDK 17 → `~/tools/jdk`；`[DSH-PATCH-E4]` 自动 `JAVA_HOME` + PATH |
+| fvp ❌ | vcpkg 的 `vcpkg-tool-meson` 要求 **python ≥ 3.10**，VM 只有 3.9.6 | 装了 standalone CPython **3.12.16** → `~/tools/py312`；`[DSH-PATCH-E6]` 把它放到 PATH 首位并导出 `VCPKG_PYTHON3`/`PYTHON3` |
+| siglus ❌ | `core-ci.py` 的 `verify_cross_macos` 硬校验产物是 **thin ARM64**，x86_64 模拟器必失败 | `[DSH-PATCH-E5]` 改成按 `--target` 校验架构（aarch64→arm64、x86_64→x86_64） |
+
+状态：ethornell 正在用 JDK 重编（ruffle 依赖树大，预计 15+ 分钟）；siglus 排队；fvp 待 ethornell 结束后用 py312 重跑。
