@@ -3597,61 +3597,77 @@ python3 - "${SRC_DIR}/cpp/core/environ/Application.cpp" << 'PY_DSH45'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text(encoding="utf-8")
+if "DSH-PROBE-FILE" in t:
+    print("probe already present")
+    raise SystemExit(0)
 anchor = "void tTVPApplication::Run() {\n"
 if t.count(anchor) != 1:
     raise SystemExit("Run anchor count=%d" % t.count(anchor))
-body = "\n".join([
-    "// [DSH-PROBE-FILE] write session-identity facts to Documents/dumped/probe.txt",
-    "// (the engine's log pipeline drops these lines; a plain FILE* does not)",
-    "static void dshProbeFile() {",
-    "    if(!std::getenv(\"LILAS_PROBE_GLOBAL\")) return;",
-    "    static int calls = 0;",
-    "    ++calls;",
-    "    if(calls > 200) return;",
-    "    const char *home = std::getenv(\"HOME\");",
-    "    const std::string dir = std::string(home ? home : \".\") + \"/Documents/dumped\";",
-    "    std::filesystem::create_directories(dir);",
-    "    FILE *f = std::fopen((dir + \"/probe.txt\").c_str(), \"a\");",
-    "    if(!f) return;",
-    "    tTJS *vm = nullptr;",
-    "    iTJSDispatch2 *g = nullptr;",
-    "    int er = -999;",
-    "    int e1 = -1, e2 = -1, e3 = -1, e4 = -1;",
-    "    try {",
-    "        vm = TVPGetScriptEngine();",
-    "        if(vm) g = vm->GetGlobalNoAddRef();",
-    "        if(g) { tTJSVariant v; er = static_cast<int>(g->PropGet(0, TJS_W(\"debugWindowEnabled\"), nullptr, &v, g)); }",
-        "        if(g) {",
-    "            tTJSVariant nv((tjs_int)1);",
-    "            e1 = static_cast<int>(g->PropSet(TJS_MEMBERENSURE, TJS_W(\"debugWindowEnabled\"), nullptr, &nv, g));",
-    "            e2 = static_cast<int>(g->PropSet(TJS_MEMBERENSURE | TJS_IGNOREPROP, TJS_W(\"debugWindowEnabled\"), nullptr, &nv, g));",
-    "            e3 = static_cast<int>(g->PropSet(0, TJS_W(\"debugWindowEnabled\"), nullptr, &nv, g));",
-    "            e4 = static_cast<int>(g->PropSet(TJS_MEMBERMUSTEXIST, TJS_W(\"debugWindowEnabled\"), nullptr, &nv, g));",
-    "        }",
-    "    } catch(...) { er = -1000; }",
-    "    std::fprintf(f, \"run=%d vm=%p global=%p propget=%d ensure=%d ignore=%d plain=%d must=%d\\n\", calls,",
-    "        static_cast<void *>(vm), static_cast<void *>(g), er, e1, e2, e3, e4);",
-    "    std::fclose(f);",
-    "}",
-    "",
-])
+
+lines = []
+lines.append("// [DSH-PROBE-FILE] write session facts to Documents/dumped/probe.txt")
+lines.append("// (spdlog output from this TU never reaches the app log; a plain FILE* does)")
+lines.append("static void dshProbeFile() {")
+lines.append("    if(!std::getenv(\"LILAS_PROBE_GLOBAL\")) return;")
+lines.append("    static int calls = 0;")
+lines.append("    ++calls;")
+lines.append("    if(calls > 400) return;")
+lines.append("    const char *home = std::getenv(\"HOME\");")
+lines.append("    const std::string dir = std::string(home ? home : \".\") + \"/Documents/dumped\";")
+lines.append("    std::filesystem::create_directories(dir);")
+lines.append("    FILE *f = std::fopen((dir + \"/probe.txt\").c_str(), \"a\");")
+lines.append("    if(!f) return;")
+lines.append("    tTJS *vm = nullptr;")
+lines.append("    iTJSDispatch2 *g = nullptr;")
+lines.append("    int er = -999, e1 = -1, e2 = -1, e3 = -1, e4 = -1;")
+lines.append("    int s1 = -1, s2 = -1, s3 = -1, s4 = -1, has_sys = 0;")
+lines.append("    try {")
+lines.append("        vm = TVPGetScriptEngine();")
+lines.append("        if(vm) g = vm->GetGlobalNoAddRef();")
+lines.append("        if(g) {")
+lines.append("            tTJSVariant v;")
+lines.append("            er = static_cast<int>(g->PropGet(0, TJS_W(\"debugWindowEnabled\"), nullptr, &v, g));")
+lines.append("            tTJSVariant nv((tjs_int)1);")
+lines.append("            e1 = static_cast<int>(g->PropSet(TJS_MEMBERENSURE, TJS_W(\"debugWindowEnabled\"), nullptr, &nv, g));")
+lines.append("            e2 = static_cast<int>(g->PropSet(TJS_MEMBERENSURE | TJS_IGNOREPROP, TJS_W(\"debugWindowEnabled\"), nullptr, &nv, g));")
+lines.append("            e3 = static_cast<int>(g->PropSet(0, TJS_W(\"debugWindowEnabled\"), nullptr, &nv, g));")
+lines.append("            e4 = static_cast<int>(g->PropSet(TJS_MEMBERMUSTEXIST, TJS_W(\"debugWindowEnabled\"), nullptr, &nv, g));")
+lines.append("            tTJSVariant sv;")
+lines.append("            if(g->PropGet(0, TJS_W(\"System\"), nullptr, &sv, g) == 0) {")
+lines.append("                iTJSDispatch2 *sys = sv.AsObjectNoAddRef();")
+lines.append("                if(sys) {")
+lines.append("                    has_sys = 1;")
+lines.append("                    tTJSVariant snv((tjs_int)1);")
+lines.append("                    s1 = static_cast<int>(sys->PropSet(TJS_MEMBERENSURE, TJS_W(\"debugWindowEnabled\"), nullptr, &snv, sys));")
+lines.append("                    s2 = static_cast<int>(sys->PropSet(TJS_MEMBERENSURE | TJS_IGNOREPROP, TJS_W(\"debugWindowEnabled\"), nullptr, &snv, sys));")
+lines.append("                    s3 = static_cast<int>(sys->PropSet(0, TJS_W(\"debugWindowEnabled\"), nullptr, &snv, sys));")
+lines.append("                    s4 = static_cast<int>(sys->PropSet(TJS_MEMBERMUSTEXIST, TJS_W(\"debugWindowEnabled\"), nullptr, &snv, sys));")
+lines.append("                }")
+lines.append("            }")
+lines.append("        }")
+lines.append("    } catch(...) { er = -1000; }")
+lines.append("    std::fprintf(f, \"run=%d vm=%p global=%p get=%d ens=%d ign=%d pln=%d mus=%d sys=%d/%d/%d/%d/%d\\n\", calls, static_cast<void *>(vm), static_cast<void *>(g), er, e1, e2, e3, e4, has_sys, s1, s2, s3, s4);")
+lines.append("    std::fclose(f);")
+lines.append("}")
+lines.append("")
+body = "\n".join(lines) + "\n"
+
 t = t.replace(anchor, body + anchor, 1)
 t = t.replace(anchor, anchor + "    dshProbeFile();\n", 1)
 for inc in ("#include <cstdio>", "#include <cstdlib>", "#include <filesystem>", '#include "tjs.h"'):
     if inc not in t:
-        lines = t.split("\n")
-        for i, l in enumerate(lines):
-            if l.startswith("#include") or (l.startswith("#include") is False and l.startswith('#include')):
-                lines.insert(i, inc + " // [DSH-PROBE-FILE]")
+        ls = t.split("\n")
+        for i, l in enumerate(ls):
+            if l.startswith("#include"):
+                ls.insert(i, inc + " // [DSH-PROBE-FILE]")
                 break
-        else:
-            lines.insert(0, inc + " // [DSH-PROBE-FILE]")
-        t = "\n".join(lines)
+        t = "\n".join(ls)
 p.write_text(t, encoding="utf-8")
 print("[krkr2] Patched file probe: DSH-PROBE-FILE")
 PY_DSH45
 grep -q 'DSH-PROBE-FILE' "${SRC_DIR}/cpp/core/environ/Application.cpp" || { echo "::error::[DSH-PATCH-45] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-45 (file probe)"
+
 
 
 

@@ -844,3 +844,29 @@ spde %2.*10, %1      ← 于是在那个对象上写 debugWindowEnabled
 ### 本轮小结（D45→D47 这条线）
 
 `spdlog` 在 `tTVPApplication::Run()` 里不出日志 → 改用文件探针（成功，200 条样本）→ 确认 VM/global 全程只有一份 → 四路写测试全部成功 → 失败对象被排除出 global，锁定 `System`。每一步都有可复现命令与样本文件。
+
+### D48 · System 对象四路写也全 0 —— 两个候选对象都「可写」，失败必在脚本执行内部（2026-12-09 22:5x）
+
+探针输出（每帧一行，`Documents/dumped/probe.txt`）：
+
+```
+run=1 vm=0x6000022140a0 global=0x600003379d60 get=0 ens=0 ign=0 pln=0 mus=0 sys=1/0/0/0/0
+```
+
+字段含义：`get` = `PropGet("debugWindowEnabled")`；`ens/ign/pln/mus` = 全局对象上四种 `PropSet`；`sys=has/ens/ign/pln/mus` = `global.System` 上同样四种。
+
+**结论**：`System` 对象取到了（`sys` 首位 = 1），对它的四种 `PropSet` **也全部返回 0**。
+
+也就是说：**在 `tTVPApplication::Run()` 这个上下文里，两个候选对象（脚本 global、`System`）都接受这次赋值。** 但游戏在第二次会话里偏偏报 read-only。
+
+**因此失败点不在「属性标志」本身，而在脚本执行路径内部**，最可能是下面之一：
+1. `Scripts.exec("system/Initialize.tjs")` 会把脚本放进**临时上下文对象**，`spde` 的目标 objthis 不是 `System` 也不是 global，而是那个上下文——`Run()` 里拿不到它
+2. KAG 层在第二次会话中把 `System.debugWindowEnabled` 换成了一个**getter-only 代理**（`SystemEx` / `systemEx.dll` 之类的封装）
+3. 报错时机在 `Scripts.eval` / `Scripts.exec` 的**嵌套执行**里，错误属性名与真正对象不匹配
+
+**下一步（明确的三个方向，按性价比排序）**
+- **A**：把探针换成 hook `eTJSAccessDenyed` 的抛出点（`tjsError.cpp` 里 `TJSThrowAccessDenied`），在抛之前把 `objthis` 的**类名/指针**打进文件——一次就能知道到底是谁
+- **B**：在 `TVPUninitScriptEngine()` 之外，检查 `SystemEx` / `KAGWindow` 里对 `debugWindowEnabled` 的包装
+- **C**：接受现状——保活方案（`GameSessionKeeper`）已经在 0.2.0 里稳定工作，二次进入靠 resume 不靠重建
+
+**代码现状**：`[DSH-PATCH-45]` 文件探针已重写干净（默认 `LILAS_PROBE_GLOBAL` 门控），krkr2 模拟器引擎构建绿色（15:49 产物）。
