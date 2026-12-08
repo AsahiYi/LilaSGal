@@ -3473,7 +3473,70 @@ PY_DSH38B
 grep -q 'DSH-PATCH-38b' "${SRC_DIR}/cpp/core/base/ScriptMgnIntf.cpp" || { echo "::error::[DSH-PATCH-38b] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-38b (persistent System pointer trace)"
 
-# [DSH-PATCH-41] ROLLED BACK 2026-12-09: the dump call could not be placed reliably in
+# [DSH-PATCH-41] ROLLED BACK 2026-12-09
+# [DSH-PATCH-42 20261209] dump game storages (proven insertion technique)
+python3 - "${SRC_DIR}/shinki/native/NativeSession.cpp" << 'PY_DSH42'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-DUMP-ONCE" in t:
+    print("already patched")
+    raise SystemExit(0)
+tick = "void NativeSession::tick(float seconds) {"
+if t.count(tick) != 1:
+    raise SystemExit("tick signature count=%d" % t.count(tick))
+func = "\n".join([
+    "// [DSH-DUMP-ONCE] one-off storage dump for reading the game's own scripts",
+    "static void dshDumpStoragesOnce() {",
+    "    if(!std::getenv(\"LILAS_DUMP_ONCE\")) return;  // opt-in only",
+    "    static int calls = 0;",
+    "    if(++calls != 90) return;",
+    "    const char *home = std::getenv(\"HOME\");",
+    "    const std::string dir = std::string(home ? home : \".\") + \"/Documents/dumped\";",
+    "    std::filesystem::create_directories(dir);",
+    "    const char *names[] = {\"system/Initialize.tjs\", \"override.tjs\", \"mainwindow.tjs\", \"menus.tjs\"};",
+    "    for(const char *n : names) {",
+    "        try {",
+    "            if(!TVPIsExistentStorage(ttstr(n))) { spdlog::warn(\"SHINKI_EMU_KRKR_DBG DSH-DUMP-ONCE missing {}\", n); continue; }",
+    "            tTJSBinaryStream *st = TVPOpenStream(TVPNormalizeStorageName(ttstr(n)), TJS_BS_READ);",
+    "            if(!st) { spdlog::warn(\"SHINKI_EMU_KRKR_DBG DSH-DUMP-ONCE open-failed {}\", n); continue; }",
+    "            const tjs_uint64 total = st->GetSize();",
+    "            std::string data(static_cast<size_t>(total), 0);",
+    "            tjs_uint64 done = 0;",
+    "            while(done < total) {",
+    "                const tjs_uint want = static_cast<tjs_uint>((total - done) > 65536 ? 65536 : (total - done));",
+    "                const tjs_uint got = st->Read(&data[static_cast<size_t>(done)], want);",
+    "                if(!got) break;",
+    "                done += got;",
+    "            }",
+    "            delete st;",
+    "            std::string flat;",
+    "            for(const char *q = n; *q; ++q) flat += (*q == '/') ? '_' : *q;",
+    "            const std::string path = dir + \"/\" + flat;",
+    "            if(FILE *f = std::fopen(path.c_str(), \"wb\")) { std::fwrite(data.data(), 1, data.size(), f); std::fclose(f); }",
+    "            spdlog::warn(\"SHINKI_EMU_KRKR_DBG DSH-DUMP-ONCE dumped {} bytes -> {}\", done, path);",
+    "        } catch(const std::exception &e) { spdlog::warn(\"SHINKI_EMU_KRKR_DBG DSH-DUMP-ONCE failed {}: {}\", n, e.what()); } catch(...) { spdlog::warn(\"SHINKI_EMU_KRKR_DBG DSH-DUMP-ONCE failed {} (unknown)\", n); }",
+    "    }",
+    "}",
+    "",
+])
+t = t.replace(tick, func + tick, 1)
+t = t.replace(tick, tick + "\n    dshDumpStoragesOnce();", 1)
+for inc in ("#include <cstdio>", "#include <filesystem>", "#include \"StorageIntf.h\""):
+    if inc not in t:
+        lines = t.split("\n")
+        for i, l in enumerate(lines):
+            if l.startswith("#include"):
+                lines.insert(i, inc + " // [DSH-DUMP-ONCE]")
+                break
+        t = "\n".join(lines)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched one-off storage dump: DSH-DUMP-ONCE")
+PY_DSH42
+grep -q 'DSH-DUMP-ONCE' "${SRC_DIR}/shinki/native/NativeSession.cpp" || { echo "::error::[DSH-PATCH-42] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-42 (storage dump)"
+
+: the dump call could not be placed reliably in
 # tick() with this fork's sources; reverted to keep the krkr2 engine build green.
 # Storage visibility itself is proven (see D36).
 

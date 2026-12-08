@@ -618,3 +618,24 @@ git -C ~/.cache/shinki-krkr2-work/src checkout -- shinki/native/NativeSession.cp
 ```
 
 **已经确证的事实**（D36）：第 60 帧之后 `system/Initialize.tjs` / `override.tjs` / `mainwindow.tjs` 全部 `visible=true`，所以只要把那一行调用放进 `tick()`，dump 立刻能出。
+
+### D38 · dump 第三次：规范化成功、暴露真障碍——`TVPOpenStream` 读不了归档成员（2026-12-09 14:1x）
+
+`[DSH-PATCH-42]` 这次的插入方式对了（把调用直接写在 `tick()` 签名后面），dump 真跑起来了，日志给出**逐级精确的错误**：
+
+| 尝试 | 报错 | 含义 |
+|---|---|---|
+| `TVPOpenStream(ttstr(n), TJS_BS_READ)` | `Not supported media type "system/Initialize.tjs"` | 名字没带 media 前缀 |
+| 加 `TVPNormalizeStorageName()` 后 | `Cannot get local name from file://…/data.xp3>system/initialize.tjs` | 名字规范化成功（能定位到 `data.xp3>system/initialize.tjs`），但 `TVPOpenStream` 只认**本地文件**，不接受归档成员 |
+
+**正确的下一枪（已确认 API 存在）**
+
+```cpp
+// StorageIntf.h:159  extern tTVPArchive *TVPOpenArchive(const ttstr &name, bool normalizeFileName);
+// StorageIntf.h:82   tTJSBinaryStream *CreateStream(const ttstr &name);
+// StorageIntf.h:65   virtual tTJSBinaryStream *CreateStreamByIndex(tjs_uint idx) = 0;
+tTVPArchive *ar = TVPOpenArchive(ttstr("data.xp3"), true);
+if(ar) { auto *st = ar->CreateStream(ttstr("system/Initialize.tjs")); /* Read/GetSize 已知可用 */ }
+```
+
+**当前代码状态**：`[DSH-PATCH-42]` 保留（已用 `LILAS_DUMP_ONCE` 环境变量门控，默认不跑、不产生日志噪音），krkr2 模拟器引擎构建绿色（14:13 产物）。
