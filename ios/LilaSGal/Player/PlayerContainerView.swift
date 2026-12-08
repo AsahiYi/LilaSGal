@@ -253,6 +253,8 @@ struct PlayerContainerView: View {
     @State private var hasStartedEngine = false
     #if targetEnvironment(simulator)
     @State private var hasScheduledSimScript = false
+    /// [DSH-KEEPALIVE-TEST] one-shot guard for the simulator keep/adopt exercise
+    @State private var keptAliveOnceTested = false
     /// [DSH-SIM-LOOP] 剩余自动「退回→再进」轮数（仅模拟器，环境变量 LILAS_SIM_REOPEN_LOOP 指定）
     @State private var simReopenRemaining: Int = {
         #if targetEnvironment(simulator)
@@ -459,6 +461,21 @@ struct PlayerContainerView: View {
             if newPhase == .running && !hasScheduledSimScript {
                 hasScheduledSimScript = true
                 runSimulatorAutoScriptIfConfigured()
+            }
+            // [DSH-KEEPALIVE-TEST 20261209] exercise the keep -> adopt path without leaving the view
+            if newPhase == .running,
+               ProcessInfo.processInfo.environment["LILAS_SIM_KEEPALIVE_TEST"] == "1",
+               !keptAliveOnceTested {
+                keptAliveOnceTested = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+                    LaunchDiagnostics.log("[DSH-KEEPALIVE-TEST] keep()")
+                    _ = keepSessionForLater()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                        LaunchDiagnostics.log("[DSH-KEEPALIVE-TEST] adopt()")
+                        adoptKeptSessionIfAvailable()
+                        LaunchDiagnostics.log("[DSH-KEEPALIVE-TEST] resumed phase=\(shinkiSession.phase)")
+                    }
+                }
             }
             // [DSH-SIM-LOOP] 自动 stop → 再 start，无人值守复现「第二次进不去」
             if newPhase == .running, simReopenRemaining > 0,

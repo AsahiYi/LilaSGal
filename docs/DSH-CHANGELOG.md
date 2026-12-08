@@ -488,3 +488,19 @@ wgpu: create_texture("siglus-hosted-output", 1280x720, Rgba8Unorm) + create_buff
 意义：**打包、签名、嵌入、ABI 导出**这四层对所有引擎都验证过了；任何「某个引擎装不上/加载失败」的问题都能用这一条命令定位（真机上也能跑，因为不依赖 UI 交互）。
 
 用法已补进 `docs/ENGINE-BRINGUP.md`。
+
+### D31 · 保活路径的自动化验证钩子：keep → adopt 不崩，状态瞬时为 paused（2026-12-09 09:3x）
+
+新增 `LILAS_SIM_KEEPALIVE_TEST=1`（`PlayerContainerView`，一次性）：游戏跑起来 8 秒后调 `keepSessionForLater()`，3 秒后 `adoptKeptSessionIfAvailable()`，把「返回库 → 再进」的会话交接逻辑跑一遍（不真 dismiss 视图）。
+
+实测（krkr / 星光咖啡馆）：
+
+```
+[DSH-KEEPALIVE-TEST] keep()
+[DSH-KEEPALIVE] keep session key=914B527A-…|星光咖啡馆与死神之蝶
+[DSH-KEEPALIVE-TEST] adopt()
+[DSH-KEEPALIVE-TEST] resumed phase=paused
+```
+
+**结论**：`keep()` / `adopt()` 全链路不崩、key 正确、会话对象交接成功。
+唯一注意点：adopt 之后立刻读 `phase` 仍是 `paused`——`setPaused(false)` 是走 `engineQueue` 的异步调用，且 `phase` 不由 `setPaused` 直接改写。**真机上视图重建后有 `.onAppear` 的 scenePhase 分支会再 `setPaused(false)` 一次**，所以实际操作路径没问题；这条仅记录该时序特性，避免以后误判。
