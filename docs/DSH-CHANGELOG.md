@@ -402,3 +402,14 @@ open() FAILED status=6 [SIGLUS_ENGINE] Scene.pck not found for append ""  ← �
 **为什么 testdata 直接塞不进去**：`testdata/x/*.x` 是「已编好的场景」，而引擎启动要求 `Scene.pck`；仓库里的 `siglus_scene_linker` 只接受**编译后的 `.dat`**（试了 `link testdata/x/*.x -o Scene.pck --no-compress`，报 `scene anim_test: scene header_size is 543584120, expected 132`）。
 
 **下一步（白天/下一轮）**：用仓库的 `siglus_gameexe_compiler` + `siglus_script_compiler` + `siglus_scene_linker` 把一份 `.ss` 源码编成 `.dat` 再 link 成 `Scene.pck`（reпозиторий里有 `--source-root` 那条完整流水线），或者直接找一份真正的 Siglus 游戏目录。
+
+### D26 · 0.1.9 (10)：siglus 设备版带上 wgpu 限额修复 + 探测规则进主线（2026-12-09 07:5x）
+
+| 项 | 内容 |
+|---|---|
+| siglus_rs（arm64 设备） | ✅ 重建，含 `[DSH-PATCH-E10]`：`required_limits: adapter.limits()`（真机 Metal 同样会把 `max_inter_stage_shader_variables` 卡在 15） |
+| 主线条目 | `detector.rs` 的 `Scene/` 扫描与 `rel` 判断、`tests/detect_probe.rs` 调试工具、模拟器 `LILAS_SIM_RESCAN` 钩子全部进仓库 |
+| IPA | **0.1.9 (10)**：88,064,479 B，SHA-256 `5b398fa35a50ba128a54ad62c8019026afa595287eb7b83d10f234b03194c93c`，已覆盖 out + 8800 200 |
+| 提交 | `ae9a552` 已 push |
+
+**当前 siglus 端到端还差的最后一步**：`Scene.pck`。仓库的 `siglus_scene_linker` 只吃它自己编译出的 `.dat`；`testdata/x/*.x` 是另一种容器（试探时 `scene header_size 543584120, expected 132`）。白天可以：① 用 `siglus_script_compiler` 编 `.ss` → `.dat` 再 link；或 ② 直接丢一份真 Siglus 游戏进 `Documents/Games`。
