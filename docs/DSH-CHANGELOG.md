@@ -461,3 +461,14 @@ wgpu: create_texture("siglus-hosted-output", 1280x720, Rgba8Unorm) + create_buff
 | fvp (rfvp) | `crates/rfvp/tests/localization_resources.rs` 只有 `Vfs::add_pack_bytes` 级别的单文件读写（`pack()` 是 5×u32 头 + 名字 + payload），没有整套脚本/场景 | 造完整工程成本高，优先用真游戏 |
 | softpal (sena) | 只有 `pal-script` / `pal-vm` 的**反汇编与操作码** fixture，没有工程级 fixture | 同上 |
 | ethornell | 没有 `tests/` 目录 | 同上 |
+
+### D29 · siglus 探针跑到了「游戏已结束」——说明场景真的执行完了（2026-12-09 08:5x）
+
+用 `xcrun simctl io booted screenshot` 抓了现场：
+
+- 画面：App 的结束卡片「**游戏已结束** / 返回游戏库」
+- 日志：`open() OK raster=1280x720` 两次（一次重启）、**0 条 `Metal frame`**（siglus 是 `NativeView` 模式，由引擎自己往 CAMetalLayer 画，不走 CPU 回读）
+
+**解读**：我们的探针场景只有 `line(1)` + `EOF`，所以引擎启动 → 执行一行 → 立刻结束，这是**正确行为**，不是失败。等于证明了三件事：① `Scene.pck` 解析成功；② 场景 VM 跑起来了；③ 结束流程正常（能回到库）。
+
+**要让画面停在屏幕上做视觉验证**，把探针场景改成「循环等待」即可（例如 `line(1)` 后跳回自身标签，或用 `wait` 元素），这属于测试素材细节，改 `tools/emit_siglus_probe.rs` 里的 `Code` 构造即可。
