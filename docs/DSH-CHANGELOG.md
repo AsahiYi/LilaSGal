@@ -707,3 +707,38 @@ python3 tools/xp3dump4.py data.xp3 out/ 'Initialize.tjs' 'Menus.tjs'
 **下一步**：反编译这些字节码（krkrz 生态里有 TJS2 反编译器；或者用引擎自带的 `-dump` 能力/我们自己写个 tjs2 反汇编器），拿到 `Initialize.tjs` 的可读逻辑，定位第二次会话为什么会写只读属性。
 
 **说明**：PackinOne 已确认只是插件壳（D40），所以**没有加密层**，纯粹是我们之前把 chunk 头解析错了。
+
+### D42 · TJS2 反编译器打通，`Initialize.tjs` 的真实逻辑读出来了（2026-12-09 19:1x）
+
+**工具**：[xmoezzz/tjs2Decompiler](https://github.com/xmoezzz/tjs2Decompiler)（Rust，`tjs2dec`；和我们五个引擎同一个组织）
+
+```bash
+git clone --depth 1 https://github.com/xmoezzz/tjs2Decompiler ~/tjs2Decompiler
+cd ~/tjs2Decompiler && cargo build --release         # 30 秒
+./target/release/tjs2dec disasm /tmp/cafe2/system/Initialize.tjs
+```
+
+**`system/Initialize.tjs`（编译后 1300 B）的真实逻辑**：
+
+```
+// 0x00: 先定义两个「只读属性」
+spds global.inXP3archivePacked = <InterObject 1>
+spds global.convertMode        = <InterObject 3>
+
+// 0x20: 判断 -debugwin
+%1 = Scripts.eval("@if(kirikiriz)1@endif")     → kirikiriz
+%3 = System.getArgument("-debugwin")
+%4 = "no"
+%3 = (%3 == %4)                                 → true/false
+%1 = %3 ? System.inXP3archivePacked : System.convertMode
+global %2
+spde %2.debugWindowEnabled = %1                 ← 就是这句报「只读」
+Scripts.exec("@set(PACKED=1)@set(DEBUG=" + %2 + ")")
+Scripts.exec("system/Initialize.tjs")           ← 真正的初始化脚本在下一层
+```
+
+**关键发现**：这句报错的 `debugWindowEnabled` **不是引擎原生属性**，而是写在一个「`global %2` 取出来的对象」上；同一段代码在**第一次会话能过、第二次不过**，说明这个对象的属性表在会话之间**残留**（属性第一次被定义成只读/getter-only，第二次再赋值就被拒）。
+
+**下一枪（很明确）**：用之前那套「第 60 帧打点」的办法，打印这个 global 对象的指针（以及 `debugWindowEnabled` 是否存在），比较两次会话——
+- 同址 → 该对象是引擎级 static，需要在 `TVPBeginSystemSession()` 里清成员
+- 不同址 → 属性定义来自别处（例如 `Config.tjs` 预定义），再顺藤
