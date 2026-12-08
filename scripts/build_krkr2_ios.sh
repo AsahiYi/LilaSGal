@@ -3250,6 +3250,61 @@ PY_DSH28
 grep -q 'DSH-PATCH-28' "${SRC_DIR}/cpp/core/tjs2/tjsError.cpp" || { echo "::error::[DSH-PATCH-28] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-28 (access-denied member logging)"
 
+# [DSH-PATCH-29 20261209] diagnostic: allow skipping TVPSystemUninit between sessions
+python3 - "${SRC_DIR}/shinki/native/NativeSession.cpp" << 'PY_DSH29'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+inc = '#include "base/ScriptMgnIntf.h" // [DSH-PATCH-26] TVPGetScriptEngine()'
+old = '    if(installed_ && !TVPSystemUninitCalled) cleanup("system_uninit", [] { TVPSystemUninit(); });'
+new = ('    // [DSH-PATCH-29] diagnostic switch: LILAS_SKIP_UNINIT=1 keeps the engine initialized\n'
+       '    // across sessions, so we can tell whether the 2nd-open failure comes from a lossy\n'
+       '    // TVPSystemUninit or from TVPSystemInit not being idempotent.\n'
+       '    static const bool dshSkipUninit = [] {\n'
+       '        const char *v = std::getenv("LILAS_SKIP_UNINIT");\n'
+       '        return v && v[0] == 49;\n'
+       '    }();\n'
+       '    if(dshSkipUninit) spdlog::warn("SHINKI_EMU_KRKR_DBG DSH-PATCH-29 skipping TVPSystemUninit (LILAS_SKIP_UNINIT=1)");\n'
+       '    if(installed_ && !TVPSystemUninitCalled && !dshSkipUninit) cleanup("system_uninit", [] { TVPSystemUninit(); });')
+assert t.count(old) == 1, ("anchor", t.count(old))
+t = t.replace(old, new, 1)
+if '#include <cstdlib>' not in t:
+    t = t.replace(inc, '#include <cstdlib>\n' + inc, 1)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched skip-uninit diagnostic: DSH-PATCH-29")
+PY_DSH29
+grep -q 'DSH-PATCH-29' "${SRC_DIR}/shinki/native/NativeSession.cpp" || { echo "::error::[DSH-PATCH-29] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-29 (skip-uninit diagnostic)"
+
+# [DSH-PATCH-30 20261209] experiment: VM-only teardown switch
+python3 - "${SRC_DIR}/shinki/native/NativeSession.cpp" << 'PY_DSH30'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+old = ('    if(installed_ && !TVPSystemUninitCalled && !dshSkipUninit) cleanup("system_uninit", [] { TVPSystemUninit(); });')
+new = ('    // [DSH-PATCH-30] optional VM-only teardown: keep the system alive, destroy just the TJS VM.\n'
+       '    static const bool dshVmOnly = [] {\n'
+       '        const char *v = std::getenv("LILAS_UNINIT_VM_ONLY");\n'
+       '        return v && v[0] == 49;\n'
+       '    }();\n'
+       '    if(installed_ && !TVPSystemUninitCalled && !dshSkipUninit) {\n'
+       '        if(dshVmOnly) {\n'
+       '            spdlog::warn("SHINKI_EMU_KRKR_DBG DSH-PATCH-30 VM-only teardown (LILAS_UNINIT_VM_ONLY=1)");\n'
+       '            cleanup("vm_uninit", [] { TVPUninitScriptEngine(); });\n'
+       '        } else {\n'
+       '            cleanup("system_uninit", [] { TVPSystemUninit(); });\n'
+       '        }\n'
+       '    }')
+assert t.count(old) == 1, ("anchor", t.count(old))
+t = t.replace(old, new, 1)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched VM-only teardown: DSH-PATCH-30")
+PY_DSH30
+grep -q 'DSH-PATCH-30' "${SRC_DIR}/shinki/native/NativeSession.cpp" || { echo "::error::[DSH-PATCH-30] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-30 (VM-only teardown)"
+
+
+
 
 echo "[krkr2] Verified DSH-PATCH-26 (GC before VM teardown)"
 

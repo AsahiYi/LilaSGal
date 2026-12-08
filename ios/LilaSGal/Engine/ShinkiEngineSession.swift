@@ -1114,7 +1114,14 @@ final class ShinkiEngineSession: ObservableObject {
             // 再开就是 status=3。只卸载 close 失败的 core 不够（本例 close 是 OK 的），
             // 且 open 直接失败时没有 session 可 close —— 所以放在 if 之外，无条件执行。
             // 代价约百毫秒，换来每局都是干净 dlopen。
-            ShinkiCoreLoader.evictAll()
+            // [DSH-PATCH-25d 20261209] experiment switch: LILAS_NO_EVICT=1 keeps the resident core
+            // mapped so the next session reuses the still-initialized engine (no re-init at all).
+            let dshNoEvict = ProcessInfo.processInfo.environment["LILAS_NO_EVICT"] == "1"
+            if dshNoEvict {
+                LaunchDiagnostics.log("[DSH-PATCH-25d] keep resident core (LILAS_NO_EVICT=1)")
+            } else {
+                ShinkiCoreLoader.evictAll()
+            }
             if let rawPtr {
                 Unmanaged<SessionCallbackBox>.fromOpaque(rawPtr).release()
             }

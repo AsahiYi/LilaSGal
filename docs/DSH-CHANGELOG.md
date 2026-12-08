@@ -113,3 +113,19 @@
 | 排障记录 | 首次失败是 `python3 -c` 取 `cargo.jsonl` 时的瞬时错误（同命令重跑即过）；`[DSH-PATCH-E1]`（py3.9 降级）与 `[DSH-PATCH-E2]`（iOS 交叉白名单）是真正的两道门 |
 | 设备侧 framework 复核 | krkr2 / siglus_rs / ethornell_rs / rfvp / sena_rs 五个全部 `arm64` + `shinki_emu_query` 导出，IPA 里也都在（`LC_CODE_SIGNATURE` 全绿） |
 | 模拟器版 | 新增 `[DSH-PATCH-E3]`：`build_shinki_rust_engine_ios.sh` 支持 `LILAS_ENGINE_TARGET=x86_64-apple-ios`，产物落到 `ios/Vendor/SimFrameworks`、asset 名 `*-ios-sim-x86_64.tar.gz`、Info.plist 平台切 `iPhoneSimulator`；驱动脚本 `~/sim_engines.sh` 顺序编 ethornell → fvp → softpal → siglus |
+
+### D9 · krkr2 二次进入：排除「uninit 丢状态」，锁定「open() 本身不可重入」（2026-12-09 00:3x）
+
+三组对照实验（全部用 `LILAS_SIM_REOPEN_LOOP` 自动跑，日志 `last_launch.log`）：
+
+| 实验 | 开关 | 第二次 `open()` |
+|---|---|---|
+| A 正常路径（uninit + dlclose + dlopen） | — | ❌ `initialize.tjs` 撞只读 `debugWindowEnabled`（status=7） |
+| B 跳过 uninit（引擎保活）+ 仍 dlclose | `LILAS_SKIP_UNINIT=1` | ❌ 同 A：镜像卸不掉 + 二次 init 双初始化 |
+| C 跳过 uninit + 不卸载 core（真正复用） | `LILAS_SKIP_UNINIT=1` + `LILAS_NO_EVICT=1` | ❌ **仍然**同 A，日志 `Reuse resident core: krkr2` 后直接 `APP_EXCEPTION [member=debugWindowEnabled]` |
+
+**结论**：问题不在「teardown 丢状态」，而是 **`open()`（跑游戏 `system/Initialize.tjs`）在同一进程里第二次执行必然失败**——那份脚本把某个属性写成 getter-only 之后再次赋值就抛 `eTJSAccessDenyed`。所以「保活不销毁」这条捷径**无效**（实验 C 直接证伪）。
+
+**下一条假设（已落地待验，`[DSH-PATCH-30]`）**：只销毁 TJS VM、保留图形/音频/系统层（`LILAS_UNINIT_VM_ONLY=1` → `TVPUninitScriptEngine()` 代替 `TVPSystemUninit()`），下次 `open()` 让 `TVPInitScriptEngine` 重建一个**全新 VM**（脚本全局都是干净的），从而既不做全量 system re-init、也不用重跑旧 VM。
+
+补丁清单（本轮新增）：`[DSH-PATCH-29]`（skip-uninit 诊断）、`[DSH-PATCH-25d]`（LILAS_NO_EVICT 保留常驻 core）、`[DSH-PATCH-30]`（VM-only teardown）。

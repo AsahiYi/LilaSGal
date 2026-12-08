@@ -44,6 +44,15 @@ fi
 mkdir -p "${WORK_DIR}" "${OUT_ENGINES_DIR}" "${VENDOR_FW_DIR}"
 export CARGO_TARGET_DIR="${WORK_DIR}/cargo-target"
 
+# [DSH-PATCH-E4 20261209] ethornell 的依赖链里有 ruffle_core，其 build.rs 需要 javac
+# 生成 playerglobal；VM 上只有 /usr/bin/java 存根，这里接本地 Temurin JDK。
+if [[ -d "$HOME/tools/jdk/Contents/Home" ]]; then
+  export JAVA_HOME="$HOME/tools/jdk/Contents/Home"
+  export PATH="$JAVA_HOME/bin:$PATH"
+  echo "[${ENGINE_ID}] JAVA_HOME=${JAVA_HOME}"
+fi
+
+
 emit_failure_diagnostics() {
   local rc=$?
   echo "[${ENGINE_ID}] Failed with exit code ${rc}. Emitting diagnostics:" >&2
