@@ -566,3 +566,32 @@ wgpu: create_texture("siglus-hosted-output", 1280x720, Rgba8Unorm) + create_buff
 - 磁盘再次被写满（1.2 GiB），vcpkg 下载 `libpng` 失败（curl 56）。清 `~/LilaSGal/build/engines`（6.3 GB 的克隆与中间件，产物都已在 `out/engines` 与 `Vendor/`）后恢复 **7.2 GiB**。
 
 **结论**：dump 工具这条路要重写（需要按本 fork 的 `StorageIntf.h` 真实签名来，且调用点必须在 `Application` 起来之后，比如 KAG 首个 `tick` 之后）。下一次若要继续：先只做「打印 `TVPIsExistentStorage("system/Initialize.tjs")` 的布尔值」这一行，确认 storage 可见，再谈读文件。
+
+### D36 · `[DSH-PATCH-40]` 探针：游戏 storage 在启动后**可见**（dump 路线确认可行）（2026-12-09 13:2x）
+
+按 D35 的建议，先只做「打印可见性」这一行，并且**等 60 帧**再打（避免在 `boot()` 早期判断）：
+
+```cpp
+// [DSH-PATCH-40] one-shot storage visibility probe (see changelog D35)
+static int calls = 0;
+if(++calls < 60) return;  // wait until the game has actually started
+if(calls > 60) return;
+bool ok = TVPIsExistentStorage(ttstr(n));
+spdlog::warn("SHINKI_EMU_KRKR_DBG DSH-PATCH-40 storage {} visible={}", n, ok);
+```
+
+实测（krkr / 星光咖啡馆）：
+
+```
+storage system/Initialize.tjs visible=true
+storage override.tjs         visible=true
+storage mainwindow.tjs       visible=true
+storage data.xp3             visible=false      ← 只有单独路径名不在 storage 命名空间里
+```
+
+**结论**：`system/Initialize.tjs` 等脚本**在启动后可以通过 `TVPIsExistentStorage` / `TVPOpenStream` 访问**——dump 拿到原文这条路是通的。缺的只是「本 fork 的 `tTJSBinaryStream` 定义在哪个头文件」（`StorageIntf.h` 只有前置声明，`StorageImpl.cpp` 是通过 `tjsCommHead.h` 间接拿到的）。
+
+**下一次的正确动作（很具体）**
+1. 在 `NativeSession.cpp` 里 `#include "tjsCommHead.h"`（而不是只 include `StorageIntf.h`）
+2. `auto *st = TVPOpenStream(name, TJS_BS_READ);` → 用 `st->Read(buf, len)` / `st->Seek` / `st->GetSize`（按 tjsCommHead 里的真实签名，别用 `ReadBuffer`）
+3. 调用点保持「第 60 帧」之后（`boot()` 里 storage 还没就绪，D35 已证）
