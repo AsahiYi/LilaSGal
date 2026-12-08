@@ -308,3 +308,24 @@ SystemClass=0x60000354ab50      ← 会话 2（不同地址）
 | 磁盘 | 又清了一次 `build/engines/*/cargo-target`，从 130 MB 恢复到 6.0 GiB。**结论：每编完一个引擎必须立刻删它的 cargo-target**（已写进手册） |
 
 > 设备侧 framework 本来就有（Neon 早期构建，且 0.1.8 的 IPA 里五个都在），这里补的是 `out/engines/*-ios-arm64.tar.gz` 发布资产；CI 也会自己生成，所以非阻塞项。
+
+### D21 · 引擎产物矩阵补齐到 5×2（设备 + 模拟器各一份）（2026-12-09 04:0x）
+
+`out/engines/` 现在 10 个 tarball 全齐：
+
+| 引擎 | 设备 arm64 | 模拟器 x86_64 |
+|---|---|---|
+| krkr2 | ✅ 32 MB | ✅ 35 MB |
+| siglus_rs | ✅ 10 MB | ✅ 10 MB |
+| ethornell_rs | ✅ 11 MB | ✅ 12 MB |
+| rfvp | ✅ 21 MB | ✅ 21 MB |
+| sena_rs(softpal) | ✅ 8.7 MB | ✅ 8.7 MB |
+
+本轮新增：`ethornell_rs-ios-arm64`（rustup 垫片 v2）、`sena_rs-ios-arm64`（`[DSH-PATCH-E9]` 交叉守卫）、`rfvp-ios-arm64`（`VCPKG_MAX_CONCURRENCY=1` + 复用 `VCPKG_ROOT`）。每次编完立刻 `rm -rf build/engines/<id>/cargo-target`，磁盘稳定在 6.0 GiB。
+
+**测试资源进展（下一步）**
+
+- `touchgal.ink`：宿主直连 403（Cloudflare 类风控），换 UA / 镜像（`.top` / `.us`）也不通 → 需要本机浏览器过验证，或换源。
+- 找到一条更干净的替代路线：**引擎仓库自带 testdata**
+  - `build/engines/siglus/src/testdata/x/*.x`（9 个 Siglus/RealLive 场景文件，1.5 MB）
+  - 计划：拼一个最小游戏目录（`Gameexe.ini` + `Scene/*.x`），让 `detector.rs` 识别成 `siglus`（它的打分规则：`scene.pck` 70 / `gameexe.dat` 35 / `Gameexe.ini` 配对 reallive），然后塞进模拟器 `Documents/Games/` 跑通 siglus_rs——这是**第一个不用外网的端到端引擎验证**。
