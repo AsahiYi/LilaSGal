@@ -3422,6 +3422,58 @@ PY_DSH36
 grep -q 'DSH-PATCH-36' "${SRC_DIR}/cpp/core/visual/WindowIntf.cpp" || { echo "::error::[DSH-PATCH-36] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-36 (window session reset)"
 
+
+# [DSH-PATCH-38 20261209] log System native-class pointer per session
+python3 - "${SRC_DIR}/cpp/core/base/ScriptMgnIntf.cpp" << 'PY_DSH38'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+old = '    registerObject(TJS_W("System"), TVPCreateNativeClass_System());\n'
+new = ('    {   // [DSH-PATCH-38] log the class object pointer (see whether it is reused across VMs)\n'
+       '        auto *dshSysClass = TVPCreateNativeClass_System();\n'
+       '        spdlog::info("SHINKI_EMU_KRKR_DBG DSH-PATCH-38 System class obj={}", static_cast<const void *>(dshSysClass));\n'
+       '        registerObject(TJS_W("System"), dshSysClass);\n'
+       '    }\n')
+assert t.count(old) == 1, ("anchor", t.count(old))
+t = t.replace(old, new, 1)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched System class pointer log: DSH-PATCH-38")
+PY_DSH38
+grep -q 'DSH-PATCH-38' "${SRC_DIR}/cpp/core/base/ScriptMgnIntf.cpp" || { echo "::error::[DSH-PATCH-38] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-38 (System class pointer log)"
+
+# [DSH-PATCH-38b 20261209] persistent pointer trace via stdio (app container file)
+python3 - "${SRC_DIR}/cpp/core/base/ScriptMgnIntf.cpp" << 'PY_DSH38B'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+old = '        spdlog::info("SHINKI_EMU_KRKR_DBG DSH-PATCH-38 System class obj={}", static_cast<const void *>(dshSysClass));\n'
+new = ('        spdlog::info("SHINKI_EMU_KRKR_DBG DSH-PATCH-38 System class obj={}", static_cast<const void *>(dshSysClass));\n'
+       '        // [DSH-PATCH-38b] append to a persistent file (diagnostics log is truncated per session)\n'
+       '        if(const char *dshHome = std::getenv("HOME")) {\n'
+       '            std::string dshPath = std::string(dshHome) + "/Documents/dsh-system-ptr.log";\n'
+       '            if(FILE *dshF = std::fopen(dshPath.c_str(), "a")) {\n'
+       '                std::fprintf(dshF, "SystemClass=%p\\n", static_cast<const void *>(dshSysClass));\n'
+       '                std::fclose(dshF);\n'
+       '            }\n'
+       '        }\n')
+assert t.count(old) == 1, ("anchor", t.count(old))
+t = t.replace(old, new, 1)
+for inc in ("#include <cstdio>", "#include <cstdlib>", "#include <string>"):
+    if inc not in t:
+        lines = t.split("\n")
+        for i, l in enumerate(lines):
+            if l.startswith("#include"):
+                lines.insert(i, inc + " // [DSH-PATCH-38b]")
+                break
+        t = "\n".join(lines)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched persistent pointer trace: DSH-PATCH-38b")
+PY_DSH38B
+grep -q 'DSH-PATCH-38b' "${SRC_DIR}/cpp/core/base/ScriptMgnIntf.cpp" || { echo "::error::[DSH-PATCH-38b] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-38b (persistent System pointer trace)"
+
+
 # [DSH-PATCH-37] ROLLED BACK 2026-12-09: swallowing the access-denied made the KAG
 # script retry the write forever; kept here as a marker only.
 

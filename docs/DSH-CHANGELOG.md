@@ -231,3 +231,25 @@ SIMCTL_CHILD_LILAS_SIM_REOPEN_LOOP=1 xcrun simctl launch --terminate-running-pro
 
 **由此推出的关键假设（下一轮验证）**：第一次会话里 `System.debugWindowEnabled` 不存在 → `PropSet(MEMBERENSURE)` 凭空创建（可写）；第二次会话它**已存在且是 getter-only** → 说明 native class 的**类对象被跨会话缓存复用**了（`tjsNative::NativeClassNames` 与 `tTJSNC_System::ClassID` 都是 static，注册表不随 VM 销毁）。
 验证方法：在 `TVPInitScriptEngine()` 里打印 `TVPCreateNativeClass_System()` 返回的指针，比较两次会话是否同一个。
+
+### D16 · 假设被证伪：`System` 类对象**每次会话都是新对象**；真正的首个错误是 `startup.tjs`（2026-12-09 02:3x）
+
+用 `[DSH-PATCH-38/38b]` 把 `System` native class 的对象指针写进持久文件（`Documents/dsh-system-ptr.log`，因为诊断日志每会话会被截断）：
+
+```
+SystemClass=0x600003534160      ← 会话 1
+SystemClass=0x60000354ab50      ← 会话 2（不同地址）
+```
+
+**结论**：类对象没有跨会话复用 → 之前「native class 缓存」的假设不成立。
+
+**真正的失败顺序**（重新梳理日志）：
+1. 会话 1：`startup.tjs` 成功 → 游戏进入正文；`initialize.tjs` **从未执行**
+2. 会话 2：`startup.tjs` 抛错（`menus.tjs(1)[(function) finalize]` 访问 null）→ 引擎走 **fallback**
+3. fallback 执行 `system/Initialize.tjs` —— 这份脚本是给另一版本 KAG 写的，在本地引擎上写 `System.debugWindowEnabled` 撞只读 → 才出现 `eTJSAccessDenyed`
+
+也就是说：**只读属性是 fallback 的次生现象，真正的根因是会话 2 的 `startup.tjs` 在 finalize 阶段炸**。
+
+**下一步（明确）**：给 `startup.tjs` 的失败路径加 `eTJSScriptError` trace（`[DSH-PATCH-27]` 只覆盖 shutdown），抓出具体是哪个全局/对象为 null；同时确认这些 finalize 对象是不是上一次会话遗留（若是，需要在 `TVPUninitScriptEngine()` 里彻底清引用）。
+
+补丁现状：#35/#36 保留（修 SEGV），#37 已回滚，**#38/38b 只做诊断，不改变行为**。
