@@ -202,3 +202,20 @@
 - 解读：音频这一层已过；下一层是 `TVPMainScene` 的启动路径仍在复用上一会话的静态状态。继续按「每修一层就复跑 `LILAS_SIM_REOPEN_LOOP`」推进。
 
 **环境**：宿主 Clash Verge 之前没在跑（只剩 service），`127.0.0.1:7897` 无监听 → 构建里的 vcpkg/上游 clone 全断；已启动 `D:\clashvpn\Clash Verge\clash-verge.exe`，代理恢复（VM 侧 `proxy_http=200`）。
+
+### D14 · `[DSH-PATCH-35/36]`：SEGV 定位到 `SystemWatchTimerTimer()`，窗口静态量复位后不再崩（2026-12-09 02:0x）
+
+| 补丁 | 内容 | 效果 |
+|---|---|---|
+| `[DSH-PATCH-35]` | 在 `tTVPApplication::Run()` 里加打点（ProcessMessages / SystemWatchTimerTimer 前后） | 抓到第二会话最后一条是 `DSH-RUN before SystemWatchTimerTimer`，崩溃点在 `SystemWatchTimerTimer()` 内部（不是 ProcessMessages） |
+| `[DSH-PATCH-36]` | 新增 `TVPResetWindowSession()`（`TVPWindowVector.clear()` + `TVPMainWindow = nullptr`），在 `TVPBeginSystemSession()` 里调用 | **SEGV 消失**；第二会话不再崩在 `Run()`，回到脚本层 |
+
+**当前失败点（回到第 1 层）**：第二次 `open()` → 游戏 `system/Initialize.tjs` 写 `System.debugWindowEnabled` 仍然报 `eTJSAccessDenyed`（只读）。
+
+**为什么 #31 没完全解决**：`[DSH-PATCH-31]` 清的是 at-exit 回调表，解决的是「会话级回调重复执行」；而 `debugWindowEnabled` 这个属性看起来是**跨 VM 仍存活**的（`tjsNative::NativeClassNames` 是函数内 static、`tTJSNC_System::ClassID` 也是 static，native class 的注册表不随 VM 销毁）。下一层要验证的是：`TVPCreateNativeClass_System()` 每次是否返回**新对象**、以及 `System` 上的动态属性是否在上一会话被写成 getter-only 后残留。
+
+复现命令（不变）：
+```bash
+SIMCTL_CHILD_LILAS_SIM_AUTO_GAME=星光 SIMCTL_CHILD_LILAS_SIM_AUTO_MODAL=1 \
+SIMCTL_CHILD_LILAS_SIM_REOPEN_LOOP=1 xcrun simctl launch --terminate-running-process booted com.lilasgal.app
+```

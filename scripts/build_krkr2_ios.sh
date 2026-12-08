@@ -3362,6 +3362,68 @@ PY_DSH32
 grep -q 'DSH-PATCH-32' "${SRC_DIR}/cpp/core/sound/win32/WaveImpl.cpp" || { echo "::error::[DSH-PATCH-32] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-32 (audio re-init)"
 
+# [DSH-PATCH-35 20261209] instrumentation inside tTVPApplication::Run()
+python3 - "${SRC_DIR}/cpp/core/environ/Application.cpp" << 'PY_DSH35'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+old = ('        //\tTVPBreathe();\n'
+       '        ProcessMessages();\n'
+       '        if(TVPSystemControl)\n'
+       '            TVPSystemControl->SystemWatchTimerTimer();\n')
+new = ('        //\tTVPBreathe();\n'
+       '        // [DSH-PATCH-35] instrumentation\n'
+       '        spdlog::info("DSH-RUN before ProcessMessages sysctl={}", static_cast<const void *>(TVPSystemControl));\n'
+       '        ProcessMessages();\n'
+       '        spdlog::info("DSH-RUN after ProcessMessages");\n'
+       '        if(TVPSystemControl) {\n'
+       '            spdlog::info("DSH-RUN before SystemWatchTimerTimer");\n'
+       '            TVPSystemControl->SystemWatchTimerTimer();\n'
+       '            spdlog::info("DSH-RUN after SystemWatchTimerTimer");\n'
+       '        }\n')
+assert t.count(old) == 1, ("anchor", t.count(old))
+t = t.replace(old, new, 1)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched Run() instrumentation: DSH-PATCH-35")
+PY_DSH35
+grep -q 'DSH-PATCH-35' "${SRC_DIR}/cpp/core/environ/Application.cpp" || { echo "::error::[DSH-PATCH-35] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-35 (Run instrumentation)"
+
+# [DSH-PATCH-36 20261209] reset window-layer statics per session
+python3 - "${SRC_DIR}/cpp/core/visual/WindowIntf.cpp" "${SRC_DIR}/cpp/core/base/SysInitIntf.cpp" << 'PY_DSH36'
+import pathlib, sys
+win = pathlib.Path(sys.argv[1])
+sysinit = pathlib.Path(sys.argv[2])
+
+wt = win.read_text(encoding="utf-8")
+anchor = 'static std::vector<tTJSNI_Window *> TVPWindowVector;\n'
+add = ('static std::vector<tTJSNI_Window *> TVPWindowVector;\n'
+       '// [DSH-PATCH-36] called from TVPBeginSystemSession(): the vector and TVPMainWindow are\n'
+       '// process-wide, so a new session must not inherit the previous session\'s (dead) windows.\n'
+       'void TVPResetWindowSession() {\n'
+       '    TVPWindowVector.clear();\n'
+       '    TVPMainWindow = nullptr;\n'
+       '}\n')
+assert wt.count(anchor) == 1, ("win anchor", wt.count(anchor))
+win.write_text(wt.replace(anchor, add, 1), encoding="utf-8")
+
+st = sysinit.read_text(encoding="utf-8")
+old = ('    TVPSystemUninitCalled = false;\n'
+       '    // [DSH-PATCH-31] Each session registers its own at-exit handlers during init.\n')
+new = ('    TVPSystemUninitCalled = false;\n'
+       '    // [DSH-PATCH-36] drop window pointers left over from the previous session\n'
+       '    extern void TVPResetWindowSession();\n'
+       '    TVPResetWindowSession();\n'
+       '    // [DSH-PATCH-31] Each session registers its own at-exit handlers during init.\n')
+assert st.count(old) == 1, ("sysinit anchor", st.count(old))
+sysinit.write_text(st.replace(old, new, 1), encoding="utf-8")
+print("[krkr2] Patched window-session reset: DSH-PATCH-36")
+PY_DSH36
+grep -q 'DSH-PATCH-36' "${SRC_DIR}/cpp/core/visual/WindowIntf.cpp" || { echo "::error::[DSH-PATCH-36] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-36 (window session reset)"
+
+
+
 
 
 
