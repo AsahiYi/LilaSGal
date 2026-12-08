@@ -279,3 +279,22 @@ SystemClass=0x60000354ab50      ← 会话 2（不同地址）
 | 其它四引擎模拟器 | softpal / ethornell / siglus / krkr2 全部 ✅ |
 
 > 保活版 0.1.8 的「返回游戏库 → 再进入」需要手点验证，夜间无法自动化（无 UI 点击通道），留给主人早上试。
+
+### D19 · 五个引擎的模拟器版全部编成（含 fvp），App 已嵌入并启动（2026-12-09 04:0x）
+
+| 引擎（x86_64 模拟器，`ios/Vendor/SimFrameworks/`） | arch | ABI | 大小 |
+|---|---|---|---|
+| krkr2 | x86_64 | ✅ `_shinki_emu_query` | 55,270,744 |
+| siglus_rs | x86_64 | ✅ | 26,120,464 |
+| ethornell_rs | x86_64 | ✅ | 33,435,512 |
+| **rfvp** | x86_64 | ✅ | 46,569,576 |
+| sena_rs | x86_64 | ✅ | 21,714,320 |
+
+**fvp 这次是怎么过的**：不是代码问题，是环境——
+1. 磁盘先被我清干净（此前 `No space left on device` 让 `git`/vcpkg 全挂）
+2. 用 `VCPKG_MAX_CONCURRENCY=1` + `VCPKG_ROOT=~/.cache/shinki-krkr2-work/vcpkg`（复用已有 vcpkg，不再现 clone；上一次 vcpkg 崩溃 `files.cpp(1438)` 就是并发/内存压力）
+3. py312 与 rustup 垫片照旧生效
+
+产物：`out/engines/rfvp-ios-sim-x86_64.tar.gz`（21 MB）；App 里五个 framework 全部嵌入成功，`simctl install` + `launch` 均 0。
+
+> 剩下的验证是「每个引擎配一个对应格式的游戏跑通」，需要外部测试资源（`touchgal.ink` 从宿主直连/代理均不通，待白天处理）。
