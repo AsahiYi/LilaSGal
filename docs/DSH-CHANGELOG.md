@@ -527,3 +527,14 @@ wgpu: create_texture("siglus-hosted-output", 1280x720, Rgba8Unorm) + create_buff
 |---|---|
 | krkr2 二次进入根因 | 需要游戏 `data.xp3` 里的 `system/Initialize.tjs` / `override.tjs` 原文；该包是 PackinOne 加密的非标准 XP3，现有解析器读不出 |
 | ethornell / rfvp / sena 端到端 | 需要对应格式的真实游戏目录（这三个引擎仓库没有可用的工程级 testdata） |
+
+### D33 · 想让画面停住：`CALL_SYSCOM_MENU` 也不阻塞（menu 场景跑完即结束）（2026-12-09 10:0x）
+
+| 尝试 | 结果 |
+|---|---|
+| 探针场景 = `line(1)` + `syscom CALL_SYSCOM_MENU(0)`，menu 场景 = `line(1)` + EOF | 仍然秒退到「游戏已结束」。`menu` 场景本身跑到 EOF 就结束，`CALL_SYSCOM_MENU` 只是切场景，不阻塞 |
+| 截图证据 | 与 D29 相同（黑底 + 结束卡片） |
+
+**结论**：要画面停在屏幕上，需要一个真正会等待输入的元素（Siglus 的 `line` 只设置行号、不等点击；要么用 `ELM_..._WAIT`/`ELM_..._KEYWAIT` 之类的等待元素，要么在场景里做「跳回自身」的循环）。这属于**测试素材细节**，与引擎可用性无关——D29 已经证明引擎能解析资源、执行场景、正常退出。
+
+**留给下一轮**：在 `runtime/forms/codes.rs` 里找等待类元素（关键字 `WAIT`），把它编进探针场景，出一张带文字/菜单的真实画面截图。
