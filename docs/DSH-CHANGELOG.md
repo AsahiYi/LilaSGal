@@ -354,3 +354,18 @@ SystemClass=0x60000354ab50      ← 会话 2（不同地址）
 **推断**：App 的库是「启动时扫描 + 可能持久化在 UserDefaults/Application Support」，而 `Documents` 下没有任何 library JSON；也可能是 unknown 引擎的条目被过滤掉。无论哪种，**都需要一次 UI 上的「刷新/重新扫描」**才能把新目录收进来——夜间没有 UI 点击通道，这条到此为止。
 
 **白天要做的**（一条就够）：在 App 里点一次刷新（或加个 `LILAS_SIM_RESCAN=1` 的启动参数强制重扫），然后确认 `SiglusProbe` 被识别为 `EngineId: siglus`、`Framework: siglus_rs`，再跑 `siglus_rs` 的第一个端到端用例。
+
+### D24 · siglus 探针：加了 rescan 钩子，但 SiglusProbe 仍被判 unknown（2026-12-09 05:5x）
+
+| 项 | 内容 |
+|---|---|
+| 新增 `[DSH-SIM-RESCAN]` | `LilaSGalApp` 里 `.task { if env LILAS_SIM_RESCAN == "1" { store.refreshManagedDocumentsGames() } }`，日志确认触发（`[DSH-SIM-RESCAN] forced library rescan`） |
+| 新增 `[DSH-DETECT]` | `detector.rs`：`Gameexe.ini + Scene/*.x` → siglus 60 分；App 已重建（rust core 重编 + 链接） |
+| 现场 | 把 `星光咖啡馆` 暂存到 `Documents/_stash_games`，`Documents/Games` 只剩 `SiglusProbe`，启动后**没有新的引擎会话日志**（首行为上一会话残留）→ 说明 SiglusProbe 被加进了库但**判成 unknown**（unknown 只显示占位页，不会启动引擎） |
+
+**结论**：`detector.rs` 的新规则还没在运行时生效，或规则条件与实际目录不完全吻合（盘点：`Scene/*.x` 是否被扫描到、`gameexe.ini` 是否被大小写归一）。**最快的验证方式**是脱离 App 直接跑 `lilas-core` 的检测函数（host 上 `cargo test` 或写个 10 行 bin），把 `DetectionReport.engine_id` 打出来，一次定位。
+
+**下一步（白天）**
+1. 用 host 上的 `cargo run -p lilas-core --example detect <dir>`（或临时 bin）验证 `SiglusProbe` → `siglus`
+2. 确认后把 `SiglusProbe` 跑起来，看 `siglus_rs` 的 `open()` 是否成功、是否出画面
+3. 之后按同一套路给 ethornell / rfvp / sena 各准备一份最小工程（引擎仓库 testdata 里都有素材）

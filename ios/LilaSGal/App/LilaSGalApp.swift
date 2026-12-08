@@ -312,6 +312,14 @@ struct LilaSGalApp: App {
     var body: some Scene {
         WindowGroup {
             RootTabView(store: store)
+                .task {
+                    // [DSH-SIM-RESCAN 20261209] test hook: force a library rescan so a freshly
+                    // copied game folder becomes visible without any UI interaction.
+                    if ProcessInfo.processInfo.environment["LILAS_SIM_RESCAN"] == "1" {
+                        store.refreshManagedDocumentsGames()
+                        LaunchDiagnostics.log("[DSH-SIM-RESCAN] forced library rescan")
+                    }
+                }
         }
     }
 
