@@ -1034,3 +1034,20 @@ Logs/last_launch.log  : open() OK 一次 → KRKR_FINISHED exit_code=0
 **已做**：`#49` 回滚（脚本里留 `ROLLED BACK` 标记），引擎重建绿色（03:57），App 重建 + 安装 + 停止。**回归自检**：`open_ok=1`、`setfail=0`、`KRKR_FINISHED exit_code=0` → 首次进入恢复正常。
 
 **下一个要验证的假设（一次一个）**：统计**每个会话里 `initialize.tjs` 被执行了几次**、以及预处理器变量在会话间是否残留 —— 如果会话 2 里它被执行的次数与会话 1 不同，就实锤「脚本状态跨会话残留」，修法随之上移到会话初始化阶段（`TVPBeginSystemSession()` 或 Scripts 引擎初始化处）。
+
+### D56 · 新增 `docs/PROJECT-MANUAL.md`（detailed 操作手册）+ `[DSH-PATCH-51]` 执行追踪拿到关键数据（2026-12-09 20:3x）
+
+**① 手册**：`docs/PROJECT-MANUAL.md`，15 节，**所有路径都是绝对路径**，专为「第一次接手的 AI 找不到东西」而写：三条硬规矩、环境与连接（Windows 宿主 8 个路径 / VM 6 个路径 / 模拟器 UDID 与容器路径模板）、架构、构建（命令可直接复制）、跑起来与 9 个环境变量钩子、取诊断数据的命令、交付物、引擎矩阵与 8 项验收、**记录约定（changelog + 记忆文件的编号/编码/归档规则）**、krkr2 主线证据链、补丁清单 `#24`~`#51`（含 5 处 ROLLED BACK）、**「你想干什么 → 去哪」文件索引**、排查手册（10 个症状→原因→处理）、下一步路线、给 Claude 的阅读顺序。
+
+**② `[DSH-PATCH-51]` 执行追踪（当前主力诊断）**：在 `TVPExecuteStorage` 的 context 重载入口写 `dumped/exec2.txt`。实测：
+
+```
+exec2 总条数 284
+#283 system/Initialize.tjs context=0x0 expr=0
+#284 system/Initialize.tjs context=0x0 expr=0     ← 连续执行两次
+然后 APP_EXCEPTION
+```
+
+**关键数据**：会话 2 里 `system/Initialize.tjs` **被执行了两次**，第二次才报 `debugWindowEnabled` 只读。这印证了 D55 的结论——`@set(PACKED=1)/@set(DEBUG=…)` 这个守卫在会话 2 没起作用（或状态跨会话残留）。
+
+**③ 过程中的两次自伤（已修）**：`#51` 第一版把语句块插到了**文件作用域**（报 `expected unqualified-id`）；第二版锚点不唯一（`anchor count=2`）。已改为「以完整函数签名为锚点、块插在函数体内」。这条已写进手册第 13 节排查表。

@@ -3808,6 +3808,106 @@ echo "[krkr2] Verified DSH-PATCH-47 (dbgwin probe)"
 # re-entry guard; the real defect is per-session script state, not the property itself.
 
 
+# [DSH-PATCH-50 20261209] count storage script executions (file probe)
+python3 - "${SRC_DIR}/cpp/core/base/ScriptMgnIntf.cpp" << 'PY_DSH50'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-EXEC-COUNT" in t:
+    print("exec counter already present")
+    raise SystemExit(0)
+anchor = """        if(!isexpression)
+            TVPScriptEngine->ExecScript(buffer, result, context, &shortname);"""
+if t.count(anchor) != 1:
+    raise SystemExit("anchor count=%d" % t.count(anchor))
+
+L = []
+L.append("        {")
+L.append("            // [DSH-EXEC-COUNT] how many times does each storage script run per session?")
+L.append("            const char *dshH = std::getenv(\"HOME\");")
+L.append("            std::string dshD = std::string(dshH ? dshH : \".\") + \"/Documents/dumped\";")
+L.append("            std::filesystem::create_directories(dshD);")
+L.append("            static int dshSeq = 0;")
+L.append("            ++dshSeq;")
+L.append("            if(FILE *dshF = std::fopen((dshD + \"/exec.txt\").c_str(), \"a\")) {")
+L.append("                std::string dshHead = buffer.AsStdString();")
+L.append("                if(dshHead.size() > 40) dshHead.resize(40);")
+L.append("                std::string dshFlat;")
+L.append("                for(char c : dshHead) dshFlat += (c == '\\n' || c == '\\r') ? ' ' : c;")
+L.append("                std::fprintf(dshF, \"#%d %s  head=%s\\n\", dshSeq,")
+L.append("                    shortname.AsStdString().c_str(), dshFlat.c_str());")
+L.append("                std::fclose(dshF);")
+L.append("            }")
+L.append("        }")
+L.append(anchor)
+body = "\n".join(L) + "\n"
+
+t = t.replace(anchor, body, 1)
+for inc in ("#include <cstdio>", "#include <cstdlib>", "#include <filesystem>", "#include <string>"):
+    if inc not in t:
+        ls = t.split("\n")
+        for i, l in enumerate(ls):
+            if l.lstrip().startswith("#include"):
+                ls.insert(i, inc + " // [DSH-EXEC-COUNT]")
+                break
+        t = "\n".join(ls)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched exec counter: DSH-EXEC-COUNT")
+PY_DSH50
+grep -q 'DSH-EXEC-COUNT' "${SRC_DIR}/cpp/core/base/ScriptMgnIntf.cpp" || { echo "::error::[DSH-PATCH-50] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-50 (exec counter)"
+
+# [DSH-PATCH-51 20261209] log every TVPExecuteStorage call (context overload only)
+python3 - "${SRC_DIR}/cpp/core/base/ScriptMgnIntf.cpp" << 'PY_DSH51'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-EXEC-TRACE" in t:
+    print("exec trace already present")
+    raise SystemExit(0)
+anchor = """void TVPExecuteStorage(const ttstr &name, iTJSDispatch2 *context,
+                       tTJSVariant *result, bool isexpression,
+                       const tjs_char *modestr) {
+"""
+if t.count(anchor) != 1:
+    raise SystemExit("anchor count=%d" % t.count(anchor))
+
+L = []
+L.append(anchor.rstrip("\n"))
+L.append("    // [DSH-EXEC-TRACE] which storage scripts run, in which order, with which context")
+L.append("    {")
+L.append("        const char *dshH = std::getenv(\"HOME\");")
+L.append("        std::string dshD = std::string(dshH ? dshH : \".\") + \"/Documents/dumped\";")
+L.append("        std::filesystem::create_directories(dshD);")
+L.append("        static int dshSeq = 0;")
+L.append("        ++dshSeq;")
+L.append("        if(FILE *dshF = std::fopen((dshD + \"/exec2.txt\").c_str(), \"a\")) {")
+L.append("            std::fprintf(dshF, \"#%d %s context=%p expr=%d\\n\", dshSeq,")
+L.append("                name.AsStdString().c_str(), static_cast<void *>(context),")
+L.append("                isexpression ? 1 : 0);")
+L.append("            std::fclose(dshF);")
+L.append("        }")
+L.append("    }")
+body = "\n".join(L) + "\n"
+
+t = t.replace(anchor, body, 1)
+for inc in ("#include <cstdio>", "#include <cstdlib>", "#include <filesystem>", "#include <string>"):
+    if inc not in t:
+        ls = t.split("\n")
+        for i, l in enumerate(ls):
+            if l.lstrip().startswith("#include"):
+                ls.insert(i, inc + " // [DSH-EXEC-TRACE]")
+                break
+        t = "\n".join(ls)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched exec trace: DSH-EXEC-TRACE")
+PY_DSH51
+grep -q 'DSH-EXEC-TRACE' "${SRC_DIR}/cpp/core/base/ScriptMgnIntf.cpp" || { echo "::error::[DSH-PATCH-51] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-51 (exec trace)"
+
+
+
+
 # [DSH-PATCH-48] ROLLED BACK 2026-12-09: retrying the write after DeleteMember made the
 # script re-run 305 times (no open() ever returned). Property-level retry is NOT the fix;
 # the member gets re-created as a closure by the script's own re-execution.
