@@ -3947,6 +3947,102 @@ PY_DSH52
 grep -q 'DSH-ERR-DUMP' "${SRC_DIR}/cpp/core/base/ScriptMgnIntf.cpp" || { echo "::error::[DSH-PATCH-52] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-52 (startup error dump)"
 
+# [DSH-PATCH-65 20261210] MenuItem read trace: ip + register type/object
+python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH65'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-MENU-IP-READ" in t:
+    print("menu-ip probe already present")
+    raise SystemExit(0)
+anchor = """        tTJSVariantClosure clo = ra_code2->AsObjectClosureNoAddRef();
+        tTJSVariant *name = TJS_GET_VM_REG_ADDR(DataArea, code[3]);
+"""
+if t.count(anchor) != 1:
+    raise SystemExit("anchor count=%d" % t.count(anchor))
+ins = '        // [DSH-MENU-IP-READ] ip + register state for every MenuItem read\n        {\n            ttstr dshMn(name->GetString());\n            if(dshMn.AsStdString() == "MenuItem") {\n                const char *dshH = std::getenv("HOME");\n                std::string dshD = std::string(dshH ? dshH : ".") + "/Documents/dumped";\n                std::filesystem::create_directories(dshD);\n                if(FILE *dshF = std::fopen((dshD + "/menuread.txt").c_str(), "a")) {\n                    std::fprintf(dshF, "ip=%ld c2=%d ty=%d obj=%p ctx=%p ",\n                        static_cast<long>(code - CodeArea), code[2],\n                        static_cast<int>(ra_code2->Type()), static_cast<void *>(clo.Object),\n                        static_cast<const void *>(this));\n                    std::fputc(10, dshF);\n                    std::fclose(dshF);\n                }\n            }\n        }\n' + "\n"
+t = t.replace(anchor, anchor + ins, 1)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched menu-ip probe: DSH-MENU-IP-READ")
+PY_DSH65
+grep -q 'DSH-MENU-IP-READ' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-65] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-65 (menu-ip probe)"
+
+# [DSH-PATCH-66 20261210] log calls on a null object (unique anchor)
+python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH66'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-NULL-CALL" in t:
+    print("null-call probe already present")
+    raise SystemExit(0)
+anchor = """        TJS_BEGIN_FUNC_CALL_ARGS(code + 3)
+
+        tTJSVariantClosure clo = TJS_GET_VM_REG(ra, code[2]).AsObjectClosure();
+        try {"""
+if t.count(anchor) != 1:
+    raise SystemExit("anchor count=%d" % t.count(anchor))
+ins = '        // [DSH-NULL-CALL] calling a method on a null object -> the real crash signal\n        if(clo.Object == nullptr) {\n            const char *dshH = std::getenv("HOME");\n            std::string dshD = std::string(dshH ? dshH : ".") + "/Documents/dumped";\n            std::filesystem::create_directories(dshD);\n            if(FILE *dshF = std::fopen((dshD + "/nullcall.txt").c_str(), "a")) {\n                std::fprintf(dshF, "op=%d ip=%ld objthis=%p ctx=%p ", code[0],\n                    static_cast<long>(code - CodeArea), static_cast<void *>(clo.ObjThis),\n                    static_cast<const void *>(this));\n                std::fputc(10, dshF);\n                std::fclose(dshF);\n            }\n        }\n' + "\n"
+new_block = anchor.replace("        try {", ins + "        try {")
+t = t.replace(anchor, new_block, 1)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched null-call probe: DSH-NULL-CALL")
+PY_DSH66
+grep -q 'DSH-NULL-CALL' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-66] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-66 (null-call probe)"
+
+# [DSH-PATCH-67 20261210] trace who throws the null-access error (offset inside the image)
+python3 - "${SRC_DIR}/cpp/core/tjs2/tjsVariant.cpp" << 'PY_DSH67'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-NULL-THROW" in t:
+    print("null-throw probe already present")
+    raise SystemExit(0)
+old = "void TJSThrowNullAccess() { TJS_eTJSError(TJSNullAccess); }"
+if t.count(old) != 1:
+    raise SystemExit("anchor count=%d" % t.count(old))
+ins = 'void TJSThrowNullAccess() {\n    // [DSH-NULL-THROW] one-shot: which function is really throwing the null-access error?\n    {\n        static int dshN = 0;\n        if(dshN < 4) {\n            ++dshN;\n            const char *dshH = std::getenv("HOME");\n            std::string dshD = std::string(dshH ? dshH : ".") + "/Documents/dumped";\n            std::filesystem::create_directories(dshD);\n            void *dshRet = __builtin_return_address(0);\n            Dl_info dshInfo;\n            unsigned long dshOff = 0;\n            const char *dshSym = "?";\n            if(dladdr(dshRet, &dshInfo)) {\n                if(dshInfo.dli_fbase) dshOff = reinterpret_cast<unsigned long>(dshRet) - reinterpret_cast<unsigned long>(dshInfo.dli_fbase);\n                if(dshInfo.dli_sname) dshSym = dshInfo.dli_sname;\n            }\n            if(FILE *dshF = std::fopen((dshD + "/nullthrow.txt").c_str(), "a")) {\n                std::fprintf(dshF, "throw#%d ret=%p off=0x%lx sym=%s ", dshN, dshRet, dshOff, dshSym);\n                std::fputc(10, dshF);\n                std::fclose(dshF);\n            }\n        }\n    }\n    TJS_eTJSError(TJSNullAccess);\n}'
+t = t.replace(old, ins, 1)
+for inc in ("#include <cstdio>", "#include <cstdlib>", "#include <filesystem>", "#include <string>", "#include <dlfcn.h>"):
+    if inc not in t:
+        ls = t.split("\n")
+        for i, l in enumerate(ls):
+            if l.lstrip().startswith("#include"):
+                ls.insert(i, inc + " // [DSH-NULL-THROW]")
+                break
+        t = "\n".join(ls)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched null-throw trace: DSH-NULL-THROW")
+PY_DSH67
+grep -q 'DSH-NULL-THROW' "${SRC_DIR}/cpp/core/tjs2/tjsVariant.cpp" || { echo "::error::[DSH-PATCH-67] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-67 (null-throw trace)"
+
+# [DSH-PATCH-68 20261210] log failing property reads (hr/member/obj/objthis/ip)
+python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH68'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-READ-FAIL" in t:
+    print("read-fail probe already present")
+    raise SystemExit(0)
+anchor = """        tjs_error hr =
+            clo.PropGet(flags, name->GetString(), name->GetHint(),
+                        TJS_GET_VM_REG_ADDR(ra, code[1]),
+                        clo.ObjThis ? clo.ObjThis : ra[-1].AsObjectNoAddRef());
+"""
+if t.count(anchor) != 1:
+    raise SystemExit("anchor count=%d" % t.count(anchor))
+ins = '        if(TJS_FAILED(hr)) {\n            // [DSH-READ-FAIL] which member read failed, on which object?\n            const char *dshH = std::getenv("HOME");\n            std::string dshD = std::string(dshH ? dshH : ".") + "/Documents/dumped";\n            std::filesystem::create_directories(dshD);\n            if(FILE *dshF = std::fopen((dshD + "/readfail.txt").c_str(), "a")) {\n                std::fprintf(dshF, "hr=%d member=%s obj=%p objthis=%p ip=%ld ty=%d ", static_cast<int>(hr),\n                    ttstr(name->GetString()).AsStdString().c_str(), static_cast<void *>(clo.Object),\n                    static_cast<void *>(clo.ObjThis), static_cast<long>(code - CodeArea),\n                    static_cast<int>(ra_code2->Type()));\n                std::fputc(10, dshF);\n                std::fclose(dshF);\n            }\n        }\n' + "\n"
+newblk = anchor + ins
+t = t.replace(anchor, newblk, 1)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched read-fail probe: DSH-READ-FAIL")
+PY_DSH68
+grep -q 'DSH-READ-FAIL' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-68] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-68 (read-fail probe)"
+
+
 
 # [DSH-PATCH-53 20261209] log property reads through a NULL object (insert AFTER decls)
 python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH53'

@@ -1484,3 +1484,37 @@ APP_EXCEPTION
 - **另一条更快但需外部输入的路**：拿 `initiallze.tjs`/`override.tjs` 的**源码文本** + 一份参考 KiriKiri2 实现对照。
 
 工程教训也写进去：`#60`/`#62` 回滚都出现过「没删干净」，**回滚后必须 `grep -c` 归零**（D70 因此重出过包）。
+
+### D72 · 🎯 抓到具体成员：失败的那次读是 `ShortCutInitialPadKeyMap`（手柄快捷键表）；相关插件 `gamepad.dll` 加载失败（2026-12-10 15:4x）
+
+**`#67` 先把抛出点钉死**（`TJSThrowNullAccess` 里记返回地址 + `dladdr` 解析符号）：
+
+```
+throw#1 off=0x1a508e0 sym=TJS::tTJSInterCodeContext::GetPropertyDirect(...)
+```
+
+→ 抛出确实发生在**属性读取**，只是我们之前的检查条件（`clo.Object == nullptr`）判断错了：真实情况是 `PropGet` **返回** `TJS_E_NULLACCESS`。
+
+**`#68` 记录失败读取的完整上下文后，拿到具体成员**：
+
+```
+hr=-1001  member=ShortCutInitialPadKeyMap  obj=0x6000033a40a0  objthis=0x0  ip=2  ty=1
+hr=-1001  member=ShortCutInitialPadKeyMap  obj=0x60000741b520  objthis=0x0  ip=2  ty=1
+```
+
+**这条把方向彻底改了**：
+
+1. 失败的成员叫 **`ShortCutInitialPadKeyMap`** —— 这是游戏的**手柄快捷键盘映射表**，不是菜单项；
+2. 同一段日志里，插件加载阶段明确有 **`Loading Plugin: gamepad.dll Failed`**（还有 `kztouch.dll`/`wfBasicEffect.dll`/`proxyfs.dll` 等失败）；
+3. 也就是说：**游戏初始化时会去读手柄映射表，而我们的引擎没有 `gamepad.dll` 的实现**，于是这个全局从未被正确赋值 → 读它的成员时 `NULLACCESS`。
+
+**这也解释了「为什么两个会话表现不同」的表面现象**：会话 1 里该路径没被触发（或被别的初始化顺序掩盖），会话 2 里 `startup.tjs` 直接走到这里就炸。
+
+**下一步（明确的修法）**
+
+- 方案 A（推荐）：给引擎补一个**最小 `gamepad.dll` 桩**——至少导出游戏用到的类/方法（读空状态即可），让 `Plugins.link("gamepad.dll")` 成功、`ShortCutInitialPadKeyMap` 能被初始化成空表；
+- 方案 B（更粗暴但有隐患）：在 `TVPExecuteStartupScript()` 之前，如果 `global.ShortCutInitialPadKeyMap` 不存在，就塞一个空 `Dictionary` 进去，让脚本自己继续（游戏内手柄功能自然不可用）。
+
+先做 A 的可行性核对：看引擎里现有哪些 DLL 桩（`cpp/plugins/`），照同样的 `NCB_MODULE_NAME` 模式加 `gamepad.dll`。
+
+**本轮状态**：`#67`/`#68` 只读探针；`build_ipa_macos.sh simulator` 有一次失败（`app=1`），数据是从已装引擎取的，不影响结论。
