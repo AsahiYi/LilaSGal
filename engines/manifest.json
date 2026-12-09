@@ -29,7 +29,9 @@
       "upstream_commit": "dca7264572a63e753c1b07ca7053513d1751ce70",
       "upstream_sync_commit": "681a92cb2716363bbfb24c6f28870aa903569e1d",
       "asset_name": "krkr2-ios-arm64.tar.gz",
-      "enabled": true
+      "enabled": true,
+      "reentrant": false,
+      "reentrant_notes": "Same-process stop()+start() is not reliable yet: session 2's startup.tjs throws 'Accessing to nullptr object' inside KAGWindow_createMyMenus. Host must resume a kept session instead of restarting. See D57-D59."
     },
     {
       "id": "siglus",
@@ -43,7 +45,8 @@
       "commit": "3cdd4a80a2247ef61a24bd86a907af0213067a0c",
       "upstream_repo": "https://github.com/xmoezzz/siglus_rs",
       "asset_name": "siglus_rs-ios-arm64.tar.gz",
-      "enabled": true
+      "enabled": true,
+      "reentrant": true
     },
     {
       "id": "ethornell",
@@ -57,7 +60,8 @@
       "commit": "ed0db1a1b596b532a09d89e73605df89ce0c58d2",
       "upstream_repo": "https://github.com/xmoezzz/ethornell-rs",
       "asset_name": "ethornell_rs-ios-arm64.tar.gz",
-      "enabled": true
+      "enabled": true,
+      "reentrant": true
     },
     {
       "id": "fvp",
@@ -71,7 +75,8 @@
       "commit": "1487986246f08089e284330698119786d9ed0050",
       "upstream_repo": "https://github.com/xmoezzz/rfvp",
       "asset_name": "rfvp-ios-arm64.tar.gz",
-      "enabled": true
+      "enabled": true,
+      "reentrant": true
     },
     {
       "id": "softpal",
@@ -85,7 +90,8 @@
       "commit": "a2c05f2620746829922fe868748289a33b92f38b",
       "upstream_repo": "https://github.com/xmoezzz/sena-rs",
       "asset_name": "sena_rs-ios-arm64.tar.gz",
-      "enabled": true
+      "enabled": true,
+      "reentrant": true
     },
     {
       "id": "ons",

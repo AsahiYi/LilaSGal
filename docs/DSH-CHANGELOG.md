@@ -1140,3 +1140,37 @@ setfail=0  startup_error=none
 - `engines/manifest.json` 新增 `ons` 条目：`framework_name=LilaONS`、`license=GPL-2.0-or-later`、`license_exception=true`、`enabled=false`、commit 待 pin。
 - `scripts/build_ons_ios.sh` 骨架：四条待办（编核心 / 写 ABI shim / 打 framework / `nm` 验导出）。
 - `docs/ONS-PLAN.md`：三条硬条件、三种技术路线（选 A：fork + Shinki ABI shim）、7 步计划、风险与明天的第一件事。
+
+### D59 · `new` 追踪结果 + 定位收窄到「class 上下文以 null objthis 进入」；krkr 正式标记 `reentrant:false`（2026-12-10 01:4x）
+
+**`[DSH-PATCH-56]`（只读）：同时记录 `CreateNew` 的类实例化与「objthis 为空」的函数进入**
+
+```
+NEW class=KAGWindow dsp=0x600003329860        ← 会话 1：实例创建正常
+...
+ENTRY-NULL this=0x13869bbf0 ctx=7             ← 大量：class 上下文以 null objthis 进入
+...
+NEW class=KAGWindow dsp=0x6000033ae1c0        ← 会话 2：实例也创建成功（dsp 非空）
+NEW class=PSDInfo / UpdateRegion / CustomSystemAction
+→ startup_error.txt：Accessing to nullptr object（同一条 trace）
+```
+
+**结论（三条）**
+
+1. `new KAGWindow` **本身没坏**：两会话都拿到了非空 `dsp`。之前「null 在 new 路径丢」的推断**不成立**。
+2. 真正的现象是：**class 上下文（`ctx=7`）被以 `objthis == nullptr` 进入**（`ENTRY-NULL` 成片出现），随后某个 `%-2.*MenuItem` 的读落在空 proxy 上 → `Accessing to nullptr object`。与 `FuncCall` 的 `ctClass` 分支直接透传 `objthis` 有关（`FuncCall` 里只有 `ctTopLevel` 会在 null 时回退 global，其余类型原样传）。
+3. 会话 2 与会话 1 的差异因此**不在 `new`，而在「谁以 null objthis 进入 class 上下文」**——这条线索留给下一次（探针已就位：`#56` 的 `ENTRY-NULL` 可继续加 `Block` 名与调用序号）。
+
+**工程决定（今晚的收口）**：把 krkr 的引擎契约显式写死——
+
+```json
+"id": "krkr",
+"reentrant": false,
+"reentrant_notes": "Same-process stop()+start() is not reliable yet: session 2's startup.tjs throws
+  'Accessing to nullptr object' inside KAGWindow_createMyMenus. Host must resume a kept session
+  instead of restarting. See D57-D59."
+```
+
+这与 `docs/QK-ROADMAP.md` §0/M2 的口径一致：**做不到同进程重入的引擎，标 `reentrant:false`，宿主强制走保活**。宿主侧「返回库 → 再进」实测走 resume、零报错（D58 已附日志）。
+
+**今晚不再改了**：`#55` 已回滚，`#56` 保留（只读，默认只写 `newtrace.txt`）。

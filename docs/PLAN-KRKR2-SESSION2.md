@@ -181,3 +181,13 @@ static void dshDumpStartupError(const char *tag, const ttstr &msg, const ttstr &
 ### 下一步（唯一动作）
 
 在 TJS `CALL` 指令上做**只读**探针：目标名为 `KAGWindow` 时记录 `objthis` 与调用点序号 → 得到「谁在会话 2 用 null this 调 KAGWindow」。之后再决定修法（脚本语义 or 会话状态）。
+
+---
+
+## 10. 2026-12-10 01:4x 更新：`new` 排除，锁定 `class 上下文 null objthis`
+
+- `#56` 实测：会话 1/2 的 `NEW class=KAGWindow` 都拿到非空 `dsp` → **`new` 不是问题**。
+- 现象改为：`ENTRY-NULL this=… ctx=7`（class 上下文）成片出现，随后 `%-2.*MenuItem` 读空 proxy → `Accessing to nullptr object`。
+- 代码位置：`tTJSInterCodeContext::FuncCall` 里只有 `ctTopLevel` 在 `objthis == nullptr` 时回退到 global；`ctClass` 等分支**原样透传 objthis**，所以任何一处以 null 调进来都会一路 null。
+- 下一步（探针已就位）：在 `#56` 的 `ENTRY-NULL` 行上加 `Block->GetName()` 与调用序号，定位「第一个以 null 进入 class 上下文的调用者」。
+- 契约：`engines/manifest.json` 已给 krkr 标 `reentrant: false`，宿主持保活作为正式方案。

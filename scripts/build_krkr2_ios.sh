@@ -4043,6 +4043,64 @@ PY_DSH54
 grep -q 'DSH-CALL-RING' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-54] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-54 (call ring)"
 
+# [DSH-PATCH-56 20261210] correlate class instantiation vs null objthis entries
+python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH56'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-NEW-TRACE" in t:
+    print("new trace already present")
+    raise SystemExit(0)
+
+# (a) class instantiation
+anchor_new = """            iTJSDispatch2 *dsp = new inherited();"""
+if t.count(anchor_new) != 1:
+    raise SystemExit("CreateNew anchor count=%d" % t.count(anchor_new))
+new_a = """            iTJSDispatch2 *dsp = new inherited();
+            { // [DSH-NEW-TRACE] class instantiation
+                const char *dshH = std::getenv("HOME");
+                std::string dshD = std::string(dshH ? dshH : ".") + "/Documents/dumped";
+                std::filesystem::create_directories(dshD);
+                if(FILE *dshF = std::fopen((dshD + "/newtrace.txt").c_str(), "a")) {
+                    std::fprintf(dshF, "NEW class=%s dsp=%p\\n",
+                        ttstr(Name ? Name : TJS_W("?")).AsStdString().c_str(),
+                        static_cast<void *>(dsp));
+                    std::fclose(dshF);
+                }
+            }"""
+t = t.replace(anchor_new, new_a, 1)
+
+# (b) entries with null objthis
+anchor_exec = """        TJSVariantArrayStackAddRef();"""
+if t.count(anchor_exec) != 1:
+    raise SystemExit("ExecuteAsFunction anchor count=%d" % t.count(anchor_exec))
+new_b = """        TJSVariantArrayStackAddRef();
+        if(!objthis) { // [DSH-NEW-TRACE] entered without objthis
+            const char *dshH = std::getenv("HOME");
+            std::string dshD = std::string(dshH ? dshH : ".") + "/Documents/dumped";
+            std::filesystem::create_directories(dshD);
+            if(FILE *dshF = std::fopen((dshD + "/newtrace.txt").c_str(), "a")) {
+                std::fprintf(dshF, "ENTRY-NULL this=%p ctx=%d\\n",
+                    static_cast<void *>(this), static_cast<int>(ContextType));
+                std::fclose(dshF);
+            }
+        }"""
+t = t.replace(anchor_exec, new_b, 1)
+
+for inc in ("#include <cstdio>", "#include <cstdlib>", "#include <filesystem>", "#include <string>"):
+    if inc not in t:
+        ls = t.split("\n")
+        for i, l in enumerate(ls):
+            if l.lstrip().startswith("#include"):
+                ls.insert(i, inc + " // [DSH-NEW-TRACE]")
+                break
+        t = "\n".join(ls)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched new trace: DSH-NEW-TRACE")
+PY_DSH56
+grep -q 'DSH-NEW-TRACE' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-56] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-56 (new trace)"
+
 # [DSH-PATCH-55 20261209] FIX: null objthis falls back to the global object (top-level `this`)
 python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH55'
 import pathlib, sys
