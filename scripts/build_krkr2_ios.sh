@@ -3802,6 +3802,12 @@ PY_DSH47
 grep -q 'DSH-PROBE-DBGWIN' "${SRC_DIR}/shinki/native/NativeSession.cpp" || { echo "::error::[DSH-PATCH-47] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-47 (dbgwin probe)"
 
+# [DSH-PATCH-49] ROLLED BACK 2026-12-09: overwriting the stale closure via TJS_IGNOREPROP
+# 'succeeds' 305 times (retry_hr=0 x305) and makes initialize.tjs recurse forever, breaking
+# even the FIRST entry. Conclusion: forcing the write through defeats the script's own
+# re-entry guard; the real defect is per-session script state, not the property itself.
+
+
 # [DSH-PATCH-48] ROLLED BACK 2026-12-09: retrying the write after DeleteMember made the
 # script re-run 305 times (no open() ever returned). Property-level retry is NOT the fix;
 # the member gets re-created as a closure by the script's own re-execution.

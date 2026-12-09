@@ -1010,3 +1010,27 @@ D46 用文件探针（`FILE*` 写 `Documents/dumped/probe.txt`）在 **`tick()` 
 | 已知未验证项 | ethornell / rfvp / sena 无真游戏；RealLive/AVG32/UK2 未单独验证；krkr2 A3~A8 未测 |
 
 **记录一处流程问题**：本轮之前有三次「引擎构建失败」被误当作代码问题，实际是 ① Clash 退出导致 vcpkg 拉取失败 ② Metal Toolchain 丢失 ③ 我自己把 `tTJSVariantClosure::PropGet` 当字段用。已在 `PROJECT-BRIEF.md` 第 13 节固化为「构建前先探活代理 / 检查 Metal Toolchain」。
+
+### D55 · `[DSH-PATCH-49]`（IGNOREPROP 覆盖）同样失败并回滚——**强制让写入成功是错的方向**（2026-12-09 19:5x）
+
+**试验**：失败时用 `PropSet(flags | TJS_IGNOREPROP, ...)` 绕过 setter 直接覆盖值（不删成员，只重试一次）。
+
+**结果（主人实测 + 我读日志）**：
+
+```
+dumped/ignoreprop.txt : 305 行，全部 retry_hr=0     ← 「写成功」了 305 次
+dumped/setfail.txt    : 305 条                        ← 每次都在报同一个失败
+Logs/last_launch.log  : open() OK 一次 → KRKR_FINISHED exit_code=0
+表现                  : 首次进入就白屏卡死（主人截图）
+```
+
+**结论（重要，别再犯）**：让这次写入「成功」会让 `initialize.tjs` **无限自我重入**（305 次），连第一次进入都被拖死。也就是说——
+
+> **这个写入失败是脚本自身重入保护的产物，不是要消灭的敌人。**
+> 强制成功 = 破坏它的保护逻辑。
+
+所以真正的缺陷在**每会话的脚本状态**（预处理器 `@set(PACKED=1)/@set(DEBUG=…)` 的作用域或上下文对象的初始状态），不在属性本身。
+
+**已做**：`#49` 回滚（脚本里留 `ROLLED BACK` 标记），引擎重建绿色（03:57），App 重建 + 安装 + 停止。**回归自检**：`open_ok=1`、`setfail=0`、`KRKR_FINISHED exit_code=0` → 首次进入恢复正常。
+
+**下一个要验证的假设（一次一个）**：统计**每个会话里 `initialize.tjs` 被执行了几次**、以及预处理器变量在会话间是否残留 —— 如果会话 2 里它被执行的次数与会话 1 不同，就实锤「脚本状态跨会话残留」，修法随之上移到会话初始化阶段（`TVPBeginSystemSession()` 或 Scripts 引擎初始化处）。
