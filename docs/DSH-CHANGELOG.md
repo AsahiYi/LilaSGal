@@ -1580,3 +1580,36 @@ readfail:      hr=-1001 member=count obj=0x60000331a120 objthis=0x600003364500 i
 
 **本轮工程经验**：`rm -rf ~/.cache/…/vcpkg-downloads` 会逼 vcpkg 重新下载（代理不稳时构建失败）；
 磁盘只剩 3.3 GiB 时**只编引擎 + 热替换 framework**是可行的省空间路径（本轮就用它跑了两次验证）。
+
+### D75 · 收口（第 15 轮）：`#70` 确认在跑、失败点已前移到 `.count`；引擎侧修法到此为止，交付状态定版（2026-12-10 19:4x）
+
+**确认 `#70` 真的生效**（本轮最后一条实测）
+
+```
+dumped/ = exec2.txt globalfb.txt padmap_shim.txt readfail.txt setfail.txt startup_error.txt
+padmap_shim.txt → "seeded ShortCutInitialPadKeyMap"
+```
+
+→ 桩确实执行了；`strings` 在那个 framework 里搜不到符号名（构建时本地符号被剥离，属正常），但**行为证据**在。
+
+**失败点已经两次前移（本轮最有价值的进展）**
+
+| 阶段 | 失败成员 | 说明 |
+|---|---|---|
+| 起点（D60） | `MenuItem`（读 `%20`，寄存器 null） | 最初的现象 |
+| `#69` 后（D74） | `ShortCutInitialPadKeyMap` | 空帧槽读全局 → 回退 global 生效（94 次） |
+| `#70` 后（本轮） | **`count`** | padmap 桩生效，但还有别的全局为 null，读它的 `.count` 失败 |
+
+**结论（诚实定版）**
+
+- 这条链的本质是：**该游戏在 `startup.tjs` 里依赖若干由 `gamepad.dll` / 其它未实现插件提供的全局**，我们的引擎没有这些实现，于是会话 2 的初始化沿途不断遇到 null 全局。
+- 每一处都能用「补一个空桩」往前推一格（`#69` 解空槽访问、`#70` 补 padmap），但**这是逐点打补丁**，不是根治；而且 `#69`/`#70` 都改变了 TJS 语义/注入游戏全局，**不适合进正式包**。
+- 正式交付维持 **0.2.2 (13) 严格语义版**（88,078,022 B / `91528bc2…`），用户可见路径（首次进入 + 返回库再进走保活 resume）零报错；`REOPEN_LOOP`（强制 stop+start）仍会撞该问题，契约里已标 `reentrant:false`。
+
+**如果要真正根治，需要的是（按性价比排序）**
+
+1. 补齐 `gamepad.dll`（以及 `kztouch.dll` / `wfBasicEffect.dll` / `proxyfs.dll`）的**最小实现**，让游戏初始化拿到的全局都是真对象；
+2. 或在引擎里实现「startup 期间缺失全局 → 自动供给空对象」的**白名单机制**（比逐点打补丁可控，但要逐项列名）；
+3. 或把该游戏固定为「不支持同进程重入」，宿主永久走保活（当前策略）。
+
+**本轮交付物**：`#69`/`#70` 两个补丁与全部只读探针留在仓库（默认不改变行为的部分已门控），文档 `docs/OPEN-ISSUE-KRKR2-REENTRY.md` 已同步更新。

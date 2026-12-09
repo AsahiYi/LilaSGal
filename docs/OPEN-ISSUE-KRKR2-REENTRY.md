@@ -82,3 +82,21 @@ trace: override.tjs[KAGWindow_createMyMenus]
 | 用户可见路径 | 首次进入 ✅、返回库再进 ✅（保活 resume）、`REOPEN_LOOP` ❌ |
 | 引擎契约 | `engines/manifest.json` 中 krkr `reentrant:false`（同进程重入暂不支持，宿主走保活） |
 | 保留补丁 | `#52`（startup 异常落盘，低噪声）、`#57`（objthis-proxy 堆化，隐患修复） |
+
+---
+
+## 6. 2026-12-10 19:4x 最终更新（第 15 轮）
+
+**失败点已两次前移**：`MenuItem` → `ShortCutInitialPadKeyMap` → **`count`**。
+
+- `#69`（空帧槽读全局→回退 global）实测触发 **94 次**，把 `ShortCutInitialPadKeyMap` 那一关过了；
+- `#70`（startup 前把 `ShortCutInitialPadKeyMap` 塞成空 `Dictionary`）确认执行（`dumped/padmap_shim.txt`），失败点随之前移到 `.count`；
+- 结论：该游戏 `startup.tjs` 依赖 `gamepad.dll` 等**未实现插件**提供的全局，每补一个桩就能往前推一格，但这是逐点打补丁，且 `#69/#70` 改变语义，**不进正式包**。
+
+**根治路线（性价比排序）**
+
+1. 补 `gamepad.dll` / `kztouch.dll` / `wfBasicEffect.dll` / `proxyfs.dll` 的最小实现；
+2. 引擎侧做「startup 期缺失全局 → 自动供给空对象」的白名单机制（比逐点补丁可控，但要逐项列名）；
+3. 或固定 `reentrant:false`，宿主永久走保活（当前策略，用户可见路径零报错）。
+
+**正式交付**：0.2.2 (13)，88,078,022 B，sha256 `91528bc26d4a44149e96f4668c0beb6e9c216d8241451a8b9b9ac07e8b4807a0`。
