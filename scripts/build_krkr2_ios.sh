@@ -4243,32 +4243,6 @@ PY_DSH59
 grep -q 'DSH-GPD-IP' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-59] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-59 (gpd ip probe)"
 
-# [DSH-PATCH-61 20261210] one-line MenuItem presence probe before menus/override
-python3 - "${SRC_DIR}/cpp/core/base/ScriptMgnIntf.cpp" << 'PY_DSH61'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-t = p.read_text(encoding="utf-8")
-if "DSH-MENU-PROBE" in t:
-    print("menu probe already present")
-    raise SystemExit(0)
-anchor = '    // [DSH-EXEC-TRACE] which storage scripts run, in which order, resolved from where'
-if t.count(anchor) != 1:
-    raise SystemExit("anchor count=%d" % t.count(anchor))
-ins = '    { // [DSH-MENU-PROBE] one line per menus/override run: is MenuItem defined?\n        std::string dshNm = name.AsStdString();\n        if(dshNm.find("enus.tjs") != std::string::npos || dshNm.find("verride.tjs") != std::string::npos) {\n            const char *dshH = std::getenv("HOME");\n            std::string dshD = std::string(dshH ? dshH : ".") + "/Documents/dumped";\n            std::filesystem::create_directories(dshD);\n            if(FILE *dshF = std::fopen((dshD + "/menu_probe.txt").c_str(), "a")) {\n                int dshRc = -999, dshTy = -1;\n                try {\n                    if(TVPScriptEngine) {\n                        iTJSDispatch2 *dshG = TVPScriptEngine->GetGlobalNoAddRef();\n                        if(dshG) {\n                            tTJSVariant dshV;\n                            dshRc = static_cast<int>(dshG->PropGet(0, TJS_W("MenuItem"), nullptr, &dshV, dshG));\n                            if(dshRc == TJS_S_OK) dshTy = static_cast<int>(dshV.Type());\n                        }\n                    }\n                } catch(...) { }\n                std::fprintf(dshF, "[%s] MenuItem rc=%d ty=%d ", dshNm.c_str(), dshRc, dshTy);\n                std::fputc(10, dshF);\n                std::fclose(dshF);\n            }\n        }\n    }\n' + "\n"
-t = t.replace(anchor, ins + anchor, 1)
-for inc in ("#include <cstdio>", "#include <cstdlib>", "#include <filesystem>", "#include <string>"):
-    if inc not in t:
-        ls = t.split("\n")
-        for i, l in enumerate(ls):
-            if l.lstrip().startswith("#include"):
-                ls.insert(i, inc + " // [DSH-MENU-PROBE]")
-                break
-        t = "\n".join(ls)
-p.write_text(t, encoding="utf-8")
-print("[krkr2] Patched menu probe: DSH-MENU-PROBE")
-PY_DSH61
-grep -q 'DSH-MENU-PROBE' "${SRC_DIR}/cpp/core/base/ScriptMgnIntf.cpp" || { echo "::error::[DSH-PATCH-61] not applied" >&2; exit 1; }
-echo "[krkr2] Verified DSH-PATCH-61 (menu probe)"
 
 # [DSH-PATCH-62 20261210] null-object property read yields void instead of throwing
 python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH62'
@@ -4299,26 +4273,6 @@ PY_DSH62
 grep -q 'DSH-NULL-YIELD' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-62] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-62 (null-yield)"
 
-# [DSH-PATCH-63 20261210] log MenuItem reads (object pointer + type + context)
-python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH63'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-t = p.read_text(encoding="utf-8")
-if "DSH-MENUITEM-READ" in t:
-    print("menuitem read probe already present")
-    raise SystemExit(0)
-anchor = """        tTJSVariantClosure clo = ra_code2->AsObjectClosureNoAddRef();
-        tTJSVariant *name = TJS_GET_VM_REG_ADDR(DataArea, code[3]);
-"""
-if t.count(anchor) != 1:
-    raise SystemExit("anchor count=%d" % t.count(anchor))
-ins = '        // [DSH-MENUITEM-READ] who reads MenuItem, and through which object?\n        {\n            ttstr dshMn(name->GetString());\n            if(dshMn.AsStdString() == "MenuItem") {\n                const char *dshH = std::getenv("HOME");\n                std::string dshD = std::string(dshH ? dshH : ".") + "/Documents/dumped";\n                std::filesystem::create_directories(dshD);\n                if(FILE *dshF = std::fopen((dshD + "/menuitem_read.txt").c_str(), "a")) {\n                    std::fprintf(dshF, "read MenuItem obj=%p objTy=%d ctx=%p ", static_cast<void *>(clo.Object),\n                        static_cast<int>(ra_code2->Type()), static_cast<const void *>(this));\n                    std::fputc(10, dshF);\n                    std::fclose(dshF);\n                }\n            }\n        }\n' + "\n"
-t = t.replace(anchor, anchor + ins, 1)
-p.write_text(t, encoding="utf-8")
-print("[krkr2] Patched menuitem read probe: DSH-MENUITEM-READ")
-PY_DSH63
-grep -q 'DSH-MENUITEM-READ' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-63] not applied" >&2; exit 1; }
-echo "[krkr2] Verified DSH-PATCH-63 (menuitem read)"
 
 
 
@@ -4594,3 +4548,5 @@ ls -lh "${ARCHIVE_PATH}"
 echo "[krkr2] SUCCESS: ${ARCHIVE_PATH}"
 
 # [DSH-PATCH-60] REMOVED 2026-12-10: brace/py-quoting damage; timing tested host-side instead.
+# [DSH-PATCH-61/63] REMOVED 2026-12-10: per-read file probes were far too noisy for a
+# shipped engine (thousands of writes). One-shot startup diagnostics (#52) remain.
