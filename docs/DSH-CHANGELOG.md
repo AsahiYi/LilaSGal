@@ -1218,3 +1218,27 @@ null-object read member=MenuItem objthis=0x0
 **本轮结论**：三条线索都不能解释「会话 2 的 class 体为什么读到空 proxy」。下一步把探针从 `tick`（太晚）移到**会话初始化之后、脚本执行之前**，并在 `ExecuteCode`（class 体的另一条执行路径）入口也记 `ra[-2]/ra[-1]`——怀疑 class 体走的是 `ExecuteCode` 而非 `ExecuteAsFunction`，而 `ExecuteCode` 里没有设置 `ra[-2]`。
 
 **状态**：`#57` 保留（隐患修复，不影响行为）；`#56` 只读探针保留；krkr `reentrant:false`；0.2.1 (12) 仍是当前交付包。
+
+### D62 · 决定性寄存器数据：崩溃那次读，`%-2`/`%-1` 都是 tvtNull（带陈旧指针）（2026-12-10 04:0x）
+
+`#53` 加上寄存器快照后，崩溃现场第一次有了**寄存器级证据**：
+
+```
+null-object read member=MenuItem objthis=0x0 flags=0
+  ra_m2ty=1 ra_m2obj=0x6000005fd2a0      ← %-2 的类型 = 1 (tvtNull)，却留着对象指针
+  ra_m1ty=1 ra_m1obj=0x600003358dc0      ← %-1 同理
+```
+
+**解读**
+
+1. `type == 1` 是 `tvtNull`。也就是说读 `MenuItem` 时，目标对象是一个**空值变体**（不是「proxy 被初始化成 global」那种情形）。
+2. `ra[-2]` / `ra[-1]` 同时为 Null，且指针非空 → 这是「**先被 Clear/置空、指针残留**」的形态，不是「从未初始化」。
+3. 结合 `Override.tjs` 里 `gpd %3, %-2.*6 // MenuItem` → 说明脚本在**列表/槽位为空**的情况下仍去读它的成员。
+
+**由此推翻「引擎丢 objthis」这条主线**：`objthis` 是脚本自己置空的（`%-1`/`%-2` 都被写成 Null），引擎只是照做。
+
+**试过并失败的修法（已加入并回滚候选）**：`[DSH-PATCH-58]` 在 `GetPropertyDirect` 里对「`code[2] == -2` 且对象为空」回退 global —— **无效**：日志里 `objthis` 仍是 `0x0`，说明**该读的目标寄存器并不是 `%-2`**（`ra_m2/ra_m1` 只是帧状态，不是读取目标）。`#58` 判定条件写错了，需要改成「按 code[2] 的实际值判断 + 打印 code[1..4]」再试。
+
+**下一步（明确）**
+- 在 `#53` 的空读日志里补打 `code[1]`、`code[2]`、`code[3]` 与 `TJS_GET_VM_REG_ADDR(ra, code[2])` 的类型，确认到底读的是哪个寄存器；
+- 若确认是脚本把某个全局/成员置空（例如菜单配置项默认值为 null），则修法应在**会话 2 的脚本状态**（例如 `Config.tjs` 的默认值表被清空），而不是引擎的 objthis 路径。

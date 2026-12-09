@@ -3852,7 +3852,7 @@ PY_DSH50
 grep -q 'DSH-EXEC-COUNT' "${SRC_DIR}/cpp/core/base/ScriptMgnIntf.cpp" || { echo "::error::[DSH-PATCH-50] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-50 (exec counter)"
 
-# [DSH-PATCH-51 20261209] log every TVPExecuteStorage call (context overload only)
+# [DSH-PATCH-51 20261209] trace every TVPExecuteStorage call + its resolved path
 python3 - "${SRC_DIR}/cpp/core/base/ScriptMgnIntf.cpp" << 'PY_DSH51'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
@@ -3869,7 +3869,7 @@ if t.count(anchor) != 1:
 
 L = []
 L.append(anchor.rstrip("\n"))
-L.append("    // [DSH-EXEC-TRACE] which storage scripts run, in which order, with which context")
+L.append("    // [DSH-EXEC-TRACE] which storage scripts run, in which order, resolved from where")
 L.append("    {")
 L.append("        const char *dshH = std::getenv(\"HOME\");")
 L.append("        std::string dshD = std::string(dshH ? dshH : \".\") + \"/Documents/dumped\";")
@@ -3877,9 +3877,12 @@ L.append("        std::filesystem::create_directories(dshD);")
 L.append("        static int dshSeq = 0;")
 L.append("        ++dshSeq;")
 L.append("        if(FILE *dshF = std::fopen((dshD + \"/exec2.txt\").c_str(), \"a\")) {")
-L.append("            std::fprintf(dshF, \"#%d %s context=%p expr=%d\\n\", dshSeq,")
+L.append("            ttstr dshPlace;")
+L.append("            try { dshPlace = TVPSearchPlacedPath(name); } catch(...) { }")
+L.append("            std::fprintf(dshF, \"#%d %s context=%p expr=%d place=%s\\n\", dshSeq,")
 L.append("                name.AsStdString().c_str(), static_cast<void *>(context),")
-L.append("                isexpression ? 1 : 0);")
+L.append("                isexpression ? 1 : 0,")
+L.append("                ttstr(dshPlace).AsStdString().c_str());")
 L.append("            std::fclose(dshF);")
 L.append("        }")
 L.append("    }")
@@ -3895,10 +3898,11 @@ for inc in ("#include <cstdio>", "#include <cstdlib>", "#include <filesystem>", 
                 break
         t = "\n".join(ls)
 p.write_text(t, encoding="utf-8")
-print("[krkr2] Patched exec trace: DSH-EXEC-TRACE")
+print("[krkr2] Patched exec trace (with place): DSH-EXEC-TRACE")
 PY_DSH51
 grep -q 'DSH-EXEC-TRACE' "${SRC_DIR}/cpp/core/base/ScriptMgnIntf.cpp" || { echo "::error::[DSH-PATCH-51] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-51 (exec trace)"
+
 
 # [DSH-PATCH-52 20261209] inline dump of the swallowed startup.tjs error (minimal surface)
 python3 - "${SRC_DIR}/cpp/core/base/ScriptMgnIntf.cpp" << 'PY_DSH52'
@@ -3965,9 +3969,13 @@ L.append("            const char *dshH = std::getenv(\"HOME\");")
 L.append("            std::string dshD = std::string(dshH ? dshH : \".\") + \"/Documents/dumped\";")
 L.append("            std::filesystem::create_directories(dshD);")
 L.append("            if(FILE *dshF = std::fopen((dshD + \"/nullread.txt\").c_str(), \"a\")) {")
-L.append("                std::fprintf(dshF, \"null-object read member=%s objthis=%p flags=%u\\n\",")
+L.append("                tTJSVariantClosure dshP = ra[-2].AsObjectClosureNoAddRef();")
+L.append("                tTJSVariantClosure dshT = ra[-1].AsObjectClosureNoAddRef();")
+L.append("                std::fprintf(dshF, \"null-object read member=%s objthis=%p flags=%u ra_m2ty=%d ra_m2obj=%p ra_m1ty=%d ra_m1obj=%p\\n\",")
 L.append("                    ttstr(name->GetString()).AsStdString().c_str(),")
-L.append("                    static_cast<void *>(clo.ObjThis), static_cast<unsigned>(flags));")
+L.append("                    static_cast<void *>(clo.ObjThis), static_cast<unsigned>(flags),")
+L.append("                    (int)ra[-2].Type(), static_cast<void *>(dshP.Object),")
+L.append("                    (int)ra[-1].Type(), static_cast<void *>(dshT.Object));")
 L.append("                std::fclose(dshF);")
 L.append("            }")
 L.append("        }")
@@ -4154,6 +4162,40 @@ print("[krkr2] Patched proxy lifetime: DSH-PROXY-HEAP")
 PY_DSH57
 grep -q 'DSH-PROXY-HEAP' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-57] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-57 (proxy lifetime)"
+
+# [DSH-PATCH-58 20261210] null `%-2` (objthis-proxy) falls back to the global object on read
+python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH58'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-PROXY-FALLBACK" in t:
+    print("proxy fallback already present")
+    raise SystemExit(0)
+anchor = """        tTJSVariantClosure clo = ra_code2->AsObjectClosureNoAddRef();
+        tTJSVariant *name = TJS_GET_VM_REG_ADDR(DataArea, code[3]);
+"""
+if t.count(anchor) != 1:
+    raise SystemExit("anchor count=%d" % t.count(anchor))
+
+L = []
+L.append(anchor.rstrip("\n"))
+L.append("        // [DSH-PROXY-FALLBACK] a cleared objthis-proxy (%-2) must not turn a read into")
+L.append("        // 'Accessing to nullptr object'; resolve it against the global object instead.")
+L.append("        if(code[2] == -2 && clo.Object == nullptr) {")
+L.append("            iTJSDispatch2 *dshGFallback = Block->GetTJS()->GetGlobalNoAddRef();")
+L.append("            if(dshGFallback) {")
+L.append("                clo.Object = dshGFallback;")
+L.append("                if(!clo.ObjThis) clo.ObjThis = dshGFallback;")
+L.append("            }")
+L.append("        }")
+body = "\n".join(L) + "\n"
+
+t = t.replace(anchor, body, 1)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched proxy fallback: DSH-PROXY-FALLBACK")
+PY_DSH58
+grep -q 'DSH-PROXY-FALLBACK' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-58] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-58 (proxy fallback)"
 
 
 # [DSH-PATCH-55 20261209] FIX: null objthis falls back to the global object (top-level `this`)
