@@ -3668,6 +3668,55 @@ PY_DSH45
 grep -q 'DSH-PROBE-FILE' "${SRC_DIR}/cpp/core/environ/Application.cpp" || { echo "::error::[DSH-PATCH-45] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-45 (file probe)"
 
+# [DSH-PATCH-46 20261209] log property-write failures (who said ACCESSDENYED)
+python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH46'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-PROBE-SETFAIL" in t:
+    print("setfail probe already present")
+    raise SystemExit(0)
+anchor = """        if(TJS_FAILED(hr))
+            TJSThrowFrom_tjs_error(
+                hr, TJS_GET_VM_REG(DataArea, code[2]).GetString());
+"""
+if t.count(anchor) != 1:
+    raise SystemExit("anchor count=%d" % t.count(anchor))
+
+probe = """        if(TJS_FAILED(hr)) {
+            // [DSH-PROBE-SETFAIL] who rejected this write?
+            const char *dshHome = std::getenv("HOME");
+            std::string dshDir = std::string(dshHome ? dshHome : ".") + "/Documents/dumped";
+            std::filesystem::create_directories(dshDir);
+            if(FILE *dshF = std::fopen((dshDir + "/setfail.txt").c_str(), "a")) {
+                ttstr dshName = TJS_GET_VM_REG(DataArea, code[2]).GetString();
+                std::fprintf(dshF, "hr=%d name=%s obj=%p objthis=%p flags=%u\\n",
+                    static_cast<int>(hr), dshName.AsStdString().c_str(),
+                    static_cast<void *>(clo.Object), static_cast<void *>(clo.ObjThis),
+                    static_cast<unsigned>(flags));
+                std::fclose(dshF);
+            }
+        }
+        if(TJS_FAILED(hr))
+            TJSThrowFrom_tjs_error(
+                hr, TJS_GET_VM_REG(DataArea, code[2]).GetString());
+"""
+t = t.replace(anchor, probe, 1)
+for inc in ("#include <cstdio>", "#include <cstdlib>", "#include <filesystem>", "#include <string>"):
+    if inc not in t:
+        lines = t.split("\n")
+        for i, l in enumerate(lines):
+            if l.startswith("#include"):
+                lines.insert(i, inc + " // [DSH-PROBE-SETFAIL]")
+                break
+        t = "\n".join(lines)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched property-write failure probe: DSH-PROBE-SETFAIL")
+PY_DSH46
+grep -q 'DSH-PROBE-SETFAIL' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-46] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-46 (setfail probe)"
+
+
 
 
 

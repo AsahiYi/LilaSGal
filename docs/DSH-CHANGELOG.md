@@ -870,3 +870,23 @@ run=1 vm=0x6000022140a0 global=0x600003379d60 get=0 ens=0 ign=0 pln=0 mus=0 sys=
 - **C**：接受现状——保活方案（`GameSessionKeeper`）已经在 0.2.0 里稳定工作，二次进入靠 resume 不靠重建
 
 **代码现状**：`[DSH-PATCH-45]` 文件探针已重写干净（默认 `LILAS_PROBE_GLOBAL` 门控），krkr2 模拟器引擎构建绿色（15:49 产物）。
+
+### D49 · 🎯 抓到真凶现场：`hr=-1007 name=debugWindowEnabled obj=0x60000348ae40 objthis=0x0 flags=512`（2026-12-09 22:5x）
+
+`[DSH-PATCH-46]` 在 `tjsInterCodeExec.cpp` 的 `SetPropertyDirect()` 失败分支打点（`FILE*` 写 `Documents/dumped/setfail.txt`），第一次跑就命中了真实失败：
+
+```
+hr=-1007 name=debugWindowEnabled obj=0x60000348ae40 objthis=0x0 flags=512
+```
+
+| 字段 | 含义 |
+|---|---|
+| `hr=-1007` | `TJS_E_ACCESSDENYED` —— **就是游戏报的那个「只读」错误码**，实锤抓到了 |
+| `name=debugWindowEnabled` | 属性名 |
+| `obj=0x60000348ae40` | **真正拒绝写入的对象**（不是脚本 global，也不是我们探针里的 `System`） |
+| `objthis=0x0` | 调用时没有 objthis（走的是 `ra[-1].AsObjectNoAddRef()` 那条分支） |
+| `flags=512` | `TJS_MEMBERENSURE` —— 正是 `spde` 用的标志 |
+
+**这一步的意义**：从 D42 的反汇编猜测 → D46/D47/D48 排除 global 与 System → 现在有了**具体的对象指针**。下一步只需在这个对象上取类名（`ClassInstanceInfo` / `TJS_CII_*`）就能知道它是谁（`SystemEx` 封装？KAG 的窗口对象？），然后针对它做会话重置。
+
+**顺带记录**：此刻 VM 的 SSH（127.0.0.1:33133）已连不上（Connection refused），下一轮开工前需要先把虚拟机/端口转发起来。
