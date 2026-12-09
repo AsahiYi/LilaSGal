@@ -3668,7 +3668,7 @@ PY_DSH45
 grep -q 'DSH-PROBE-FILE' "${SRC_DIR}/cpp/core/environ/Application.cpp" || { echo "::error::[DSH-PATCH-45] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-45 (file probe)"
 
-# [DSH-PATCH-46 20261209] log property-write failures (who said ACCESSDENYED)
+# [DSH-PATCH-46 20261209] log property-write failures (who said ACCESSDENYED) + member fingerprint
 python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH46'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
@@ -3683,38 +3683,56 @@ anchor = """        if(TJS_FAILED(hr))
 if t.count(anchor) != 1:
     raise SystemExit("anchor count=%d" % t.count(anchor))
 
-probe = """        if(TJS_FAILED(hr)) {
-            // [DSH-PROBE-SETFAIL] who rejected this write?
-            const char *dshHome = std::getenv("HOME");
-            std::string dshDir = std::string(dshHome ? dshHome : ".") + "/Documents/dumped";
-            std::filesystem::create_directories(dshDir);
-            if(FILE *dshF = std::fopen((dshDir + "/setfail.txt").c_str(), "a")) {
-                ttstr dshName = TJS_GET_VM_REG(DataArea, code[2]).GetString();
-                std::fprintf(dshF, "hr=%d name=%s obj=%p objthis=%p flags=%u\\n",
-                    static_cast<int>(hr), dshName.AsStdString().c_str(),
-                    static_cast<void *>(clo.Object), static_cast<void *>(clo.ObjThis),
-                    static_cast<unsigned>(flags));
-                std::fclose(dshF);
-            }
-        }
-        if(TJS_FAILED(hr))
-            TJSThrowFrom_tjs_error(
-                hr, TJS_GET_VM_REG(DataArea, code[2]).GetString());
-"""
-t = t.replace(anchor, probe, 1)
+L = []
+L.append("        if(TJS_FAILED(hr)) {")
+L.append("            // [DSH-PROBE-SETFAIL] who rejected this write? (plain FILE*; spdlog from this TU is lost)")
+L.append("            const char *dshHome = std::getenv(\"HOME\");")
+L.append("            std::string dshDir = std::string(dshHome ? dshHome : \".\") + \"/Documents/dumped\";")
+L.append("            std::filesystem::create_directories(dshDir);")
+L.append("            if(FILE *dshF = std::fopen((dshDir + \"/setfail.txt\").c_str(), \"a\")) {")
+L.append("                ttstr dshName = TJS_GET_VM_REG(DataArea, code[2]).GetString();")
+L.append("                std::fprintf(dshF, \"hr=%d name=%s obj=%p objthis=%p flags=%u\\n\",")
+L.append("                    static_cast<int>(hr), dshName.AsStdString().c_str(),")
+L.append("                    static_cast<void *>(clo.Object), static_cast<void *>(clo.ObjThis),")
+L.append("                    static_cast<unsigned>(flags));")
+L.append("                const tjs_char *dshProbe[] = { TJS_W(\"System\"), TJS_W(\"Scripts\"),")
+L.append("                    TJS_W(\"Storages\"), TJS_W(\"Plugins\"), TJS_W(\"KAG\"), TJS_W(\"Window\"),")
+L.append("                    TJS_W(\"Layer\"), TJS_W(\"Menu\"), TJS_W(\"Console\"), TJS_W(\"Debug\"),")
+L.append("                    TJS_W(\"TVP\"), TJS_W(\"debugWindowEnabled\"), TJS_W(\"inXP3archivePacked\"),")
+L.append("                    TJS_W(\"convertMode\") };")
+L.append("                std::string dshHits;")
+L.append("                if(clo.Object) {")
+L.append("                    for(const tjs_char *dshKey : dshProbe) {")
+L.append("                        tTJSVariant dshV;")
+L.append("                        const tjs_error dshEr = clo.Object->PropGet(0, dshKey, nullptr, &dshV, clo.ObjThis);")
+L.append("                        if(dshEr == TJS_S_OK) {")
+L.append("                            dshHits += ttstr(dshKey).AsStdString();")
+L.append("                            dshHits += \",\";")
+L.append("                        }")
+L.append("                    }")
+L.append("                }")
+L.append("                std::fprintf(dshF, \"  members=%s\\n\", dshHits.c_str());")
+L.append("                std::fclose(dshF);")
+L.append("            }")
+L.append("        }")
+L.append(anchor.rstrip("\n"))
+body = "\n".join(L) + "\n"
+
+t = t.replace(anchor, body, 1)
 for inc in ("#include <cstdio>", "#include <cstdlib>", "#include <filesystem>", "#include <string>"):
     if inc not in t:
-        lines = t.split("\n")
-        for i, l in enumerate(lines):
+        ls = t.split("\n")
+        for i, l in enumerate(ls):
             if l.startswith("#include"):
-                lines.insert(i, inc + " // [DSH-PROBE-SETFAIL]")
+                ls.insert(i, inc + " // [DSH-PROBE-SETFAIL]")
                 break
-        t = "\n".join(lines)
+        t = "\n".join(ls)
 p.write_text(t, encoding="utf-8")
 print("[krkr2] Patched property-write failure probe: DSH-PROBE-SETFAIL")
 PY_DSH46
 grep -q 'DSH-PROBE-SETFAIL' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-46] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-46 (setfail probe)"
+
 
 
 

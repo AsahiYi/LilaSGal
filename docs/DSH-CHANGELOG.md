@@ -951,3 +951,22 @@ D46 用文件探针（`FILE*` 写 `Documents/dumped/probe.txt`）在 **`tick()` 
 | 6 | 重来一次会怎么选 |
 
 同一份结论已按「重点」要求写入 `YiyiYimemory.md`（`20261209-56`，UTF-8 无 BOM + CRLF 已校验，1312 行、控制字节 0）。
+
+### D52 · 虚拟机不可用时的推进：验收矩阵文档 + setfail 探针加「对象指纹」（2026-12-09 15:3x）
+
+主人说虚拟机暂时用不了，于是挑**不依赖 VM** 的两件事做掉。
+
+**① `docs/ENGINE-ACCEPTANCE.md`（新）**：把「完全适配」量化为 8 项，逐引擎打表：
+
+| 引擎 | A1 启动 | A2 二次进入 | A3 存档 | A4 菜单 | A5 视频 | A6 字体 | A7 分辨率 | A8 崩溃恢复 | 合计 |
+|---|---|---|---|---|---|---|---|---|---|
+| krkr2 | ✅ | ⚠️ 保活兜底 | ❓ | ❓ | ❓ | ⚠️ | ❓ | ❓ | **1.5 / 8** |
+| siglus_rs (Siglus) | ✅ | ❓ | ❓ | ❓ | ❓ | ✅ | ❓ | ❓ | **2 / 8** |
+| siglus_rs (RealLive/AVG32/UK2) | ❓ ×3 | | | | | | | | **0 / 8** |
+| ethornell_rs / rfvp / sena_rs | ❓ | | | | | | | | **0 / 8** |
+
+并写明纪律：**「打包 + dlopen + ABI 导出」不计入这八项**，任何「支持某引擎」必须附本表对应行的实测证据，否则只能写「已集成，未验证」。
+
+**② `[DSH-PATCH-46]` 重写 + 对象指纹**：之前只打 `hr/name/obj/objthis/flags`；现在在失败对象上再探 14 个成员名（`System/Scripts/Storages/Plugins/KAG/Window/Layer/Menu/Console/Debug/TVP/debugWindowEnabled/inXP3archivePacked/convertMode`），把命中的写成 `members=a,b,c`。只用已验证可编译的 `PropGet` + `tjs_char` 字面量，不引入 `ClassInstanceInfo` 之类未核实的 API。**等 VM 回来构建一次即可知道 `0x60000348ae40` 是谁。**
+
+**附带发现（回答「Aether 24 个」时的实测）**：`detector.rs` 已经能给 **22 个引擎 id** 打分（adv32, advhd, artemis, catsystem2, cmvs, ethornell, flash, fvp, krkr, leaf, lucifen, mages, majiro, musica, n2system, onscripter, qlie, reallive, renpy, siglus, softpal, system4）——**识别层已经铺到接近 Aether 的广度，缺的是运行层（只有 5 个 framework）**。这个差距不是靠加规则能补的。
