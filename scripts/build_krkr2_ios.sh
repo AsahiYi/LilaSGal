@@ -3971,11 +3971,10 @@ L.append("            std::filesystem::create_directories(dshD);")
 L.append("            if(FILE *dshF = std::fopen((dshD + \"/nullread.txt\").c_str(), \"a\")) {")
 L.append("                tTJSVariantClosure dshP = ra[-2].AsObjectClosureNoAddRef();")
 L.append("                tTJSVariantClosure dshT = ra[-1].AsObjectClosureNoAddRef();")
-L.append("                std::fprintf(dshF, \"null-object read member=%s objthis=%p flags=%u ra_m2ty=%d ra_m2obj=%p ra_m1ty=%d ra_m1obj=%p\\n\",")
+L.append("                std::fprintf(dshF, \"null-object read member=%s objthis=%p flags=%u code1=%d code2=%d code3=%d tgt_ty=%d ra_m2ty=%d ra_m1ty=%d\\n\",")
 L.append("                    ttstr(name->GetString()).AsStdString().c_str(),")
 L.append("                    static_cast<void *>(clo.ObjThis), static_cast<unsigned>(flags),")
-L.append("                    (int)ra[-2].Type(), static_cast<void *>(dshP.Object),")
-L.append("                    (int)ra[-1].Type(), static_cast<void *>(dshT.Object));")
+L.append("                    code[1], code[2], code[3], (int)ra_code2->Type(), (int)ra[-2].Type(), (int)ra[-1].Type());")
 L.append("                std::fclose(dshF);")
 L.append("            }")
 L.append("        }")
@@ -4163,7 +4162,7 @@ PY_DSH57
 grep -q 'DSH-PROXY-HEAP' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-57] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-57 (proxy lifetime)"
 
-# [DSH-PATCH-58 20261210] null `%-2` (objthis-proxy) falls back to the global object on read
+# [DSH-PATCH-58 20261210] null `%-2` (objthis-proxy) falls back to the global object on read (v2)
 python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH58'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
@@ -4179,23 +4178,24 @@ if t.count(anchor) != 1:
 
 L = []
 L.append(anchor.rstrip("\n"))
-L.append("        // [DSH-PROXY-FALLBACK] a cleared objthis-proxy (%-2) must not turn a read into")
-L.append("        // 'Accessing to nullptr object'; resolve it against the global object instead.")
-L.append("        if(code[2] == -2 && clo.Object == nullptr) {")
-L.append("            iTJSDispatch2 *dshGFallback = Block->GetTJS()->GetGlobalNoAddRef();")
-L.append("            if(dshGFallback) {")
-L.append("                clo.Object = dshGFallback;")
-L.append("                if(!clo.ObjThis) clo.ObjThis = dshGFallback;")
+L.append("        // [DSH-PROXY-FALLBACK] `%-2` cleared to Null still keeps a stale object pointer, so")
+L.append("        // testing clo.Object alone is not enough - test the variant type.")
+L.append("        if(code[2] == -2 && (static_cast<int>(ra_code2->Type()) == 1 || clo.Object == nullptr)) {")
+L.append("            iTJSDispatch2 *dshGFb = Block->GetTJS()->GetGlobalNoAddRef();")
+L.append("            if(dshGFb) {")
+L.append("                clo.Object = dshGFb;")
+L.append("                if(!clo.ObjThis) clo.ObjThis = dshGFb;")
 L.append("            }")
 L.append("        }")
 body = "\n".join(L) + "\n"
 
 t = t.replace(anchor, body, 1)
 p.write_text(t, encoding="utf-8")
-print("[krkr2] Patched proxy fallback: DSH-PROXY-FALLBACK")
+print("[krkr2] Patched proxy fallback v2: DSH-PROXY-FALLBACK")
 PY_DSH58
 grep -q 'DSH-PROXY-FALLBACK' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-58] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-58 (proxy fallback)"
+
 
 
 # [DSH-PATCH-55 20261209] FIX: null objthis falls back to the global object (top-level `this`)

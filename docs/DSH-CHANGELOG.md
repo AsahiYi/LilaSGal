@@ -1242,3 +1242,25 @@ null-object read member=MenuItem objthis=0x0 flags=0
 **下一步（明确）**
 - 在 `#53` 的空读日志里补打 `code[1]`、`code[2]`、`code[3]` 与 `TJS_GET_VM_REG_ADDR(ra, code[2])` 的类型，确认到底读的是哪个寄存器；
 - 若确认是脚本把某个全局/成员置空（例如菜单配置项默认值为 null），则修法应在**会话 2 的脚本状态**（例如 `Config.tjs` 的默认值表被清空），而不是引擎的 objthis 路径。
+
+### D63 · 精确到指令：崩溃那次读是 `%20.MenuItem`，`%20` 是**本地寄存器且值为 Null**（2026-12-10 04:1x）
+
+`#53` 补打 `code[1..3]` 与目标类型后，拿到最后一层信息：
+
+```
+null-object read member=MenuItem objthis=0x0 flags=0
+  code1=40 code2=20 code3=40   tgt_ty=1   (ra_m2ty=1 ra_m1ty=1)
+```
+
+- `code[2] = 20` → 被读的**对象寄存器是 `%20`（正号 = 本地变量区）**，不是 `%-2`（objthis-proxy）。
+- `tgt_ty = 1` → `%20` 的变体类型是 **Null**。
+- 因此 `[DSH-PATCH-58]`（只对 `code[2] == -2` 回退 global）永远不可能命中——**判定对象就选错了**，两次 v1/v2 失败都由此而来。
+
+**含义（重要）**：这是一次**脚本层本地变量为 null 时读其成员**的行为，属于游戏逻辑在会话 2 里拿到空值；引擎只是照做。这条也彻底否掉「引擎丢 objthis」的整条主线。
+
+**顺带确认**：宿主传给引擎的画面尺寸是**写死的常量**（`PlayerContainerView.swift:490-491` → `CGSize(width: 2622, height: 1206), scale: 3.0`），与会话无关，排除「会话 2 尺寸为 0 导致菜单项为空」的猜想。
+
+**下一步（下一轮做）**
+1. 用 `tjs2dec disasm` 的 `%20` 反查：`KAGWindow_createMyMenus`（object 72）与 `KAGWindow_createMenus`（object 87）里哪条语句会写 `%20`、哪条读 `%20.MenuItem`；
+2. 找到那个「本应为对象却为 null」的来源（多半是 `getWindowResMenuItem(...)` 的返回值）；
+3. 若是「配置/分辨率列表为空」→ 追到会话 2 里 `Config.tjs` / `windowResolutionWidthList` 的初始化差异。
