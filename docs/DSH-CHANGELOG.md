@@ -970,3 +970,23 @@ D46 用文件探针（`FILE*` 写 `Documents/dumped/probe.txt`）在 **`tick()` 
 **② `[DSH-PATCH-46]` 重写 + 对象指纹**：之前只打 `hr/name/obj/objthis/flags`；现在在失败对象上再探 14 个成员名（`System/Scripts/Storages/Plugins/KAG/Window/Layer/Menu/Console/Debug/TVP/debugWindowEnabled/inXP3archivePacked/convertMode`），把命中的写成 `members=a,b,c`。只用已验证可编译的 `PropGet` + `tjs_char` 字面量，不引入 `ClassInstanceInfo` 之类未核实的 API。**等 VM 回来构建一次即可知道 `0x60000348ae40` 是谁。**
 
 **附带发现（回答「Aether 24 个」时的实测）**：`detector.rs` 已经能给 **22 个引擎 id** 打分（adv32, advhd, artemis, catsystem2, cmvs, ethornell, flash, fvp, krkr, leaf, lucifen, mages, majiro, musica, n2system, onscripter, qlie, reallive, renpy, siglus, softpal, system4）——**识别层已经铺到接近 Aether 的广度，缺的是运行层（只有 5 个 framework）**。这个差距不是靠加规则能补的。
+
+### D53 · krkr2 只读属性：从「哪个对象」推进到「会话 2 的对象是陈旧的」（2026-12-09 16:4x）
+
+**本轮拿到的硬证据**（全部来自文件探针，不依赖 spdlog）：
+
+| 观察 | 数据 |
+|---|---|
+| 会话 1 的脚本 global | `global=0x6000033700a0 has=0（存在） type=4（string）`，四路 `PropSet` **全 0**、`DeleteMember` 也 **0** |
+| 会话 2 失败对象 | `obj=0x600003426620 objthis=0x600003426620`（**objthis == obj**），成员含 `System,Scripts,Storages,Plugins,Window,Layer,Debug,debugWindowEnabled,inXP3archivePacked,convertMode` |
+| 关键差异 | 失败对象**不是**脚本 global（指针不同）；会话 2 里 global 指针**没有变化**（dbgwin 只触发一次）→ **VM 与 global 跨会话复用** |
+| 失败性质 | `hr=-1007`（ACCESSDENIED），`flags=512`（MEMBERENSURE），即 `spde` 写一个**已存在且为 closure 的成员**被拒 |
+
+**`[DSH-PATCH-48]` 试验（已回滚）**：在失败点先 `DeleteMember` 再重试一次写入 —— `del=0`、`retry_hr=0`，**属性层面完全成功**；但脚本随即**自我重入 305 次**（`setfail` 305 条、`open()` 永不返回）→ 说明「让写入成功」会让 `initialize.tjs` 走进它自己的递归分支，而会话 1 不会。**所以不能靠重试修，问题在「会话 2 的上下文对象是陈旧的」。**
+
+**结论（可执行的下一步）**
+1. 那个对象是 **KAG 每会话的上下文对象**（成员集与 KAG 的 global 上下文一致），它在会话 1 被创建后**没有随会话销毁**；
+2. 正确修法：**会话开始时把该对象上的 `debugWindowEnabled` 删掉**（而不是失败时重试），让会话 2 的脚本看到与会话 1 相同的初始状态；
+3. 落地位置：`TVPBeginSystemSession()`（`#31` 已经在这里做会话级重置）里遍历/定位该对象并 `DeleteMember`；或 hook `Scripts.exec` 的存储名，在 `initialize.tjs` 首次执行前清理。
+
+**代码现状**：`#46`（失败点记录 obj/objthis/flags + 成员指纹）与 `#47`（每会话一次打印 global 指纹，`dbgwin.txt`）保留，`#48` 已回滚并留标记；krkr2 模拟器引擎构建绿色（00:40 产物），首次进入正常、二次进入仍是 `KRKR_NATIVE_EXCEPTION`。

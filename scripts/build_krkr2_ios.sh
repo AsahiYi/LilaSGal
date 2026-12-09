@@ -3668,7 +3668,7 @@ PY_DSH45
 grep -q 'DSH-PROBE-FILE' "${SRC_DIR}/cpp/core/environ/Application.cpp" || { echo "::error::[DSH-PATCH-45] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-45 (file probe)"
 
-# [DSH-PATCH-46 20261209] log property-write failures (who said ACCESSDENYED) + member fingerprint
+# [DSH-PATCH-46 20261209] property-write failure probe: real objthis + object fingerprint
 python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH46'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
@@ -3689,11 +3689,12 @@ L.append("            // [DSH-PROBE-SETFAIL] who rejected this write? (plain FIL
 L.append("            const char *dshHome = std::getenv(\"HOME\");")
 L.append("            std::string dshDir = std::string(dshHome ? dshHome : \".\") + \"/Documents/dumped\";")
 L.append("            std::filesystem::create_directories(dshDir);")
+L.append("            iTJSDispatch2 *dshObjThis = clo.ObjThis ? clo.ObjThis : ra[-1].AsObjectNoAddRef();")
 L.append("            if(FILE *dshF = std::fopen((dshDir + \"/setfail.txt\").c_str(), \"a\")) {")
 L.append("                ttstr dshName = TJS_GET_VM_REG(DataArea, code[2]).GetString();")
 L.append("                std::fprintf(dshF, \"hr=%d name=%s obj=%p objthis=%p flags=%u\\n\",")
 L.append("                    static_cast<int>(hr), dshName.AsStdString().c_str(),")
-L.append("                    static_cast<void *>(clo.Object), static_cast<void *>(clo.ObjThis),")
+L.append("                    static_cast<void *>(clo.Object), static_cast<void *>(dshObjThis),")
 L.append("                    static_cast<unsigned>(flags));")
 L.append("                const tjs_char *dshProbe[] = { TJS_W(\"System\"), TJS_W(\"Scripts\"),")
 L.append("                    TJS_W(\"Storages\"), TJS_W(\"Plugins\"), TJS_W(\"KAG\"), TJS_W(\"Window\"),")
@@ -3704,8 +3705,7 @@ L.append("                std::string dshHits;")
 L.append("                if(clo.Object) {")
 L.append("                    for(const tjs_char *dshKey : dshProbe) {")
 L.append("                        tTJSVariant dshV;")
-L.append("                        const tjs_error dshEr = clo.Object->PropGet(0, dshKey, nullptr, &dshV, clo.ObjThis);")
-L.append("                        if(dshEr == TJS_S_OK) {")
+L.append("                        if(clo.Object->PropGet(0, dshKey, nullptr, &dshV, dshObjThis) == TJS_S_OK) {")
 L.append("                            dshHits += ttstr(dshKey).AsStdString();")
 L.append("                            dshHits += \",\";")
 L.append("                        }")
@@ -3732,6 +3732,85 @@ print("[krkr2] Patched property-write failure probe: DSH-PROBE-SETFAIL")
 PY_DSH46
 grep -q 'DSH-PROBE-SETFAIL' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-46] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-46 (setfail probe)"
+
+# [DSH-PATCH-47 20261209] dbgwin probe from tick(): once per distinct global object
+python3 - "${SRC_DIR}/shinki/native/NativeSession.cpp" << 'PY_DSH47'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-PROBE-DBGWIN" in t:
+    print("dbgwin probe already present")
+    raise SystemExit(0)
+
+lines = t.split("\n")
+last_inc = max(i for i, l in enumerate(lines) if l.lstrip().startswith("#include"))
+helper = []
+helper.append("")
+helper.append("// [DSH-PROBE-DBGWIN] per-session probe: is global.debugWindowEnabled read-only before/after?")
+helper.append("extern \"C\" void *dsh_global_snapshot;")
+helper.append("void *dsh_global_snapshot = nullptr;")
+helper.append("static void dshDbgWinProbe() {")
+helper.append("    try {")
+helper.append("        tTJS *dshVm = TVPGetScriptEngine();")
+helper.append("        if(!dshVm) return;")
+helper.append("        iTJSDispatch2 *dshG = dshVm->GetGlobalNoAddRef();")
+helper.append("        if(!dshG) return;")
+helper.append("        dsh_global_snapshot = static_cast<void *>(dshG);")
+helper.append("        static void *dshLastGlobal = nullptr;")
+helper.append("        if(dshLastGlobal == static_cast<void *>(dshG)) return;  // same session")
+helper.append("        dshLastGlobal = static_cast<void *>(dshG);")
+helper.append("        const char *dshHome = std::getenv(\"HOME\");")
+helper.append("        std::string dshDir = std::string(dshHome ? dshHome : \".\") + \"/Documents/dumped\";")
+helper.append("        std::filesystem::create_directories(dshDir);")
+helper.append("        FILE *dshF = std::fopen((dshDir + \"/dbgwin.txt\").c_str(), \"a\");")
+helper.append("        if(!dshF) return;")
+helper.append("        tTJSVariant dshV;")
+helper.append("        const tjs_error dshHas = dshG->PropGet(0, TJS_W(\"debugWindowEnabled\"), nullptr, &dshV, dshG);")
+helper.append("        std::fprintf(dshF, \"session global=%p has=%d type=%d\\n\",")
+helper.append("            static_cast<void *>(dshG), static_cast<int>(dshHas),")
+helper.append("            dshHas == TJS_S_OK ? static_cast<int>(dshV.Type()) : -1);")
+helper.append("        tTJSVariant dshNv(static_cast<tjs_int>(1));")
+helper.append("        const int dshE1 = static_cast<int>(dshG->PropSet(TJS_MEMBERENSURE, TJS_W(\"debugWindowEnabled\"), nullptr, &dshNv, dshG));")
+helper.append("        const int dshE2 = static_cast<int>(dshG->PropSet(TJS_MEMBERENSURE | TJS_IGNOREPROP, TJS_W(\"debugWindowEnabled\"), nullptr, &dshNv, dshG));")
+helper.append("        const int dshE3 = static_cast<int>(dshG->PropSet(0, TJS_W(\"debugWindowEnabled\"), nullptr, &dshNv, dshG));")
+helper.append("        const int dshE4 = static_cast<int>(dshG->PropSet(TJS_MEMBERMUSTEXIST, TJS_W(\"debugWindowEnabled\"), nullptr, &dshNv, dshG));")
+helper.append("        const int dshDel = static_cast<int>(dshG->DeleteMember(0, TJS_W(\"debugWindowEnabled\"), nullptr, dshG));")
+helper.append("        std::fprintf(dshF, \"  set=%d/%d/%d/%d del=%d\\n\", dshE1, dshE2, dshE3, dshE4, dshDel);")
+helper.append("        std::fclose(dshF);")
+helper.append("    } catch(...) {")
+helper.append("    }")
+helper.append("}")
+lines = lines[:last_inc + 1] + helper + lines[last_inc + 1:]
+t = "\n".join(lines)
+
+anchor = "void NativeSession::tick(float seconds) {"
+if t.count(anchor) != 1:
+    raise SystemExit("tick anchor count=%d" % t.count(anchor))
+t = t.replace(anchor, anchor + "\n    dshDbgWinProbe();", 1)
+
+for inc in ("#include <cstdio>", "#include <cstdlib>", "#include <filesystem>", "#include <string>", '#include "tjs.h"'):
+    if inc not in t:
+        ls = t.split("\n")
+        for i, l in enumerate(ls):
+            if l.lstrip().startswith("#include"):
+                ls.insert(i, inc + " // [DSH-PROBE-DBGWIN]")
+                break
+        t = "\n".join(ls)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched dbgwin probe (tick, per session): DSH-PROBE-DBGWIN")
+PY_DSH47
+grep -q 'DSH-PROBE-DBGWIN' "${SRC_DIR}/shinki/native/NativeSession.cpp" || { echo "::error::[DSH-PATCH-47] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-47 (dbgwin probe)"
+
+# [DSH-PATCH-48] ROLLED BACK 2026-12-09: retrying the write after DeleteMember made the
+# script re-run 305 times (no open() ever returned). Property-level retry is NOT the fix;
+# the member gets re-created as a closure by the script's own re-execution.
+
+
+
+
+
+
 
 
 
