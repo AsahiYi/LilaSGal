@@ -890,3 +890,49 @@ hr=-1007 name=debugWindowEnabled obj=0x60000348ae40 objthis=0x0 flags=512
 **这一步的意义**：从 D42 的反汇编猜测 → D46/D47/D48 排除 global 与 System → 现在有了**具体的对象指针**。下一步只需在这个对象上取类名（`ClassInstanceInfo` / `TJS_CII_*`）就能知道它是谁（`SystemEx` 封装？KAG 的窗口对象？），然后针对它做会话重置。
 
 **顺带记录**：此刻 VM 的 SSH（127.0.0.1:33133）已连不上（Connection refused），下一轮开工前需要先把虚拟机/端口转发起来。
+
+### D50 · 全面自检（2026-12-09 14:4x）：状态盘点 + 一处自我更正 + 三处待收尾
+
+**① 自我更正（重要）**：D44 写的「这一版里 `NativeSession::tick()` 根本没被调用」是**错的**。
+D46 用文件探针（`FILE*` 写 `Documents/dumped/probe.txt`）在 **`tick()` 内部**拿到了 200 条样本 —— 证明 tick 一直在跑。
+真实原因是：**`spdlog` 在这两个 TU（`NativeSession.cpp` 的 warn 之外、`Application.cpp`）里输出没有进 App 的 `last_launch.log`**，不是函数没执行。D43/D44 的结论按此更正，D45 的「改文件探针」是对的。
+
+**② 仓库状态**
+
+| 项 | 值 |
+|---|---|
+| 分支 / HEAD | `main` / `98aa6ab`（工作区干净） |
+| 未 push 提交 | **4 条**（`30640b6`…`98aa6ab`，含 D49 突破） |
+| changelog | **49 条**（D1–D49），其中 3 处 `ROLLED BACK`（`#37`/`#39`/`#41`，均已留标记） |
+| krkr2 补丁编号 | 20 个：24, 26–39, 41, 42, 43, 45, 46 |
+| rust 引擎补丁 | E1–E10 |
+| tools | `xp3dump4.py`(4.0 KB)、`emit_siglus_probe.rs`(1.5 KB) |
+| docs | `ARCHITECTURE.md` 6.3 KB、`DSH-CHANGELOG.md` 69.9 KB、`DSH-HANDOVER.md` 7.1 KB、`ENGINE-BRINGUP.md` 6.3 KB |
+
+**③ 产物与运行环境**
+
+| 项 | 实测 |
+|---|---|
+| IPA | `out/LilaSGal-unsigned.ipa` **88,065,574 B**，sha256 `8aab57d0…35c2`（0.2.0 (11)） |
+| 8800 静态服务 | ❌ **已挂**（HTTP ERR，需重启 `python -m http.server`） |
+| VM | 在线；根卷 **80 GiB / 用 12 GiB / 剩 11 GiB**（挂载点已变成 `disk2s4s1`） |
+| 引擎产物 | VM `out/engines/` **10 个 tarball**，共 170 MB |
+| framework | `Vendor/SimFrameworks/` 5 个（krkr2 / siglus_rs / ethornell_rs / rfvp / sena_rs） |
+| 模拟器 App | 已安装（iPhone 17 / iOS 26.5） |
+
+**④ 引擎矩阵（严格区分「打包验证」与「端到端」）**
+
+| 引擎 | 打包/签名/ABI | 端到端 |
+|---|---|---|
+| krkr2 | ✅ | ✅ 真游戏 CafeStella 实跑 |
+| siglus_rs | ✅ | ✅ `open() OK 1280x720`，场景执行完；`TIMEWAIT` 可停画面 |
+| ethornell_rs / rfvp / sena_rs | ✅（五引擎自检全绿） | ⏳ 缺真游戏 |
+
+**⑤ krkr2 根因进度**：`#31/#32/#35/#36` 修掉崩溃 → 保活兜底上线 → XP3 解包（46,976）+ tjs2dec 反汇编 → `Initialize.tjs` 逻辑 → 排除 global 与 `System`（四路写全 0）→ **抓到 `hr=-1007 name=debugWindowEnabled obj=0x60000348ae40 objthis=0x0 flags=512`**。下一步取该类名。
+
+**⑥ 三处待收尾**
+1. 4 条提交未 push（本轮已 push）
+2. 8800 静态服务重启（本轮已重启）
+3. 记忆文件**编号撞号**：`20261209-46` 出现两次（一条是 Rust skill 安装、一条是磁盘三数辨析），且末尾 `-46`~`-54` 属于**另一个并行会话**（磁盘扩容 GUI 排错）。历史不回改，后续引用加注。
+
+**⑦ 磁盘扩容现状（来自并行会话的记录，未执行）**：虚拟上限已 120 GiB、qcow2 实体 80 GiB、客人机容器仍 85.7 GB；CLI（`apfs resizeContainer` -69743/-69519）、`resizeVolume`（APFS Physical Store）、GUI 分区（操作失败）三条路全灭；判定为 GPT 备份头残留。拟定方案：`gpt add` 在空闲区建独立 42 GB 卷，**待主人批准**。
