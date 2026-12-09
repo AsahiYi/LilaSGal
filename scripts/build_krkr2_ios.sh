@@ -4299,6 +4299,27 @@ PY_DSH62
 grep -q 'DSH-NULL-YIELD' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-62] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-62 (null-yield)"
 
+# [DSH-PATCH-63 20261210] log MenuItem reads (object pointer + type + context)
+python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH63'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-MENUITEM-READ" in t:
+    print("menuitem read probe already present")
+    raise SystemExit(0)
+anchor = """        tTJSVariantClosure clo = ra_code2->AsObjectClosureNoAddRef();
+        tTJSVariant *name = TJS_GET_VM_REG_ADDR(DataArea, code[3]);
+"""
+if t.count(anchor) != 1:
+    raise SystemExit("anchor count=%d" % t.count(anchor))
+ins = '        // [DSH-MENUITEM-READ] who reads MenuItem, and through which object?\n        {\n            ttstr dshMn(name->GetString());\n            if(dshMn.AsStdString() == "MenuItem") {\n                const char *dshH = std::getenv("HOME");\n                std::string dshD = std::string(dshH ? dshH : ".") + "/Documents/dumped";\n                std::filesystem::create_directories(dshD);\n                if(FILE *dshF = std::fopen((dshD + "/menuitem_read.txt").c_str(), "a")) {\n                    std::fprintf(dshF, "read MenuItem obj=%p objTy=%d ctx=%p ", static_cast<void *>(clo.Object),\n                        static_cast<int>(ra_code2->Type()), static_cast<const void *>(this));\n                    std::fputc(10, dshF);\n                    std::fclose(dshF);\n                }\n            }\n        }\n' + "\n"
+t = t.replace(anchor, anchor + ins, 1)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched menuitem read probe: DSH-MENUITEM-READ")
+PY_DSH63
+grep -q 'DSH-MENUITEM-READ' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-63] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-63 (menuitem read)"
+
 
 
 
