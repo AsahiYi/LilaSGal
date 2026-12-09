@@ -1438,3 +1438,37 @@ startup_error=none
 → **用户可见路径零报错**；`REOPEN_LOOP`（强制 stop+start）仍会撞那个已知空对象问题（`reentrant:false` 契约）。
 
 **遗留**：`exec2.txt`（约 40 KB）与 `newtrace.txt`（约 270 KB）仍然每次运行写盘——不在崩溃路径上，但下一步应同样加 `LILAS_PROBE_EXEC` 门控（本轮脚本替换未生效，需重写）。
+
+### D70 · 发现一次「回滚没干净」：`#62` 仍在包里；`#64`（startup 重试）实测无效，两者已彻底移除并重出包（2026-12-10 11:2x）
+
+**① 回滚事故（重要教训）**
+
+D68 声称 `#62`（null 读→void）已回滚，但本轮 grep 构建缓存发现 `DSH-NULL-YIELD` **仍在** `tjsInterCodeExec.cpp` 里，且脚本本身也还留着块——所以 D68 之后那一版包（`6ba57a09…`）其实**仍带着改变语义的补丁**，错误信息显示为 `Cannot convert the variable type (() to Object)` 就是证据。
+
+→ 已用「按标签+验证行成对删除，循环到没有」的方式彻底清掉 `#62`；同样处理 `#64`。**教训：回滚必须验证 `grep -c` 归零，不能只看脚本里有没有 ROLLED BACK 注释。**
+
+**② `#64`（startup.tjs 一次性重试）实验**
+
+实现：`startup.tjs` 失败后，先**重跑一次** `startup.tjs`（而不是直接走 `initialize.tjs` 兜底）。
+
+实测：
+
+```
+startup_retry=retry-ok            ← 第二次执行「成功」返回
+Loading Plugin: AlphaMovie.dll Failed / …（18 个插件重新加载）
+startup.tjs threw scriptErr=Cannot convert the variable type (() to Object)   ← 仍然失败
+executing fallback system/Initialize.tjs
+APP_EXCEPTION
+```
+
+**结论**：重试会把整套初始化（含插件加载）**跑第二遍**，仍失败 → 不是可用修法，已移除。
+
+**③ 重新出包（严格语义）**
+
+| 项 | 值 |
+|---|---|
+| IPA | **88,078,022 B**，sha256 `91528bc26d4a44149e96f4668c0beb6e9c216d8241451a8b9b9ac07e8b4807a0` |
+| 8800 | 200 |
+| 相对上一版 | 移除 `#62`（语义）、`#64`（重试）；保留 `#52`（startup 异常落盘）、`#57`（proxy 堆化） |
+
+**④ 当前基线（回归确认）**：首次进入仍正常、保活路径零报错；`REOPEN_LOOP` 仍撞原始 `Accessing to nullptr object`（严格语义下）。

@@ -3947,6 +3947,7 @@ PY_DSH52
 grep -q 'DSH-ERR-DUMP' "${SRC_DIR}/cpp/core/base/ScriptMgnIntf.cpp" || { echo "::error::[DSH-PATCH-52] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-52 (startup error dump)"
 
+
 # [DSH-PATCH-53 20261209] log property reads through a NULL object (insert AFTER decls)
 python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH53'
 import pathlib, sys
@@ -4244,34 +4245,6 @@ grep -q 'DSH-GPD-IP' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "
 echo "[krkr2] Verified DSH-PATCH-59 (gpd ip probe)"
 
 
-# [DSH-PATCH-62 20261210] null-object property read yields void instead of throwing
-python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH62'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-t = p.read_text(encoding="utf-8")
-if "DSH-NULL-YIELD" in t:
-    print("null-yield already present")
-    raise SystemExit(0)
-anchor = """        tTJSVariantClosure clo = ra_code2->AsObjectClosureNoAddRef();
-        tTJSVariant *name = TJS_GET_VM_REG_ADDR(DataArea, code[3]);
-"""
-if t.count(anchor) != 1:
-    raise SystemExit("anchor count=%d" % t.count(anchor))
-ins = '        // [DSH-NULL-YIELD] a read through a null object yields void instead of throwing\n        if(clo.Object == nullptr) {\n            const char *dshH = std::getenv("HOME");\n            std::string dshD = std::string(dshH ? dshH : ".") + "/Documents/dumped";\n            std::filesystem::create_directories(dshD);\n            if(FILE *dshF = std::fopen((dshD + "/nullyield.txt").c_str(), "a")) {\n                std::fprintf(dshF, "yield-void member=%s ctx=%p ", name->GetString(), static_cast<const void *>(this));\n                std::fputc(10, dshF);\n                std::fclose(dshF);\n            }\n            TJS_GET_VM_REG_ADDR(ra, code[1])->Clear();\n            return;\n        }\n' + "\n"
-t = t.replace(anchor, anchor + ins, 1)
-for inc in ("#include <cstdio>", "#include <cstdlib>", "#include <filesystem>", "#include <string>"):
-    if inc not in t:
-        ls = t.split("\n")
-        for i, l in enumerate(ls):
-            if l.lstrip().startswith("#include"):
-                ls.insert(i, inc + " // [DSH-NULL-YIELD]")
-                break
-        t = "\n".join(ls)
-p.write_text(t, encoding="utf-8")
-print("[krkr2] Patched null-yield: DSH-NULL-YIELD")
-PY_DSH62
-grep -q 'DSH-NULL-YIELD' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-62] not applied" >&2; exit 1; }
-echo "[krkr2] Verified DSH-PATCH-62 (null-yield)"
 
 
 
@@ -4550,3 +4523,5 @@ echo "[krkr2] SUCCESS: ${ARCHIVE_PATH}"
 # [DSH-PATCH-60] REMOVED 2026-12-10: brace/py-quoting damage; timing tested host-side instead.
 # [DSH-PATCH-61/63] REMOVED 2026-12-10: per-read file probes were far too noisy for a
 # shipped engine (thousands of writes). One-shot startup diagnostics (#52) remain.
+# [DSH-PATCH-62/64] REMOVED 2026-12-10: null-yield changed the error but did not fix it, and
+# the startup retry re-ran the whole init (plugins reloaded) without succeeding. Strict semantics kept.
