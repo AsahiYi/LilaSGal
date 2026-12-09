@@ -1288,3 +1288,28 @@ null-object read member=MenuItem objthis=0x0 flags=0
 1. 关掉 `#59`（把 `gpdnil` 加环境变量门控，默认不写），复跑：确认空对象崩溃是否回来。
 2. 在 `TVPExecuteStartupScript()` 里补三条更细的打点：进入、`TVPStartupSuccess` 值、三条 catch 的**进入**（先写一行，再取 message/trace），定位「为什么兜底仍然被触发」。
 3. 若 (2) 显示 startup 抛的是 `catch(...)`，则把 `catch(...)` 里的 `std::exception`/`tjs_char*` 分支分别打点。
+
+### D65 · 排除「探针改变行为」：`#59` 一关，崩溃立刻回来 → 那次「消失」是落盘时序造成的假象（2026-12-10 05:2x）
+
+**做法**：给 `#59` 加 `LILAS_PROBE_GPD` 门控（默认不写 `gpdnil.txt`），其余不变，重跑 `REOPEN_LOOP=1`。
+
+**结果**：`startup_error.txt` 又出现了 ——
+
+```
+[scriptErr] pid=76553
+msg=Accessing to nullptr object
+trace=override.tjs[KAGWindow_createMyMenus] <-- … createMenus <-- mainwindow[KAGWindow] <-- initiallze.tjs <-- startup.tjs
+```
+
+**结论（重要）**
+
+1. D64 里「空对象崩溃消失」是 **`#59` 每秒数百次 `fopen/fwrite` 改变时序**造成的假象，不是修复。
+2. 反过来说明**这个 bug 对时序敏感**——很可能是**竞态**（引擎有多线程：音频/视频/motionplayer），而不是纯脚本状态问题。
+3. `[DSH-PATCH-58]`（`%-2` 为 Null 回退 global）**无效**：关掉 `#59` 后崩溃照旧。
+4. 之前有一版 `#60`（更细的 startup 打点）因为 python 脚本里嵌套三引号写坏，**没应用成功**，下一轮重写。
+
+**下一轮的纪律（写死）**
+
+- 所有探针**只在命中目标时写一次**（不要每事件一行），并且默认关闭、用环境变量开；
+- 优先怀疑竞态：在 `KAGWindow_createMyMenus` 的入口/失败点记录**线程 id** 与时间戳，看是否跨线程；
+- 同时把「`TVPStartupSuccess` 为什么仍为 false」用**单次**打点确认（进入 / 三个 catch / fallback 各一行）。

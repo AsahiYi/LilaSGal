@@ -4212,7 +4212,8 @@ if t.count(anchor) != 1:
 L = []
 L.append(anchor.rstrip("\n"))
 L.append("                        { // [DSH-GPD-IP] exact instruction of a null-object read")
-L.append("                            if(static_cast<int>(TJS_GET_VM_REG_ADDR(ra, code[2])->Type()) == 1) {")
+L.append("                            const char *dshGate59 = std::getenv(\"LILAS_PROBE_GPD\");")
+L.append("                            if(dshGate59 && static_cast<int>(TJS_GET_VM_REG_ADDR(ra, code[2])->Type()) == 1) {")
 L.append("                                const char *dshH = std::getenv(\"HOME\");")
 L.append("                                std::string dshD = std::string(dshH ? dshH : \".\") + \"/Documents/dumped\";")
 L.append("                                std::filesystem::create_directories(dshD);")
