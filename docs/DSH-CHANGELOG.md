@@ -1518,3 +1518,37 @@ hr=-1001  member=ShortCutInitialPadKeyMap  obj=0x60000741b520  objthis=0x0  ip=2
 先做 A 的可行性核对：看引擎里现有哪些 DLL 桩（`cpp/plugins/`），照同样的 `NCB_MODULE_NAME` 模式加 `gamepad.dll`。
 
 **本轮状态**：`#67`/`#68` 只读探针；`build_ipa_macos.sh simulator` 有一次失败（`app=1`），数据是从已装引擎取的，不影响结论。
+
+### D73 · `#69`（空帧槽读全局→回退 global）已写好但**未能验证**：VM 磁盘被写满（2026-12-10 17:1x）
+
+**`#69` 的假设与实现**
+
+D72 拿到失败读取是 `member=ShortCutInitialPadKeyMap`、`objthis=0x0`、寄存器类型 `tvtNull`、`ip=2`。
+`#69` 在 `GetPropertyDirect` 里加：**若对象寄存器是负号（帧槽）且值为 `tvtNull`，就把对象替换成全局对象**
+（TJS 里「没有 objthis 的读取按全局解析」的语义），并写 `globalfb.txt` 记录。
+
+**验证被磁盘挡住**
+
+```
+engine=1   app=1
+open() FAILED status=6 msg=filesystem error: in create_directory: No space left on device
+          [ … /tmp/shinki-krkr2-8096-1 ]
+df: /System/Volumes/Data  80Gi  Used 60Gi  Avail 1.5Gi  98%
+```
+
+清理动作（本轮实际执行）：
+
+| 动作 | 结果 |
+|---|---|
+| `rm -rf ~/SimGames`（2.7 G 的测试游戏副本） | 释放有限（APFS 回收慢），df 未明显改善 |
+| `rm -rf ~/.cache/shinki-krkr2-work/report-x86_64-apple-ios/target`（2.9 G） | 1.5 Gi → **2.4 Gi** |
+| `rm -rf ~/LilaSGal/build/engines`、`ios/build`、`report-aarch64-.../target` | 0.1 → 1.5 Gi |
+| 模拟器容器里的陈旧游戏副本 | 0 个（install 已自动清理） |
+
+**结论**：krkr2 引擎单次构建需要约 3 GB 余量，2.4 GiB 仍然不够；VM 内部已无「删了就能立刻回血」的大件
+（`~/.cache/shinki-krkr2-work` 9.6 G 里 vcpkg-installs/vcpkg-downloads 属构建必需，删掉等于重建环境）。
+
+**下一步（下一轮）**
+1. 在**真机上**或用「只编模拟器引擎 + 复用已有 app」的方式省掉一次 app 构建；
+2. 或先扩 VM 磁盘（D 系列里讨论过的 GPT 问题仍未解）；
+3. 若都无法腾出空间，`#69` 保持「未验证」，交付包继续用 0.2.2 严格语义版本。

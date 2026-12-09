@@ -4042,6 +4042,29 @@ PY_DSH68
 grep -q 'DSH-READ-FAIL' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-68] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-68 (read-fail probe)"
 
+# [DSH-PATCH-69 20261210] null frame slot + global-name read -> resolve against global
+python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH69'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-GLOBAL-FALLBACK" in t:
+    print("global fallback already present")
+    raise SystemExit(0)
+anchor = """        tjs_error hr =
+            clo.PropGet(flags, name->GetString(), name->GetHint(),
+                        TJS_GET_VM_REG_ADDR(ra, code[1]),
+                        clo.ObjThis ? clo.ObjThis : ra[-1].AsObjectNoAddRef());
+"""
+if t.count(anchor) != 1:
+    raise SystemExit("anchor count=%d" % t.count(anchor))
+ins = '        // [DSH-GLOBAL-FALLBACK] a null frame slot (%-N) reading a global name must resolve\n        // against the global object, not NULLACCESS (see D72: ShortCutInitialPadKeyMap).\n        if(code[2] < 0 && static_cast<int>(ra_code2->Type()) == 1) {\n            iTJSDispatch2 *dshGb = Block->GetTJS()->GetGlobalNoAddRef();\n            if(dshGb) {\n                clo.Object = dshGb;\n                if(!clo.ObjThis) clo.ObjThis = dshGb;\n                const char *dshH = std::getenv("HOME");\n                std::string dshD = std::string(dshH ? dshH : ".") + "/Documents/dumped";\n                std::filesystem::create_directories(dshD);\n                if(FILE *dshF = std::fopen((dshD + "/globalfb.txt").c_str(), "a")) {\n                    std::fprintf(dshF, "global-fallback member=%s reg=%d ip=%ld ",\n                        ttstr(name->GetString()).AsStdString().c_str(), code[2],\n                        static_cast<long>(code - CodeArea));\n                    std::fputc(10, dshF);\n                    std::fclose(dshF);\n                }\n            }\n        }\n' + "\n"
+t = t.replace(anchor, ins + anchor, 1)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched global fallback: DSH-GLOBAL-FALLBACK")
+PY_DSH69
+grep -q 'DSH-GLOBAL-FALLBACK' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-69] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-69 (global fallback)"
+
 
 
 # [DSH-PATCH-53 20261209] log property reads through a NULL object (insert AFTER decls)
