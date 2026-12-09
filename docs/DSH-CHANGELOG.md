@@ -1344,3 +1344,33 @@ openOK=0
 对比会话 1 / 会话 2 的这两行，就能确认「`MenuItem` 在会话 2 的 Override.tjs 执行前是否存在」。若不存在 → 追 `Menus.tjs` 里 `MenuItem` 的定义（是把 cpp 类 `KAGMenuItem` 挂到全局，还是脚本 class）→ 再查为什么会话 2 没挂上。
 
 **本轮附带修复**：`PlayerContainerView.swift` 的 loop 间隔已从 2.5s 改为 8.0s（仅为实验，可回退）；`#60` 因两次把大括号/引号写坏，已**整段移除**并留标记。
+
+### D67 · 两条新事实：`MenuItem` 在**两会话里都是 null**；容忍 null 读后错误推进到「void→Object 转换失败」（2026-12-10 08:0x）
+
+**① `#61` 单行探针（每会话只写 2 行，不扰动时序）**
+
+```
+[Menus.tjs]    MenuItem rc=0 ty=1     ← 找到，但值是 tvtNull
+[Override.tjs] MenuItem rc=0 ty=1
+[Menus.tjs]    MenuItem rc=0 ty=1     ← 会话 2，同会话 1
+[Override.tjs] MenuItem rc=0 ty=1
+```
+
+**结论**：`global.MenuItem` 为空在**会话 1 也是**，所以它不是「会话 2 特有的缺失」——之前那条「会话 2 少了某个类」的假设再次被否掉。
+
+**② `[DSH-PATCH-62]`：把「通过 null 对象读属性」改成产出 void（记一行 `nullyield.txt`）**
+
+错误**变了**：
+
+| 之前 | 现在 |
+|---|---|
+| `Accessing to nullptr object`（`createMyMenus` 里） | `Cannot convert the variable type (() to Object)` |
+
+说明脚本在那个位置**确实需要一个对象**，void 只是把崩溃往后推了一步——但这也证明：**只要那一步能拿到真对象，后面就能继续**。
+
+**下一轮（基于新错误）**
+1. 在 `nullyield.txt` 里看**被 yield 的成员名序列**（哪个成员、哪个上下文）——今晚第一份能看到「谁该是对象」的清单；
+2. 在 `tTJSVariant::operator iTJSDispatch2*` / `AsObjectNoAddRef` 的转换失败处打一行（哪个值、哪个上下文），对齐到具体脚本语句；
+3. 由此判断是「某个全局没赋值」还是「某个列表元素为空」，再决定修法。
+
+**状态**：`#59`（门控）、`#61`（单行探针）、`#62`（null 读容忍，**会改变语义，正式包要评估**）三者都在；`#60` 已移除；宿主 loop 间隔仍为 8.0s（实验值）。
