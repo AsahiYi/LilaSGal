@@ -4196,6 +4196,52 @@ PY_DSH58
 grep -q 'DSH-PROXY-FALLBACK' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-58] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-58 (proxy fallback)"
 
+# [DSH-PATCH-59 20261210] log the exact IP of a null-object property read
+python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH59'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-GPD-IP" in t:
+    print("gpd ip probe already present")
+    raise SystemExit(0)
+anchor = """                    case VM_GPD:
+                        GetPropertyDirect(ra, code, 0);"""
+if t.count(anchor) != 1:
+    raise SystemExit("VM_GPD anchor count=%d" % t.count(anchor))
+
+L = []
+L.append(anchor.rstrip("\n"))
+L.append("                        { // [DSH-GPD-IP] exact instruction of a null-object read")
+L.append("                            if(static_cast<int>(TJS_GET_VM_REG_ADDR(ra, code[2])->Type()) == 1) {")
+L.append("                                const char *dshH = std::getenv(\"HOME\");")
+L.append("                                std::string dshD = std::string(dshH ? dshH : \".\") + \"/Documents/dumped\";")
+L.append("                                std::filesystem::create_directories(dshD);")
+L.append("                                if(FILE *dshF = std::fopen((dshD + \"/gpdnil.txt\").c_str(), \"a\")) {")
+L.append("                                    std::fprintf(dshF, \"GPD ip=%ld code1=%d code2=%d code3=%d name=%s context=%p\\n\",")
+L.append("                                        static_cast<long>(code - CodeArea), code[1], code[2], code[3],")
+L.append("                                        ttstr(TJS_GET_VM_REG(DataArea, code[3]).GetString()).AsStdString().c_str(),")
+L.append("                                        static_cast<const void *>(this));")
+L.append("                                    std::fclose(dshF);")
+L.append("                                }")
+L.append("                            }")
+L.append("                        }")
+body = "\n".join(L) + "\n"
+
+t = t.replace(anchor, body, 1)
+for inc in ("#include <cstdio>", "#include <cstdlib>", "#include <filesystem>", "#include <string>"):
+    if inc not in t:
+        ls = t.split("\n")
+        for i, l in enumerate(ls):
+            if l.lstrip().startswith("#include"):
+                ls.insert(i, inc + " // [DSH-GPD-IP]")
+                break
+        t = "\n".join(ls)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched gpd ip probe: DSH-GPD-IP")
+PY_DSH59
+grep -q 'DSH-GPD-IP' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-59] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-59 (gpd ip probe)"
+
 
 
 # [DSH-PATCH-55 20261209] FIX: null objthis falls back to the global object (top-level `this`)

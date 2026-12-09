@@ -1264,3 +1264,27 @@ null-object read member=MenuItem objthis=0x0 flags=0
 1. 用 `tjs2dec disasm` 的 `%20` 反查：`KAGWindow_createMyMenus`（object 72）与 `KAGWindow_createMenus`（object 87）里哪条语句会写 `%20`、哪条读 `%20.MenuItem`；
 2. 找到那个「本应为对象却为 null」的来源（多半是 `getWindowResMenuItem(...)` 的返回值）；
 3. 若是「配置/分辨率列表为空」→ 追到会话 2 里 `Config.tjs` / `windowResolutionWidthList` 的初始化差异。
+
+### D64 · 症状位移：`startup.tjs` 的空对象崩溃消失，失败退回 `initialize.tjs` + `debugWindowEnabled`（2026-12-10 04:5x）
+
+**本轮加了 `[DSH-PATCH-59]`**（在 `VM_GPD` 上记录「对象寄存器为 Null」的精确指令：`ip / code1..3 / name / context`）。编译两次才过（`tvtNull` 在这个 TU 不可见 → 改用数值 1；`tString().AsStdString()` 要套 `ttstr(...)`）。
+
+**跑完看到的变化**
+
+| 观察 | 值 |
+|---|---|
+| `startup_error.txt` | **none**（之前每次都有的 `Accessing to nullptr object` 这次没有出现） |
+| `nullread.txt` | **none** |
+| `gpdnil.txt` | **160,368 行**（`VM_GPD` 上空对象读非常多，说明 class 体空读是常态） |
+| 日志结尾 | `Invalid operation for Read-only or Write-only property [member=debugWindowEnabled]` + `@line(1) initialize.tjs` |
+| `open() OK / FAILED` | **各 0 条**（会话没走到 open 完成，App 弹了 ATTENTION） |
+
+**解读**
+
+1. 空对象崩溃**不再出现**——要么 `#58 v2`（`%-2` 为 Null 时回退 global）真的挡住了，要么 `#59` 的巨量文件写改变了时序。**必须先排除「探针自身改变了行为」**：下一轮把 `#59` 关掉再跑一次，若崩溃回来，则说明是探针时序，不是修复。
+2. 失败点回到 `initialize.tjs` 写 `debugWindowEnabled`——这正是 D57 记录过的**兜底路径**。也就是说：`TVPStartupSuccess` 仍为 false → `startup.tjs` 还是抛了异常，但**这次没被 `#52` 记录下来**（说明抛出位置在我们没打点的分支，或者 `#52` 的 helper 自己抛了）。
+
+**下一轮（三步）**
+1. 关掉 `#59`（把 `gpdnil` 加环境变量门控，默认不写），复跑：确认空对象崩溃是否回来。
+2. 在 `TVPExecuteStartupScript()` 里补三条更细的打点：进入、`TVPStartupSuccess` 值、三条 catch 的**进入**（先写一行，再取 message/trace），定位「为什么兜底仍然被触发」。
+3. 若 (2) 显示 startup 抛的是 `catch(...)`，则把 `catch(...)` 里的 `std::exception`/`tjs_char*` 分支分别打点。
