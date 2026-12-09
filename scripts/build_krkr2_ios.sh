@@ -3986,6 +3986,91 @@ PY_DSH53
 grep -q 'DSH-NULL-READ' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-53] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-53 (null-read probe)"
 
+# [DSH-PATCH-54 20261209] ring-buffer call trace for KAGWindow* entries
+python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH54'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-CALL-RING" in t:
+    print("call ring already present")
+    raise SystemExit(0)
+anchor = """    void tTJSInterCodeContext::ExecuteAsFunction(iTJSDispatch2 *objthis,
+                                                 tTJSVariant **args,
+                                                 tjs_int numargs,
+                                                 tTJSVariant *result,
+                                                 tjs_int start_ip) {
+"""
+if t.count(anchor) != 1:
+    raise SystemExit("ExecuteAsFunction anchor count=%d" % t.count(anchor))
+
+L = []
+L.append(anchor.rstrip("\n"))
+L.append("        { // [DSH-CALL-RING] read-only: ring buffer of callee names, dumped on KAGWindow* entries")
+L.append("            static const char *dshRing[8] = {nullptr};")
+L.append("            static int dshRingIdx = 0;")
+L.append("            const tjs_char *dshNm = (Block ? Block->GetName() : nullptr);")
+L.append("            std::string dshName = dshNm ? ttstr(dshNm).AsStdString() : std::string();")
+L.append("            if(dshName.find(\"KAGWindow\") != std::string::npos) {")
+L.append("                const char *dshH = std::getenv(\"HOME\");")
+L.append("                std::string dshD = std::string(dshH ? dshH : \".\") + \"/Documents/dumped\";")
+L.append("                std::filesystem::create_directories(dshD);")
+L.append("                if(FILE *dshF = std::fopen((dshD + \"/callring.txt\").c_str(), \"a\")) {")
+L.append("                    std::fprintf(dshF, \"ENTER %s objthis=%p\\n\", dshName.c_str(), static_cast<void *>(objthis));")
+L.append("                    for(int dshI = 1; dshI <= 8; ++dshI) {")
+L.append("                        const char *dshPrev = dshRing[(dshRingIdx - dshI + 16) % 8];")
+L.append("                        if(dshPrev) std::fprintf(dshF, \"  prev%d %s\\n\", dshI, dshPrev);")
+L.append("                    }")
+L.append("                    std::fclose(dshF);")
+L.append("                }")
+L.append("            }")
+L.append("            dshRing[dshRingIdx] = dshName.empty() ? \"(unnamed)\" : dshName.c_str();")
+L.append("            dshRingIdx = (dshRingIdx + 1) % 8;")
+L.append("        }")
+body = "\n".join(L) + "\n"
+
+t = t.replace(anchor, body, 1)
+for inc in ("#include <cstdio>", "#include <cstdlib>", "#include <filesystem>", "#include <string>"):
+    if inc not in t:
+        ls = t.split("\n")
+        for i, l in enumerate(ls):
+            if l.lstrip().startswith("#include"):
+                ls.insert(i, inc + " // [DSH-CALL-RING]")
+                break
+        t = "\n".join(ls)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched call ring: DSH-CALL-RING")
+PY_DSH54
+grep -q 'DSH-CALL-RING' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-54] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-54 (call ring)"
+
+# [DSH-PATCH-55 20261209] FIX: null objthis falls back to the global object (top-level `this`)
+python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH55'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-OBJTHIS-FIX" in t:
+    print("objthis fix already present")
+    raise SystemExit(0)
+old = """                ra[-1].SetObject(objthis, objthis);
+                ra[0].Clear();"""
+new = """                // [DSH-OBJTHIS-FIX] a free call (no objthis) must see the global object as
+                // `this`, otherwise `chgthis %x, %-1` propagates null and scripts crash with
+                // "Accessing to nullptr object" (KAGWindow -> createMenus -> createMyMenus).
+                {
+                    iTJSDispatch2 *dshThis = objthis;
+                    if(!dshThis) dshThis = Block->GetTJS()->GetGlobalNoAddRef();
+                    ra[-1].SetObject(dshThis, dshThis);
+                }
+                ra[0].Clear();"""
+if t.count(old) != 1:
+    raise SystemExit("ra[-1] anchor count=%d" % t.count(old))
+t = t.replace(old, new, 1)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched objthis fallback: DSH-OBJTHIS-FIX")
+PY_DSH55
+grep -q 'DSH-OBJTHIS-FIX' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-55] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-55 (objthis fallback)"
+
 
 
 

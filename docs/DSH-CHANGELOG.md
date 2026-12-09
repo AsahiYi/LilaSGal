@@ -1094,3 +1094,49 @@ null-object read member=MenuItem objthis=0x0 flags=0
 **下一步（明确，一步）**：找出「谁调用了 `KAGWindow` 且 objthis 为 null」。做法：在 TJS 的 CALL 指令路径上，对**目标名为 `KAGWindow`** 的调用记录 `objthis` 与调用前状态（只读探针）。拿到调用者后，再判断是脚本层的 `new`/`super` 语义差异，还是会话 2 里某个全局（如 `kag`）为 null 导致的链式 null。
 
 **同时落地的止血**：`#47` 已改为**只读 + `LILAS_PROBE_GLOBAL` 门控**（原版会 `PropSet×4` + `DeleteMember`，等于自己改写被测状态——这条是 Claude 指出、我确认的）。
+
+### D58 · 二次进入：把范围缩到「KAGWindow 构造时 objthis 为 null」；0.2.1 (12) 出包；ONS 开工（2026-12-10 00:2x）
+
+**一、继续缩范围（两轮探针）**
+
+| 探针 | 结果 |
+|---|---|
+| `#54`（KAGWindow* 调用环） | 未命中 —— `Block->GetName()` 是**脚本文件名**不是函数名，所以环形缓冲没抓到（待改用 context 名） |
+| `#55`（`ra[-1]` 在 objthis 为 null 时回退到 global） | **无效**，同一报错；已回滚并留标记 |
+
+**二、把调用点读出来了（tjs2dec 反汇编 `system/Initiallze.tjs`，26 KB）**
+
+```
+00003174 global %1
+00003176 typeofd %2, %1.*349        // 检查 typeof kag
+00003200 gpd %9, %-2.*353           // %9 = this.KAGWindow
+00003204 new %4, %9(%5, %6, %7, %8) // 用 new 造窗口
+00003214 spde %5.*349, %4           // kag = 新窗口
+```
+
+结论：脚本层用的是 `new`，objthis 本应非空；而崩溃发生在 `KAGWindow_createMyMenus` 里读 `MenuItem` 时 **objthis=0**（`#53` 实测）。所以 null 是**在引擎侧 `new`/调用路径上丢的**，不是脚本传null。下一步探针应打在 `VM_NEW → CallFunction` 上，记录被 new 的类对象指针与其 objthis。
+
+**三、交付：0.2.1 (12)**
+
+| 项 | 值 |
+|---|---|
+| IPA | `out/LilaSGal-unsigned.ipa`，**88,065,579 B**，sha256 `2d1665a1915bd804295870df2f6d02bfed7997eb5a714e49caf3246142b66e41` |
+| 8800 | 200，可下载 |
+| 与 0.2.0 的差别 | `#47` 改只读（不再改写 `debugWindowEnabled`）；新增 `#52`(startup 异常落盘)/`#53`(null 读探针)/`#54`(调用环)；`#48/#49/#55` 已回滚 |
+
+**四、用户可见路径（保活）实测通过**
+
+```
+open() OK raster=1920x1080
+[DSH-KEEPALIVE-TEST] keep() → keep session key=…|星光咖啡馆与死神之蝶
+[DSH-KEEPALIVE-TEST] adopt() → resumed phase=paused
+setfail=0  startup_error=none
+```
+
+即「进游戏 → 返回库 → 再进」走 resume 通道**全程无报错**；只有强制 `stop()+start()`（`REOPEN_LOOP`）才会撞 null-this。
+
+**五、ONS 开工（按 `QK-ROADMAP` §1.1 的 GPL 例外条款）**
+
+- `engines/manifest.json` 新增 `ons` 条目：`framework_name=LilaONS`、`license=GPL-2.0-or-later`、`license_exception=true`、`enabled=false`、commit 待 pin。
+- `scripts/build_ons_ios.sh` 骨架：四条待办（编核心 / 写 ABI shim / 打 framework / `nm` 验导出）。
+- `docs/ONS-PLAN.md`：三条硬条件、三种技术路线（选 A：fork + Shinki ABI shim）、7 步计划、风险与明天的第一件事。

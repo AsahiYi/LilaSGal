@@ -86,6 +86,22 @@
       "upstream_repo": "https://github.com/xmoezzz/sena-rs",
       "asset_name": "sena_rs-ios-arm64.tar.gz",
       "enabled": true
+    },
+    {
+      "id": "ons",
+      "framework_name": "LilaONS",
+      "display_name": "NScripter / ONScripter (GPL exception)",
+      "abi": "shinki_v3",
+      "render_mode": "cpu_rgba8",
+      "license": "GPL-2.0-or-later",
+      "license_exception": true,
+      "license_notes": "Standalone framework (LilaONS.framework); source and modifications published; GPL-2.0 text + upstream notices shipped inside the IPA. Removal of this module must not affect any other engine.",
+      "repo": "https://github.com/Project-Shinkirou/LilaONS",
+      "commit": "PENDING",
+      "asset_name": "LilaONS-ios-arm64.tar.gz",
+      "enabled": false,
+      "reentrant": false,
+      "notes": "Kick-off only: no upstream fork/commit pinned yet. See docs/ONS-PLAN.md."
     }
   ]
 }
