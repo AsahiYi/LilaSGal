@@ -1,0 +1,84 @@
+# krkr2「返回库后再进」未决问题 · 交接说明（OPEN-ISSUE）
+
+> 2026-12-10 · 作者：DSH（苏苏）· 状态：**未修复**，已排除 8 类假设，剩 1 个决定性实验
+> 读法：先看第 1 节现象，再看第 3 节「已排除」避免重走，最后看第 4 节「下一步那一枪」。
+
+---
+
+## 1. 现象
+
+| 场景 | 结果 |
+|---|---|
+| 首次进入游戏（`open()` 第一次） | ✅ 正常，`open() OK raster=1920x1080` |
+| 返回库 → 再进（宿主走保活 resume） | ✅ 正常（不重新初始化，属绕过） |
+| 强制 `stop()` → `start()`（`LILAS_SIM_REOPEN_LOOP`） | ❌ `open() FAILED status=7`，App 弹 `KRKR_NATIVE_EXCEPTION` |
+
+错误原文（严格语义下）：
+
+```
+Accessing to nullptr object
+@line(1) initialize.tjs
+trace: override.tjs[KAGWindow_createMyMenus]
+   <-- override.tjs[KAGWindow_createMenus]
+   <-- mainwindow.tjs[KAGWindow]
+   <-- initiallze.tjs
+   <-- startup.tjs
+```
+
+---
+
+## 2. 证据链（按时间顺序，全部实测）
+
+1. `startup.tjs` 在会话 2 抛异常，被引擎**吞掉**（只进 spdlog），随后走兜底 `system/Initialize.tjs`（1,300 B）；兜底脚本写 `debugWindowEnabled` 时才暴露出「只读属性」错误 —— **`debugWindowEnabled` 是次生现象**。
+2. 归档里同时存在 `system/Initiallze.tjs`（26 KB，游戏真初始化）与 `system/Initialize.tjs`（1,300 B，引擎兜底），会话 1 走前者、会话 2 因 startup 失败而走后者。
+3. 崩溃点精确到寄存器：`VM_GPD` 读 `%20.MenuItem`，其中 `%20` 是**本地寄存器且值为 `tvtNull`**（`#53`/`#59` 实测：`code2=20 tgt_ty=1`）。
+4. `global.MenuItem` 在**会话 1 也是 null**（`#61` 实测 `rc=0 ty=1`）→ 与「类/全局是否注册」无关。
+5. 会话 2 的脚本执行序列与归档解析路径与会话 1 **完全一致**（`Menus.tjs` 来自 `data.xp3`、`MainWindow.tjs` 来自 `patch.xp3`、`Override.tjs` 来自 `data.xp3`）。
+6. 「class 上下文以 null objthis 进入」是**常态**（单会话 700+ 次），不是异常特征。
+
+---
+
+## 3. 已排除的假设（别再重走）
+
+| # | 假设 | 实验 | 结果 |
+|---|---|---|---|
+| 1 | framework 卸不掉导致状态残留 | `dlclose` 对比 / `LILAS_NO_EVICT` | ❌ 无关 |
+| 2 | 跳过 uninit 就能过 | `LILAS_SKIP_UNINIT` / `LILAS_UNINIT_VM_ONLY` | ❌ 无关 |
+| 3 | 脚本 global 是只读的 | 四路 `PropSet` + `PropGet` | ❌ 可写 |
+| 4 | `System` 对象只读 | 同上 | ❌ 可写 |
+| 5 | 失败时「删成员 + 重试」 | `#48` | ❌ 触发 305 次自递归 |
+| 6 | 失败时用 `TJS_IGNOREPROP` 覆盖 | `#49` | ❌ 同上 |
+| 7 | objthis 为 null 时回退 global | `#55`（入口）、`#58`（读取点） | ❌ 无效（判定寄存器也选错过一次） |
+| 8 | 宿主停机/启动太快（竞态） | `stop→start` 间隔 2.5s → **8s** | ❌ 照样崩 |
+| 9 | 探针太"重"才不崩 | 加大落盘（`#59` 16 万行） | ⚠️ 会掩盖崩溃，属**时序干扰**，不是修复 |
+| 10 | 引擎 `new` 丢 objthis | `#56` 记录 `NEW class=KAGWindow dsp=非空` | ❌ `new` 正常 |
+| 11 | `MenuItem` 未注册 | `#61` 单行探针 | ❌ 两会话都存在但为 null |
+| 12 | 容忍 null 读即可 | `#62`（null 读→void） | ❌ 只是把错误推到 `Cannot convert (() to Object)` |
+| 13 | startup 一次性重试 | `#64` | ❌ 重跑整套初始化（18 个插件重载）仍失败 |
+
+**教训（工程侧）**：`#60`、`#62` 的回滚都出现过「没删干净」——回滚后必须 `grep -c <标记>` 归零才算完成（D70 就是因此重出了包）。
+
+---
+
+## 4. 下一步那一枪（决定性，成本 ~15 分钟）
+
+**目标**：证明「同一个指令，会话 1 的 `%20` 是对象、会话 2 是 null」，然后找出**谁把对象赋给了它**。
+
+做法：
+
+1. 在 `VM_GPD` 里，当 `ip` 等于崩溃那一条（先用 `#59` 记录到具体 ip，如 22 / 77 / 175 之一）、且成员名为 `MenuItem` 时，**记录 `ra[code[2]]` 的类型与对象指针**（两会话各一次即可）；
+2. 若会话 1 是对象、会话 2 是 null → 用同一个 `ip` 反查 `tjs2dec disasm` 的 `Override.tjs` 对应行，找到给 `%20` 赋值的那条指令（多半是一条 `calld`：某个函数在会话 2 返回了 null）；
+3. 再把那个函数的**入参**打出来，看会话 2 传入的值是否为空 → 一路回溯到第一个「本该有值却为空」的点。
+
+**另一种更快的路（需要外部输入）**：拿 `initiallze.tjs`/`override.tjs` 的**源码级文本**（非字节码）与一份**参考 KiriKiri2 实现**对照这段菜单构建逻辑，看它对 null 的容忍度。本项目目前只有字节码 + `tjs2dec` 反汇编，缺这一层对照。
+
+---
+
+## 5. 当前交付状态
+
+| 项 | 值 |
+|---|---|
+| IPA | 88,078,022 B，sha256 `91528bc26d4a44149e96f4668c0beb6e9c216d8241451a8b9b9ac07e8b4807a0` |
+| 用户可见路径 | 首次进入 ✅、返回库再进 ✅（保活 resume）、`REOPEN_LOOP` ❌ |
+| 引擎契约 | `engines/manifest.json` 中 krkr `reentrant:false`（同进程重入暂不支持，宿主走保活） |
+| 保留补丁 | `#52`（startup 异常落盘，低噪声）、`#57`（objthis-proxy 堆化，隐患修复） |

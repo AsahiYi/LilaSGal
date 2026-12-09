@@ -1472,3 +1472,15 @@ APP_EXCEPTION
 | 相对上一版 | 移除 `#62`（语义）、`#64`（重试）；保留 `#52`（startup 异常落盘）、`#57`（proxy 堆化） |
 
 **④ 当前基线（回归确认）**：首次进入仍正常、保活路径零报错；`REOPEN_LOOP` 仍撞原始 `Accessing to nullptr object`（严格语义下）。
+
+### D71 · 写成交接文档 `docs/OPEN-ISSUE-KRKR2-REENTRY.md`：13 条假设全部列出、剩 1 个决定性实验（2026-12-10 11:5x）
+
+本轮不再盲改，把整条排查史固化成一页交接文档（避免下一个人重走）：
+
+- **现象**：首次 ✅ / 保活 resume ✅ / 强制 stop→start ❌（`open() FAILED status=7`）。
+- **证据链 6 条**：`startup.tjs` 抛异常被吞 → 走 1,300 B 兜底 → `debugWindowEnabled` 是次生；崩溃精确到 `%20.MenuItem` 且 `%20` 为 `tvtNull`；`global.MenuItem` 两会话都是 null；两会话脚本序列与归档路径一致；class 体 null objthis 是常态。
+- **已排除 13 条假设**（`#48/#49/#55/#58/#62/#64`、竞态 8 秒、探针时序、`new` 丢 objthis、`MenuItem` 未注册 等），每条都附实验与结果。
+- **下一步那一枪**：记录崩溃 ip 处 `ra[code[2]]` 在**两会话**的类型/指针 → 若会话 1 是对象、会话 2 是 null，则反查该 `ip` 对应的赋值指令（多半是某函数在会话 2 返回 null），一路回溯到第一个空值。
+- **另一条更快但需外部输入的路**：拿 `initiallze.tjs`/`override.tjs` 的**源码文本** + 一份参考 KiriKiri2 实现对照。
+
+工程教训也写进去：`#60`/`#62` 回滚都出现过「没删干净」，**回滚后必须 `grep -c` 归零**（D70 因此重出过包）。
