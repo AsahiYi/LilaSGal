@@ -990,3 +990,23 @@ D46 用文件探针（`FILE*` 写 `Documents/dumped/probe.txt`）在 **`tick()` 
 3. 落地位置：`TVPBeginSystemSession()`（`#31` 已经在这里做会话级重置）里遍历/定位该对象并 `DeleteMember`；或 hook `Scripts.exec` 的存储名，在 `initialize.tjs` 首次执行前清理。
 
 **代码现状**：`#46`（失败点记录 obj/objthis/flags + 成员指纹）与 `#47`（每会话一次打印 global 指纹，`dbgwin.txt`）保留，`#48` 已回滚并留标记；krkr2 模拟器引擎构建绿色（00:40 产物），首次进入正常、二次进入仍是 `KRKR_NATIVE_EXCEPTION`。
+
+### D54 · 新增 `docs/PROJECT-BRIEF.md`（给接手的 AI/工程师的完整说明书）+ 本轮自检（2026-12-09 19:4x）
+
+**`docs/PROJECT-BRIEF.md`（16 节）**：定位与非目标、现状速览、架构分层图、目录与文件地图、核心概念（Shinki ABI v3 / render mode / 会话保活 / detector）、构建环境（VM 依赖、代理隧道、磁盘纪律）、构建与打包命令、测试与诊断（9 个环境变量钩子 + 3 个诊断文件 + 取文件命令）、引擎矩阵与 8 项验收、**krkr2 已知问题的完整证据链**（含「已证实不是」的五个假设与回滚记录）、补丁清单（krkr2 `#24`~`#48` 状态、rust `E1`~`E10`）、Swift 代码地图、已知坑 8 条、给接手 AI 的 8 条硬纪律、下一步路线、参考资料。
+
+**本轮自检（客观状态）**
+
+| 项 | 实测 |
+|---|---|
+| 仓库 | `main`，HEAD `d5ddd3c`，工作区干净，**0 条未 push** |
+| 文档 | `ARCHITECTURE` / `DSH-CHANGELOG`(78.8 KB) / `DSH-HANDOVER` / `ENGINE-ACCEPTANCE` / `ENGINE-BRINGUP` / `RUST-REPORT` / **`PROJECT-BRIEF`(新)** |
+| 脚本 | `build_krkr2_ios.sh` **170 KB**（含全部 krkr2 补丁）、`build_shinki_rust_engine_ios.sh` 15.6 KB、`build_ipa_macos.sh` 5.4 KB、`build_rust_ios.sh` 2.0 KB、`build_ipa_local_vm.ps1` 3.7 KB |
+| 工具 | `xp3dump4.py`（XP3 解包，46,976 条实测）、`emit_siglus_probe.rs` |
+| IPA | 0.2.0 (11)，**88,065,574 B**，sha256 `8aab57d0…35c2` |
+| 8800 静态服务 | ❌ 当前未监听（需要时用 `python -m http.server 8800` 在 `out/` 下重启） |
+| VM SSH | ❌ 当前 `Connection refused`（虚拟机或端口转发已断，下一轮开工先拉起来） |
+| 引擎产物 | VM 上 10 个 tarball（170 MB，上轮实测） |
+| 已知未验证项 | ethornell / rfvp / sena 无真游戏；RealLive/AVG32/UK2 未单独验证；krkr2 A3~A8 未测 |
+
+**记录一处流程问题**：本轮之前有三次「引擎构建失败」被误当作代码问题，实际是 ① Clash 退出导致 vcpkg 拉取失败 ② Metal Toolchain 丢失 ③ 我自己把 `tTJSVariantClosure::PropGet` 当字段用。已在 `PROJECT-BRIEF.md` 第 13 节固化为「构建前先探活代理 / 检查 Metal Toolchain」。
