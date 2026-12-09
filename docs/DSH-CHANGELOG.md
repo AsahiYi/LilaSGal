@@ -936,3 +936,18 @@ D46 用文件探针（`FILE*` 写 `Documents/dumped/probe.txt`）在 **`tick()` 
 3. 记忆文件**编号撞号**：`20261209-46` 出现两次（一条是 Rust skill 安装、一条是磁盘三数辨析），且末尾 `-46`~`-54` 属于**另一个并行会话**（磁盘扩容 GUI 排错）。历史不回改，后续引用加注。
 
 **⑦ 磁盘扩容现状（来自并行会话的记录，未执行）**：虚拟上限已 120 GiB、qcow2 实体 80 GiB、客人机容器仍 85.7 GB；CLI（`apfs resizeContainer` -69743/-69519）、`resizeVolume`（APFS Physical Store）、GUI 分区（操作失败）三条路全灭；判定为 GPT 备份头残留。拟定方案：`gpt add` 在空闲区建独立 42 GB 卷，**待主人批准**。
+
+### D51 · 新增 `docs/RUST-REPORT.md`：Rust 在本项目的定位评估（见解与建议）（2026-12-09 15:0x）
+
+主人问「现在用什么语言、Rust 合不合适」，要求客观不迎合。结论落成文档 `docs/RUST-REPORT.md`（六节），要点：
+
+| 节 | 内容 |
+|---|---|
+| 1 | **实测语言构成**：Swift 18 文件/7,454 行（App）、Shell 4/4,512（构建+全部补丁）、Rust 6/**936**（lilas-core）、C 头 3/1,005；仓库外 krkr2=C++、四引擎=Rust |
+| 2 | Rust 用对的地方：不可信数据解析安全（C++ 侧出过 SEGV，Rust 侧零内存故障）、FFI 干净（五引擎 `dlopen=ok abi=true`）、无 GC、交叉编译省事 |
+| 3 | 代价（全是实测）：vcpkg+JDK17+py3.12+Metal Toolchain 的构建前置、每引擎 2~3 GB 磁盘、混合栈日志不可见（D43/D44 误判之源）、wgpu limits 坑、编译 6~10 分钟、FFI panic 纪律 |
+| 4 | 横向对比：现状最合理；全 Rust 重写 krkr2 **明确不建议** |
+| 5 | 五条建议：不动语言分层、转向构建工程化、收缩 `lilas-core` 过度设计、Rust 三条硬规矩、别指望语言解决架构问题 |
+| 6 | 重来一次会怎么选 |
+
+同一份结论已按「重点」要求写入 `YiyiYimemory.md`（`20261209-56`，UTF-8 无 BOM + CRLF 已校验，1312 行、控制字节 0）。
