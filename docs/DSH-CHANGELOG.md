@@ -1174,3 +1174,35 @@ NEW class=PSDInfo / UpdateRegion / CustomSystemAction
 这与 `docs/QK-ROADMAP.md` §0/M2 的口径一致：**做不到同进程重入的引擎，标 `reentrant:false`，宿主强制走保活**。宿主侧「返回库 → 再进」实测走 resume、零报错（D58 已附日志）。
 
 **今晚不再改了**：`#55` 已回滚，`#56` 保留（只读，默认只写 `newtrace.txt`）。
+
+### D60 · 重要否证：`ENTRY-NULL` 是**常态**，不是异常；崩溃点是「class 体在空 proxy 上读 `MenuItem`」（2026-12-10 02:0x）
+
+`[DSH-PATCH-56]` 加了「上一个进入的上下文」提示后，`newtrace.txt` 的 `ENTRY-NULL` 去重统计：
+
+```
+722  kaglayer.tjs      <- animkaglayer.tjs
+684  buttonlayer.tjs   <- buttonlayer.tjs
+583  animkaglayer.tjs  <- buttonlayer.tjs
+324  kaglayer.tjs      <- msghack.tjs
+172  mainwindow.tjs    <- mainwindow.tjs
+ 60  initiallze.tjs    <- mainwindow.tjs
+ 56  conductor.tjs     <- mainwindow.tjs
+...
+```
+
+**结论（推翻上一条）**：`ctx=7`（class 上下文）以 `objthis == NULL` 进入是**这个引擎的常态**（722 次 kaglayer、684 次 buttonlayer……），会话 1 也一样。所以「null objthis 本身」**不是** bug 特征。
+
+**真正的异常点**回到 `#53` 的那一行：
+
+```
+null-object read member=MenuItem objthis=0x0
+```
+
+含义：某个 **class 体（定义时执行的那部分）** 在 `%-2`（objthis-proxy）为空的情况下读了 `MenuItem`。`Override.tjs` 的 `KAGWindow_createMyMenus` 里就有 `gpd %3, %-2.*6 // MenuItem`，与现象一致。
+
+**下一个要回答的问题（交给下一轮）**：为什么会话 2 会在「class 体」阶段就执行到这段（会话 1 不会）？
+两个可验证方向：
+1. `Override.tjs` 在会话 2 被执行的**时机/上下文**不同（例如被 `Scripts.exec` 而非 `execStorage` 调用 → 顶层 this 不是 global）；
+2. `MenuItem` 这个全局在会话 2 尚未注册（插件/类注册表未重建）→ 读到的不是「空对象」而是「找不到成员」，但我们的 #53 记录的是 `Object == nullptr`，因此更可能是方向 1。
+
+> 今晚到此为止：`#56`（只读）保留；`#55` 已回滚；krkr 在 manifest 里标 `reentrant:false`（D59）。下一次从上面的「方向 1」直接切。
