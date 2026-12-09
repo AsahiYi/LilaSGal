@@ -1313,3 +1313,34 @@ trace=override.tjs[KAGWindow_createMyMenus] <-- … createMenus <-- mainwindow[K
 - 所有探针**只在命中目标时写一次**（不要每事件一行），并且默认关闭、用环境变量开；
 - 优先怀疑竞态：在 `KAGWindow_createMyMenus` 的入口/失败点记录**线程 id** 与时间戳，看是否跨线程；
 - 同时把「`TVPStartupSuccess` 为什么仍为 false」用**单次**打点确认（进入 / 三个 catch / fallback 各一行）。
+
+### D66 · 两个否定结果：① 探针干扰已排除；② **8 秒暂停也不能避免**（不是宿主停机/启动竞态）（2026-12-10 06:5x）
+
+**实验**：把宿主 `REOPEN_LOOP` 里的 `stop() → start()` 间隔从 `2.5s` 改成 **`8.0s`**（`PlayerContainerView.swift`），引擎用干净构建（`engine_exit=0`，`#60` 已彻底移除），其余探针保持默认关闭。
+
+**结果**
+
+```
+[DSH-SIM-LOOP] stop()    at 12148.629
+[DSH-SIM-LOOP] restart at 12156.823      ← 间隔 8.2 秒
+APP_EXCEPTION …喫茶ステラと死神の蝶
+startup_error.txt: present（同一条 null-object trace）
+openOK=0
+```
+
+**结论（两条都重要）**
+
+1. **不是「上一次会话还没彻底结束」的竞态**：等 8 秒照样崩。
+2. 结合 D65（探针越慢越"不崩"），说明真正起作用的是**引擎内部在 startup 期间做的某件事的完成度**，而不是宿主时序——很可能与「会话 2 里某个类/全局还没注册好」有关（例如 `MenuItem`），这属于**初始化顺序**问题，不是线程抢跑。
+
+**下一轮的一枪（安静、只写一次）**
+
+在 `TVPExecuteStorage` 里，当被执行的脚本名是 `Override.tjs`（或 `Menus.tjs`）时，**只写一行**：
+
+```
+[before-override] global.MenuItem = <PropGet rc/type>  global.MenuItemCount = <若存在>
+```
+
+对比会话 1 / 会话 2 的这两行，就能确认「`MenuItem` 在会话 2 的 Override.tjs 执行前是否存在」。若不存在 → 追 `Menus.tjs` 里 `MenuItem` 的定义（是把 cpp 类 `KAGMenuItem` 挂到全局，还是脚本 class）→ 再查为什么会话 2 没挂上。
+
+**本轮附带修复**：`PlayerContainerView.swift` 的 loop 间隔已从 2.5s 改为 8.0s（仅为实验，可回退）；`#60` 因两次把大括号/引号写坏，已**整段移除**并留标记。

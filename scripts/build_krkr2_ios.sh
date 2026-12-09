@@ -4245,6 +4245,8 @@ echo "[krkr2] Verified DSH-PATCH-59 (gpd ip probe)"
 
 
 
+
+
 # [DSH-PATCH-55 20261209] FIX: null objthis falls back to the global object (top-level `this`)
 python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH55'
 import pathlib, sys
@@ -4512,3 +4514,5 @@ tar -C "${VENDOR_FW_DIR}" -czf "${ARCHIVE_PATH}" krkr2.framework
 shasum -a 256 "${ARCHIVE_PATH}" | tee "${ARCHIVE_PATH}.sha256"
 ls -lh "${ARCHIVE_PATH}"
 echo "[krkr2] SUCCESS: ${ARCHIVE_PATH}"
+
+# [DSH-PATCH-60] REMOVED 2026-12-10: brace/py-quoting damage; timing tested host-side instead.

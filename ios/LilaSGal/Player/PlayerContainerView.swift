@@ -485,7 +485,7 @@ struct PlayerContainerView: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
                     LaunchDiagnostics.log("[DSH-SIM-LOOP] stop() remaining=\(remaining)")
                     shinkiSession.stop()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) {
                         LaunchDiagnostics.log("[DSH-SIM-LOOP] restart remaining=\(remaining)")
                         startEngine(binaryURL: bin, rootURL: root,
                                     size: CGSize(width: 2622, height: 1206), scale: 3.0)
