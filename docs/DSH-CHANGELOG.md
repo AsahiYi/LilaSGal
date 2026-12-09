@@ -1206,3 +1206,15 @@ null-object read member=MenuItem objthis=0x0
 2. `MenuItem` 这个全局在会话 2 尚未注册（插件/类注册表未重建）→ 读到的不是「空对象」而是「找不到成员」，但我们的 #53 记录的是 `Object == nullptr`，因此更可能是方向 1。
 
 > 今晚到此为止：`#56`（只读）保留；`#55` 已回滚；krkr 在 manifest 里标 `reentrant:false`（D59）。下一次从上面的「方向 1」直接切。
+
+### D61 · 本轮三次尝试的结果：`#57`（proxy 生命周期）无效；presence 探针数据存疑（2026-12-10 02:5x）
+
+| 尝试 | 结果 |
+|---|---|
+| A/B 对比执行序列（只读） | 首次进入 144 条、含 `Menus.tjs #51 / MainWindow.tjs #57 / Override.tjs #68`；含二次进入 283 条，`Menus #195 / MainWindow #201 / Override #212` → **两条路径的文件顺序完全一致**，差异不在「执行了哪些脚本」 |
+| `#57` 把 objthis-proxy 从**栈局部**改成堆分配 + AddRef/Release（上游 TJS2 的原始写法） | **无效**，`startup_error` 依旧；已保留补丁但标注「未验证有效」——它修的是一个真实隐患（栈地址被保存到 `ra[-2]`），但不是本 bug |
+| 每会话 presence 探针（`MenuItem` / `KAGWindow` 是否存在） | 只拿到**一行**（会话 1，tick 时机），且 `MenuItem=0(ty1)`、`KAGWindow=0(ty1)` —— `ty1 = tvtNull`。说明这两个名字在**全局上不是类对象**（或在 tick 时机已被置空），该探针**不能用来判断会话 2**（会话 2 在 tick 之前就崩了） |
+
+**本轮结论**：三条线索都不能解释「会话 2 的 class 体为什么读到空 proxy」。下一步把探针从 `tick`（太晚）移到**会话初始化之后、脚本执行之前**，并在 `ExecuteCode`（class 体的另一条执行路径）入口也记 `ra[-2]/ra[-1]`——怀疑 class 体走的是 `ExecuteCode` 而非 `ExecuteAsFunction`，而 `ExecuteCode` 里没有设置 `ra[-2]`。
+
+**状态**：`#57` 保留（隐患修复，不影响行为）；`#56` 只读探针保留；krkr `reentrant:false`；0.2.1 (12) 仍是当前交付包。

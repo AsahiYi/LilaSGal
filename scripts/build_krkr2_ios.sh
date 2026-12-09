@@ -3764,10 +3764,12 @@ helper.append("        FILE *dshF = std::fopen((dshDir + \"/dbgwin.txt\").c_str(
 helper.append("        if(!dshF) return;")
 helper.append("        tTJSVariant dshV;")
 helper.append("        const tjs_error dshHas = dshG->PropGet(0, TJS_W(\"debugWindowEnabled\"), nullptr, &dshV, dshG);")
-helper.append("        std::fprintf(dshF, \"global=%p has=%d type=%d pid=%d\\n\",")
+helper.append("        tTJSVariant dshMi; int dshHasMi = (int)dshG->PropGet(0, TJS_W(\"MenuItem\"), nullptr, &dshMi, dshG);")
+helper.append("        tTJSVariant dshKw; int dshHasKw = (int)dshG->PropGet(0, TJS_W(\"KAGWindow\"), nullptr, &dshKw, dshG);")
+helper.append("        std::fprintf(dshF, \"global=%p has=%d type=%d pid=%d MenuItem=%d(ty%d) KAGWindow=%d(ty%d)\\n\",")
 helper.append("            static_cast<void *>(dshG), static_cast<int>(dshHas),")
 helper.append("            dshHas == TJS_S_OK ? static_cast<int>(dshV.Type()) : -1,")
-helper.append("            static_cast<int>(::getpid()));")
+helper.append("            static_cast<int>(::getpid()), dshHasMi, dshHasMi == 0 ? (int)dshMi.Type() : -1, dshHasKw, dshHasKw == 0 ? (int)dshKw.Type() : -1);")
 helper.append("        std::fclose(dshF);")
 helper.append("    } catch(...) {")
 helper.append("    }")
@@ -4108,6 +4110,50 @@ print("[krkr2] Patched new trace (with caller hint): DSH-NEW-TRACE")
 PY_DSH56
 grep -q 'DSH-NEW-TRACE' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-56] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-56 (new trace)"
+
+# [DSH-PATCH-57 20261210] FIX: objthis-proxy must not be a stack local
+python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH57'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-PROXY-HEAP" in t:
+    print("proxy fix already present")
+    raise SystemExit(0)
+old = """            tTJSObjectProxy proxy;
+            if(objthis) {
+                proxy.SetObjects(objthis, Block->GetTJS()->GetGlobalNoAddRef());
+                // TODO: caching of objthis-proxy
+
+                ra[-2] = &proxy;
+            } else {
+                proxy.SetObjects(nullptr, nullptr);
+
+                iTJSDispatch2 *global = Block->GetTJS()->GetGlobalNoAddRef();
+
+                ra[-2].SetObject(global, global);
+            }
+"""
+if t.count(old) != 1:
+    raise SystemExit("proxy block anchor count=%d" % t.count(old))
+new = """            // [DSH-PROXY-HEAP] the proxy used to live on the stack while ra[-2] kept its address;
+            // any class body that outlived the frame then read a dangling pointer and crashed with
+            // "Accessing to nullptr object". Heap-allocate it with refcount, as upstream TJS2 does.
+            if(objthis) {
+                tTJSObjectProxy *proxy = new tTJSObjectProxy();
+                proxy->SetObjects(objthis, Block->GetTJS()->GetGlobalNoAddRef());
+                ra[-2] = proxy;
+                proxy->Release();
+            } else {
+                iTJSDispatch2 *global = Block->GetTJS()->GetGlobalNoAddRef();
+                ra[-2].SetObject(global, global);
+            }
+"""
+t = t.replace(old, new, 1)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched proxy lifetime: DSH-PROXY-HEAP")
+PY_DSH57
+grep -q 'DSH-PROXY-HEAP' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-57] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-57 (proxy lifetime)"
 
 
 # [DSH-PATCH-55 20261209] FIX: null objthis falls back to the global object (top-level `this`)
