@@ -1051,3 +1051,46 @@ exec2 总条数 284
 **关键数据**：会话 2 里 `system/Initialize.tjs` **被执行了两次**，第二次才报 `debugWindowEnabled` 只读。这印证了 D55 的结论——`@set(PACKED=1)/@set(DEBUG=…)` 这个守卫在会话 2 没起作用（或状态跨会话残留）。
 
 **③ 过程中的两次自伤（已修）**：`#51` 第一版把语句块插到了**文件作用域**（报 `expected unqualified-id`）；第二版锚点不唯一（`anchor count=2`）。已改为「以完整函数签名为锚点、块插在函数体内」。这条已写进手册第 13 节排查表。
+
+### D57 · 🎯 krkr2 二次进入：真因第一层拿到（`startup.tjs` 里的 `Accessing to nullptr object`）（2026-12-10 00:0x）
+
+**Claude 的判断被证实**：`debugWindowEnabled` 只读是**兜底路径的次生现象**，真错在 `startup.tjs` 里，且被引擎吞掉（只进 spdlog）。我用 `[DSH-PATCH-52]`（只读、`fprintf` 落盘）把它抓了出来：
+
+```
+[scriptErr] pid=32819
+msg=Accessing to nullptr object
+trace=override.tjs(1)[(function) KAGWindow_createMyMenus]
+   <-- override.tjs(1)[(function) KAGWindow_createMenus]
+   <-- mainwindow.tjs(1)[(function) KAGWindow]
+   <-- initiallze.tjs(1)[(top level script) global]
+   <-- startup.tjs(1)[(top level script) global]
+```
+
+`[DSH-PATCH-53]`（只读，记录「在 null 对象上读属性」）进一步指出**读的是哪个成员**：
+
+```
+null-object read member=MenuItem objthis=0x0 flags=0
+```
+
+**反汇编证据（tjs2dec）**
+
+- `sysscn/Override.tjs` → object 72 `KAGWindow_createMyMenus`：函数体开头就是 `gpd %2, %-2.*1 // hasDebugUtil`，即**处处依赖 objthis**；objthis 为 null 时第一条就炸。
+- `sysscn/Override.tjs` → object 87 `KAGWindow_createMenus`：
+  ```
+  00000045 global %1
+  00000047 gpd %2, %1.*5          // KAGWindow_createMyMenus
+  00000051 chgthis %2, %-1        // ← objthis 取自本函数的 %-1
+  00000054 call %0, %2()
+  ```
+- `system/MainWindow.tjs` → `KAGWindow` 构造器：
+  ```
+  00000347 gpd %1, %-2.*35        // KAGWindow_createMenus
+  00000351 chgthis %1, %-1        // ← 又取自 KAGWindow 构造器的 %-1
+  00000354 call %0, %1()
+  ```
+
+**结论（链条完整）**：会话 2 里 **`KAGWindow` 构造器是以 `this = null` 被调用的**（`chgthis %-1` 拿到 null），一路把 null 传给 `createMenus` → `createMyMenus` → 读 `MenuItem` 时抛 `Accessing to nullptr object`。与属性、与 `debugWindowEnabled`、与预处理器守卫**都无关**。
+
+**下一步（明确，一步）**：找出「谁调用了 `KAGWindow` 且 objthis 为 null」。做法：在 TJS 的 CALL 指令路径上，对**目标名为 `KAGWindow`** 的调用记录 `objthis` 与调用前状态（只读探针）。拿到调用者后，再判断是脚本层的 `new`/`super` 语义差异，还是会话 2 里某个全局（如 `kag`）为 null 导致的链式 null。
+
+**同时落地的止血**：`#47` 已改为**只读 + `LILAS_PROBE_GLOBAL` 门控**（原版会 `PropSet×4` + `DeleteMember`，等于自己改写被测状态——这条是 Claude 指出、我确认的）。

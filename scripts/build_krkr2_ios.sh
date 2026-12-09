@@ -3733,7 +3733,7 @@ PY_DSH46
 grep -q 'DSH-PROBE-SETFAIL' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-46] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-46 (setfail probe)"
 
-# [DSH-PATCH-47 20261209] dbgwin probe from tick(): once per distinct global object
+# [DSH-PATCH-47 20261209] dbgwin probe (READ-ONLY, env-gated): one line per new global
 python3 - "${SRC_DIR}/shinki/native/NativeSession.cpp" << 'PY_DSH47'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
@@ -3742,22 +3742,20 @@ if "DSH-PROBE-DBGWIN" in t:
     print("dbgwin probe already present")
     raise SystemExit(0)
 
-lines = t.split("\n")
-last_inc = max(i for i, l in enumerate(lines) if l.lstrip().startswith("#include"))
+ls = t.split("\n")
+last_inc = max(i for i, l in enumerate(ls) if l.lstrip().startswith("#include"))
 helper = []
 helper.append("")
-helper.append("// [DSH-PROBE-DBGWIN] per-session probe: is global.debugWindowEnabled read-only before/after?")
-helper.append("extern \"C\" void *dsh_global_snapshot;")
-helper.append("void *dsh_global_snapshot = nullptr;")
+helper.append("// [DSH-PROBE-DBGWIN] READ-ONLY: never writes or deletes; disabled unless LILAS_PROBE_GLOBAL=1")
 helper.append("static void dshDbgWinProbe() {")
+helper.append("    if(!std::getenv(\"LILAS_PROBE_GLOBAL\")) return;")
 helper.append("    try {")
 helper.append("        tTJS *dshVm = TVPGetScriptEngine();")
 helper.append("        if(!dshVm) return;")
 helper.append("        iTJSDispatch2 *dshG = dshVm->GetGlobalNoAddRef();")
 helper.append("        if(!dshG) return;")
-helper.append("        dsh_global_snapshot = static_cast<void *>(dshG);")
 helper.append("        static void *dshLastGlobal = nullptr;")
-helper.append("        if(dshLastGlobal == static_cast<void *>(dshG)) return;  // same session")
+helper.append("        if(dshLastGlobal == static_cast<void *>(dshG)) return;")
 helper.append("        dshLastGlobal = static_cast<void *>(dshG);")
 helper.append("        const char *dshHome = std::getenv(\"HOME\");")
 helper.append("        std::string dshDir = std::string(dshHome ? dshHome : \".\") + \"/Documents/dumped\";")
@@ -3766,41 +3764,36 @@ helper.append("        FILE *dshF = std::fopen((dshDir + \"/dbgwin.txt\").c_str(
 helper.append("        if(!dshF) return;")
 helper.append("        tTJSVariant dshV;")
 helper.append("        const tjs_error dshHas = dshG->PropGet(0, TJS_W(\"debugWindowEnabled\"), nullptr, &dshV, dshG);")
-helper.append("        std::fprintf(dshF, \"session global=%p has=%d type=%d\\n\",")
+helper.append("        std::fprintf(dshF, \"global=%p has=%d type=%d pid=%d\\n\",")
 helper.append("            static_cast<void *>(dshG), static_cast<int>(dshHas),")
-helper.append("            dshHas == TJS_S_OK ? static_cast<int>(dshV.Type()) : -1);")
-helper.append("        tTJSVariant dshNv(static_cast<tjs_int>(1));")
-helper.append("        const int dshE1 = static_cast<int>(dshG->PropSet(TJS_MEMBERENSURE, TJS_W(\"debugWindowEnabled\"), nullptr, &dshNv, dshG));")
-helper.append("        const int dshE2 = static_cast<int>(dshG->PropSet(TJS_MEMBERENSURE | TJS_IGNOREPROP, TJS_W(\"debugWindowEnabled\"), nullptr, &dshNv, dshG));")
-helper.append("        const int dshE3 = static_cast<int>(dshG->PropSet(0, TJS_W(\"debugWindowEnabled\"), nullptr, &dshNv, dshG));")
-helper.append("        const int dshE4 = static_cast<int>(dshG->PropSet(TJS_MEMBERMUSTEXIST, TJS_W(\"debugWindowEnabled\"), nullptr, &dshNv, dshG));")
-helper.append("        const int dshDel = static_cast<int>(dshG->DeleteMember(0, TJS_W(\"debugWindowEnabled\"), nullptr, dshG));")
-helper.append("        std::fprintf(dshF, \"  set=%d/%d/%d/%d del=%d\\n\", dshE1, dshE2, dshE3, dshE4, dshDel);")
+helper.append("            dshHas == TJS_S_OK ? static_cast<int>(dshV.Type()) : -1,")
+helper.append("            static_cast<int>(::getpid()));")
 helper.append("        std::fclose(dshF);")
 helper.append("    } catch(...) {")
 helper.append("    }")
 helper.append("}")
-lines = lines[:last_inc + 1] + helper + lines[last_inc + 1:]
-t = "\n".join(lines)
+ls = ls[:last_inc + 1] + helper + ls[last_inc + 1:]
+t = "\n".join(ls)
 
 anchor = "void NativeSession::tick(float seconds) {"
 if t.count(anchor) != 1:
     raise SystemExit("tick anchor count=%d" % t.count(anchor))
 t = t.replace(anchor, anchor + "\n    dshDbgWinProbe();", 1)
 
-for inc in ("#include <cstdio>", "#include <cstdlib>", "#include <filesystem>", "#include <string>", '#include "tjs.h"'):
+for inc in ("#include <cstdio>", "#include <cstdlib>", "#include <filesystem>", "#include <string>", "#include <unistd.h>", "#include \"tjs.h\""):
     if inc not in t:
-        ls = t.split("\n")
-        for i, l in enumerate(ls):
+        l2 = t.split("\n")
+        for i, l in enumerate(l2):
             if l.lstrip().startswith("#include"):
-                ls.insert(i, inc + " // [DSH-PROBE-DBGWIN]")
+                l2.insert(i, inc + " // [DSH-PROBE-DBGWIN]")
                 break
-        t = "\n".join(ls)
+        t = "\n".join(l2)
 p.write_text(t, encoding="utf-8")
-print("[krkr2] Patched dbgwin probe (tick, per session): DSH-PROBE-DBGWIN")
+print("[krkr2] Patched dbgwin probe (read-only): DSH-PROBE-DBGWIN")
 PY_DSH47
 grep -q 'DSH-PROBE-DBGWIN' "${SRC_DIR}/shinki/native/NativeSession.cpp" || { echo "::error::[DSH-PATCH-47] not applied" >&2; exit 1; }
-echo "[krkr2] Verified DSH-PATCH-47 (dbgwin probe)"
+echo "[krkr2] Verified DSH-PATCH-47 (read-only dbgwin probe)"
+
 
 # [DSH-PATCH-49] ROLLED BACK 2026-12-09: overwriting the stale closure via TJS_IGNOREPROP
 # 'succeeds' 305 times (retry_hr=0 x305) and makes initialize.tjs recurse forever, breaking
@@ -3904,6 +3897,98 @@ print("[krkr2] Patched exec trace: DSH-EXEC-TRACE")
 PY_DSH51
 grep -q 'DSH-EXEC-TRACE' "${SRC_DIR}/cpp/core/base/ScriptMgnIntf.cpp" || { echo "::error::[DSH-PATCH-51] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-51 (exec trace)"
+
+# [DSH-PATCH-52 20261209] inline dump of the swallowed startup.tjs error (minimal surface)
+python3 - "${SRC_DIR}/cpp/core/base/ScriptMgnIntf.cpp" << 'PY_DSH52'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-ERR-DUMP" in t:
+    print("startup error dump already present")
+    raise SystemExit(0)
+anchor = """            spdlog::warn("SHINKI_EMU_KRKR_DBG startup.tjs threw scriptErr={} trace={}",
+                ex.getMessage().AsStdString(), ex.GetTrace().AsStdString());"""
+if t.count(anchor) != 1:
+    raise SystemExit("anchor count=%d" % t.count(anchor))
+
+ins = "\n".join([
+    anchor,
+    '            { // [DSH-ERR-DUMP] 只写文件，不改控制流',
+    '                const char *dshH = std::getenv("HOME");',
+    '                std::string dshD = std::string(dshH ? dshH : ".") + "/Documents/dumped";',
+    '                std::filesystem::create_directories(dshD);',
+    '                if(FILE *dshF = std::fopen((dshD + "/startup_error.txt").c_str(), "a")) {',
+    '                    std::fprintf(dshF, "[scriptErr] pid=%d\\nmsg=%s\\ntrace=%s\\n",',
+    '                        static_cast<int>(::getpid()),',
+    '                        ex.getMessage().AsStdString().c_str(),',
+    '                        ex.GetTrace().AsStdString().c_str());',
+    '                    std::fclose(dshF);',
+    '                }',
+    '            }',
+])
+t = t.replace(anchor, ins, 1)
+for inc in ("#include <cstdio>", "#include <cstdlib>", "#include <filesystem>", "#include <string>", "#include <unistd.h>"):
+    if inc not in t:
+        l2 = t.split("\n")
+        for i, l in enumerate(l2):
+            if l.lstrip().startswith("#include"):
+                l2.insert(i, inc + " // [DSH-ERR-DUMP]")
+                break
+        t = "\n".join(l2)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched startup error dump (inline): DSH-ERR-DUMP")
+PY_DSH52
+grep -q 'DSH-ERR-DUMP' "${SRC_DIR}/cpp/core/base/ScriptMgnIntf.cpp" || { echo "::error::[DSH-PATCH-52] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-52 (startup error dump)"
+
+# [DSH-PATCH-53 20261209] log property reads through a NULL object (insert AFTER decls)
+python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH53'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-NULL-READ" in t:
+    print("null-read probe already present")
+    raise SystemExit(0)
+anchor = """        tTJSVariantClosure clo = ra_code2->AsObjectClosureNoAddRef();
+        tTJSVariant *name = TJS_GET_VM_REG_ADDR(DataArea, code[3]);
+"""
+if t.count(anchor) != 1:
+    raise SystemExit("decl anchor count=%d" % t.count(anchor))
+
+L = []
+L.append(anchor.rstrip("\n"))
+L.append("        // [DSH-NULL-READ] reading a member through a null object -> 'Accessing to nullptr object'")
+L.append("        if(clo.Object == nullptr) {")
+L.append("            const char *dshH = std::getenv(\"HOME\");")
+L.append("            std::string dshD = std::string(dshH ? dshH : \".\") + \"/Documents/dumped\";")
+L.append("            std::filesystem::create_directories(dshD);")
+L.append("            if(FILE *dshF = std::fopen((dshD + \"/nullread.txt\").c_str(), \"a\")) {")
+L.append("                std::fprintf(dshF, \"null-object read member=%s objthis=%p flags=%u\\n\",")
+L.append("                    ttstr(name->GetString()).AsStdString().c_str(),")
+L.append("                    static_cast<void *>(clo.ObjThis), static_cast<unsigned>(flags));")
+L.append("                std::fclose(dshF);")
+L.append("            }")
+L.append("        }")
+body = "\n".join(L) + "\n"
+
+t = t.replace(anchor, body, 1)
+for inc in ("#include <cstdio>", "#include <cstdlib>", "#include <filesystem>", "#include <string>"):
+    if inc not in t:
+        ls = t.split("\n")
+        for i, l in enumerate(ls):
+            if l.lstrip().startswith("#include"):
+                ls.insert(i, inc + " // [DSH-NULL-READ]")
+                break
+        t = "\n".join(ls)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched null-read probe: DSH-NULL-READ")
+PY_DSH53
+grep -q 'DSH-NULL-READ' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-53] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-53 (null-read probe)"
+
+
+
+
 
 
 
