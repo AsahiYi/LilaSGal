@@ -4065,6 +4065,29 @@ PY_DSH69
 grep -q 'DSH-GLOBAL-FALLBACK' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-69] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-69 (global fallback)"
 
+# [DSH-PATCH-70 20261210] seed an empty ShortCutInitialPadKeyMap (gamepad shim)
+python3 - "${SRC_DIR}/cpp/core/base/ScriptMgnIntf.cpp" << 'PY_DSH70'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "dshEnsurePadKeyMapShim" in t:
+    print("padmap shim already present")
+    raise SystemExit(0)
+anchor = """void TVPExecuteStartupScript() {"""
+if t.count(anchor) != 1:
+    raise SystemExit("anchor count=%d" % t.count(anchor))
+helper = 'void dshEnsurePadKeyMapShim() {\n    try {\n        if(!TVPScriptEngine) return;\n        iTJSDispatch2 *dshG = TVPScriptEngine->GetGlobalNoAddRef();\n        if(!dshG) return;\n        tTJSVariant dshCur;\n        if(TJS_SUCCEEDED(dshG->PropGet(0, TJS_W("ShortCutInitialPadKeyMap"), nullptr, &dshCur, dshG)) &&\n           static_cast<int>(dshCur.Type()) != 0 && static_cast<int>(dshCur.Type()) != 1) return;\n        tTJSVariant dshCls;\n        if(TJS_FAILED(dshG->PropGet(0, TJS_W("Dictionary"), nullptr, &dshCls, dshG))) return;\n        tTJSVariantClosure dshC = dshCls.AsObjectClosureNoAddRef();\n        iTJSDispatch2 *dshDict = nullptr;\n        if(TJS_FAILED(dshC.CreateNew(0, nullptr, nullptr, &dshDict, 0, nullptr, dshG)) || !dshDict) return;\n        tTJSVariant dshVal(dshDict, dshDict);\n        dshG->PropSet(0, TJS_W("ShortCutInitialPadKeyMap"), nullptr, &dshVal, dshG);\n        dshDict->Release();\n        const char *dshH = std::getenv("HOME");\n        std::string dshD = std::string(dshH ? dshH : ".") + "/Documents/dumped";\n        std::filesystem::create_directories(dshD);\n        if(FILE *dshF = std::fopen((dshD + "/padmap_shim.txt").c_str(), "a")) {\n            std::fputs("seeded ShortCutInitialPadKeyMap", dshF); std::fputc(10, dshF); std::fclose(dshF);\n        }\n    } catch(...) { }\n}\n' + "\n"
+t = t.replace(anchor, helper + anchor, 1)
+call_anchor = """        ttstr place(TVPSearchPlacedPath(TVPStartupScriptName));"""
+if t.count(call_anchor) != 1:
+    raise SystemExit("call anchor count=%d" % t.count(call_anchor))
+t = t.replace(call_anchor, "        dshEnsurePadKeyMapShim();\n" + call_anchor, 1)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched padmap shim: DSH-PADMAP-SHIM")
+PY_DSH70
+grep -q 'dshEnsurePadKeyMapShim' "${SRC_DIR}/cpp/core/base/ScriptMgnIntf.cpp" || { echo "::error::[DSH-PATCH-70] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-70 (padmap shim)"
+
 
 
 # [DSH-PATCH-53 20261209] log property reads through a NULL object (insert AFTER decls)

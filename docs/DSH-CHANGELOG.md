@@ -1552,3 +1552,31 @@ df: /System/Volumes/Data  80Gi  Used 60Gi  Avail 1.5Gi  98%
 1. 在**真机上**或用「只编模拟器引擎 + 复用已有 app」的方式省掉一次 app 构建；
 2. 或先扩 VM 磁盘（D 系列里讨论过的 GPT 问题仍未解）；
 3. 若都无法腾出空间，`#69` 保持「未验证」，交付包继续用 0.2.2 严格语义版本。
+
+### D74 · `#69` 生效（94 次回退）→ 失败点前移到 `count`；`#70`（padmap 空字典）已编译但未观察到生效（2026-12-10 19:0x）
+
+**`#69` 确认生效**：`globalfb.txt` 有 **94 行**，成员分布是 `Storages/System/Scripts/ltOpaque/WIN32Dialog/Debug…` ——
+说明「空帧槽读全局 → 回退全局对象」这条路径确实在跑，`ShortCutInitialPadKeyMap` 那一关**过去了**。
+
+**失败点前移**：
+
+```
+startup_error: msg=Member "count" does not exist   trace=startup.tjs(1)[(top level script) global]
+readfail:      hr=-1001 member=count obj=0x60000331a120 objthis=0x600003364500 ip=741 ty=1
+```
+
+→ 现在是「读某个 Null 变体的 `.count`」。这与 D72 的推断一致：`ShortCutInitialPadKeyMap` 这个**全局本身不存在**，
+回退只解决了「通过空槽访问全局」，但读到的值仍是 null，于是 `.count` 再炸。
+
+**`#70`（在 startup 之前把 `ShortCutInitialPadKeyMap` 塞成空 `Dictionary`）**：
+
+- 实现：`dshEnsurePadKeyMapShim()`，若全局不存在或为 null/void，则用 `global.Dictionary` 的 `CreateNew` 造一个空字典写回去；
+- 编译：两次失败后修好（`tvtNull`/`tvtVoid` 在该 TU 不可见 → 改数值判断），**`engine=0` 编译通过**，并用「只编引擎 + 热替换 app 内 framework + `codesign -f -s -`」的方式装进了模拟器（省一次 app 构建，规避磁盘）；
+- 结果：**仍失败**，`startup_error` 同上，`globalfb=94` 不变 —— 但本轮**没来得及确认 `padmap_shim.txt` 是否生成**（验证脚本的引号写坏了），所以还不能断定 shim 没跑。
+
+**下一轮（最后一轮）只做两件事**
+1. 确认 `dumped/padmap_shim.txt` 是否存在、`strings` 能否在新 framework 里找到 `dshEnsurePadKeyMapShim`（确认热替换真的生效）；
+2. 若 shim 没生效 → 修热替换/签名；若生效但仍失败 → 看新的 `readfail`（`count` 属于谁），把 `.count` 那条也补上回退。
+
+**本轮工程经验**：`rm -rf ~/.cache/…/vcpkg-downloads` 会逼 vcpkg 重新下载（代理不稳时构建失败）；
+磁盘只剩 3.3 GiB 时**只编引擎 + 热替换 framework**是可行的省空间路径（本轮就用它跑了两次验证）。
