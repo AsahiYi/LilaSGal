@@ -250,11 +250,20 @@ enum LaunchDiagnostics {
               let fh = try? FileHandle(forReadingFrom: lastLaunchLogURL) else {
             return
         }
-        let headData = (try? fh.read(upToCount: 8192)) ?? Data()
-        try? fh.close()
-        let notice = "\n[已自动截断旧版超大日志（原大小 \(fileSize) bytes）]\n"
+        defer { try? fh.close() }
+        // [Muse 2026-12-11] 原文：只保留头 8KB（headData = read(upToCount: 8192)，其余丢掉）；原因：崩溃往往在日志尾部，只留头就丢了最关键的尾部现场，改为头 4KB + 尾 56KB（总量 60KB，与原来 8KB 同量级，仍远小于 256KB 阈值）。
+        // let headData = (try? fh.read(upToCount: 8192)) ?? Data()
+        // try? fh.close()
+        let headLimit = 4096
+        let tailLimit = 56 * 1024
+        let headData = (try? fh.read(upToCount: headLimit)) ?? Data()
+        let tailOffset = max(0, fileSize - tailLimit)
+        try? fh.seek(toOffset: UInt64(tailOffset))
+        let tailData = (try? fh.readToEnd()) ?? Data()
+        let notice = "\n[已自动截断旧版超大日志（原大小 \(fileSize) bytes，保留头部 \(headData.count) bytes + 尾部 \(tailData.count) bytes）]\n"
         var trimmed = headData
         trimmed.append(Data(notice.utf8))
+        trimmed.append(tailData)
         try? trimmed.write(to: lastLaunchLogURL, options: .atomic)
     }
 

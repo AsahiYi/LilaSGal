@@ -44,6 +44,16 @@ fi
 mkdir -p "${WORK_DIR}" "${OUT_ENGINES_DIR}" "${VENDOR_FW_DIR}"
 export CARGO_TARGET_DIR="${WORK_DIR}/cargo-target"
 
+# [Muse 2026-12-11] 构建前磁盘余量检查：引擎构建吃磁盘（cargo-target、vcpkg 动辄数 GB），
+# 磁盘满会在构建中途以奇怪错误失败；<20GB 直接拒绝并提示清理路径。
+# df -k 在 macOS 与 Linux 下可用空间均为第 4 列（macOS 表头 Available、Linux 表头 Available），用 awk NR==2 取 $4，不假设其他格式。
+_DISK_AVAIL_KB="$(df -k "${WORK_DIR}" | awk 'NR==2 {print $4}')"
+if [[ -n "${_DISK_AVAIL_KB}" ]] && [[ "${_DISK_AVAIL_KB}" -lt 20971520 ]]; then
+  echo "::error::[${ENGINE_ID}] 磁盘可用空间不足 20GB（当前约 $(( _DISK_AVAIL_KB / 1048576 ))GB），拒绝构建；请先清理 build/engines/*/cargo-target、~/.cache/vcpkg、build/engines 旧目录后再试。" >&2
+  exit 1
+fi
+unset _DISK_AVAIL_KB
+
 # [DSH-PATCH-E6 20261209] vcpkg 的 vcpkg-tool-meson 要求 python >= 3.10，系统只有 3.9；
 # 本地装了 standalone CPython 3.12，放到 PATH 最前面，并显式告知 vcpkg。
 if [[ -x "$HOME/tools/py312/bin/python3" ]]; then
@@ -110,7 +120,9 @@ fi
 
 # [DSH-PATCH-E1 20261208] macOS 自带 python3 只有 3.9，部分引擎仓库的 .shinki/core-ci.py
 # 用了 3.10 的 match/case → SyntaxError。这里在 checkout 之后把它降级成 if/elif（语义等价）。
-if [[ -f "${SRC_DIR}/.shinki/core-ci.py" ]]; then
+# [Muse 2026-12-11] 原文：if [[ -f "${SRC_DIR}/.shinki/core-ci.py" ]]; then
+# 原因：该外层 if 曾把 E2/E5/E8/E9/E10 全部包住，core-ci.py 缺失时六个补丁静默跳过；
+#   各补丁现已移出嵌套、各自独立判断，E1 自己的守卫移到 E1 heredoc 之前（文本未变，仅移动位置）
 # [DSH-PATCH-E10 20261209] siglus: clamp wgpu limits to the adapter's advertised limits
 if [[ -f "${SRC_DIR}/crates/siglus_scene_vm/src/render/mod.rs" ]]; then
 python3 - "${SRC_DIR}/crates/siglus_scene_vm/src/render/mod.rs" <<'PY_E10'
@@ -123,8 +135,10 @@ new = ("                // [DSH-PATCH-E10] iOS simulator Metal exposes max_inter
        "                // what this adapter advertises.\n"
        "                required_limits: adapter.limits(),\n")
 if t.count(old) != 1:
-    print("[engine] siglus limits anchor not found; skipping E10")
-    raise SystemExit(0)
+    # [Muse 2026-12-11] 原文：print("[engine] siglus limits anchor not found; skipping E10") / raise SystemExit(0)
+    # 原因：锚点不匹配时静默跳过会产出未打补丁的引擎，改为报错退出（与 E1 的严格做法一致）
+    print("::error::[engine] siglus limits anchor not found; cannot apply DSH-PATCH-E10")
+    raise SystemExit(1)
 p.write_text(t.replace(old, new, 1), encoding="utf-8")
 print("[engine] siglus wgpu limits clamped to adapter (DSH-PATCH-E10)")
 PY_E10
@@ -143,11 +157,17 @@ new = ('    # [DSH-PATCH-E9] allow Intel-mac cross builds for iOS targets\n'
        '    if host != expected_host and not cross_ok:\n'
        '        parser.error(f"{target} requires a {expected_host} runner, found {host}")\n')
 if t.count(old) != 1:
-    print("[engine] cross guard (simple shape) not found; skipping E9")
-    raise SystemExit(0)
+    # [Muse 2026-12-11] 原文：print("[engine] cross guard (simple shape) not found; skipping E9") / raise SystemExit(0)
+    # 原因：锚点不匹配时静默跳过会产出未打补丁的引擎，改为报错退出（与 E1 的严格做法一致）
+    print("::error::[engine] cross guard (simple shape) not found; cannot apply DSH-PATCH-E9")
+    raise SystemExit(1)
 p.write_text(t.replace(old, new, 1), encoding="utf-8")
 print("[engine] cross guard relaxed for Intel-mac iOS builds (DSH-PATCH-E9)")
 PY_E9
+# [Muse 2026-12-11] 新增 else 分支：core-ci.py 缺失时原先静默跳过补丁，改为报错退出（各补丁独立判断，不再依赖 E1 外层 if）
+else
+  echo "::error::[engine] .shinki/core-ci.py missing; cannot apply DSH-PATCH-E9" >&2
+  exit 1
 fi
 
 # [DSH-PATCH-E8 20261209] core-ci.py 会无条件 rustup toolchain install + target add；
@@ -163,8 +183,10 @@ for i, l in enumerate(lines):
         idx = i
         break
 if idx is None:
-    print("[engine] rustup install line not found; skipping E8")
-    raise SystemExit(0)
+    # [Muse 2026-12-11] 原文：print("[engine] rustup install line not found; skipping E8") / raise SystemExit(0)
+    # 原因：锚点不匹配时静默跳过会产出未打补丁的引擎，改为报错退出（与 E1 的严格做法一致）
+    print("::error::[engine] rustup install line not found; cannot apply DSH-PATCH-E8")
+    raise SystemExit(1)
 if any("DSH-PATCH-E8" in l for l in lines):
     print("[engine] E8 already applied")
     raise SystemExit(0)
@@ -180,6 +202,10 @@ lines[idx:idx + 1] = block
 p.write_text("\n".join(lines), encoding="utf-8")
 print("[engine] rustup install made non-fatal (DSH-PATCH-E8)")
 PY_E8
+# [Muse 2026-12-11] 新增 else 分支：core-ci.py 缺失时原先静默跳过补丁，改为报错退出（各补丁独立判断，不再依赖 E1 外层 if）
+else
+  echo "::error::[engine] .shinki/core-ci.py missing; cannot apply DSH-PATCH-E8" >&2
+  exit 1
 fi
 
 # [DSH-PATCH-E5 20261209] core-ci.py 的 verify_cross_macos 把产物硬校验成 thin ARM64，
@@ -198,12 +224,18 @@ arch_new = ('    _expected_arch = "arm64" if target.startswith("aarch64") else "
             '    if archs.stdout.split() != [_expected_arch]:\n'
             '        raise RuntimeError(f"expected a thin {_expected_arch} Mach-O image: {image}")')
 if t.count(call_old) != 1 or t.count(sig_old) != 1 or t.count(arch_old) != 1:
-    print("[engine] verify_cross_macos anchors not found; skipping E5")
-    raise SystemExit(0)
+    # [Muse 2026-12-11] 原文：print("[engine] verify_cross_macos anchors not found; skipping E5") / raise SystemExit(0)
+    # 原因：锚点不匹配时静默跳过会产出未打补丁的引擎，改为报错退出（与 E1 的严格做法一致）
+    print("::error::[engine] verify_cross_macos anchors not found; cannot apply DSH-PATCH-E5")
+    raise SystemExit(1)
 t = t.replace(call_old, call_new, 1).replace(sig_old, sig_new, 1).replace(arch_old, arch_new, 1)
 p.write_text(t, encoding="utf-8")
 print("[engine] verify_cross_macos now target-aware (DSH-PATCH-E5)")
 PY_E5
+# [Muse 2026-12-11] 新增 else 分支：core-ci.py 缺失时原先静默跳过补丁，改为报错退出（各补丁独立判断，不再依赖 E1 外层 if）
+else
+  echo "::error::[engine] .shinki/core-ci.py missing; cannot apply DSH-PATCH-E5" >&2
+  exit 1
 fi
 
 # [DSH-PATCH-E2 20261209] x86_64 macOS 交叉编 iOS：core-ci.py 只允许 cross macOS，
@@ -218,13 +250,22 @@ new = ('    # [DSH-PATCH-E2] also allow iOS targets when the host is an Intel Ma
        '    cross_macos = host == "x86_64-apple-darwin" and target in (\n'
        '        "aarch64-apple-darwin", "aarch64-apple-ios", "x86_64-apple-ios")')
 if t.count(old) != 1:
-    print("[engine] core-ci.py cross guard not found; skipping E2")
-    raise SystemExit(0)
+    # [Muse 2026-12-11] 原文：print("[engine] core-ci.py cross guard not found; skipping E2") / raise SystemExit(0)
+    # 原因：锚点不匹配时静默跳过会产出未打补丁的引擎，改为报错退出（与 E1 的严格做法一致）
+    print("::error::[engine] core-ci.py cross guard not found; cannot apply DSH-PATCH-E2")
+    raise SystemExit(1)
 p.write_text(t.replace(old, new, 1), encoding="utf-8")
 print("[engine] core-ci.py cross-build guard relaxed for iOS (DSH-PATCH-E2)")
 PY_E2
+# [Muse 2026-12-11] 新增 else 分支：core-ci.py 缺失时原先静默跳过补丁，改为报错退出（各补丁独立判断，不再依赖 E1 外层 if）
+else
+  echo "::error::[engine] .shinki/core-ci.py missing; cannot apply DSH-PATCH-E2" >&2
+  exit 1
 fi
 
+# [Muse 2026-12-11] E1 自己的守卫（从原外层 if 移至此处，文本未变）：E1 本身已是严格做法，不动其补丁逻辑；
+# 原外层 if 包住 E2/E5/E8/E9/E10 时 core-ci.py 缺失会使六个补丁全部静默跳过，现各补丁已独立判断。
+if [[ -f "${SRC_DIR}/.shinki/core-ci.py" ]]; then
 python3 - "${SRC_DIR}/.shinki/core-ci.py" <<'PY_E1'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])

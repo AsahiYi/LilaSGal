@@ -10,6 +10,11 @@ enum ZipExtractorError: LocalizedError {
     case unsupportedCompressionMethod(UInt16)
     case inflateFailed(String)
     case unsafeEntryPath(String)
+    // [Muse 2026-12-11] 新增：zip bomb 防护的报错；原因：原先无总大小/数量上限，恶意压缩包可撑爆磁盘内存。
+    case exceedsTotalSizeLimit(Int64)
+    case exceedsEntrySizeLimit(String, Int64)
+    case exceedsFileCountLimit(Int)
+    case crcMismatch(String)
 
     var errorDescription: String? {
         switch self {
@@ -18,6 +23,10 @@ enum ZipExtractorError: LocalizedError {
         case .unsupportedCompressionMethod(let m): return "暂不支持的 ZIP 压缩算法（method=\(m)）。"
         case .inflateFailed(let name): return "解压条目失败：\(name)"
         case .unsafeEntryPath(let name): return "检测到不安全的路径条目，已拦截：\(name)"
+        case .exceedsTotalSizeLimit(let limit): return "压缩包解压后总大小超过上限（\(limit / 1024 / 1024) MB），已停止解压。"
+        case .exceedsEntrySizeLimit(let name, let limit): return "单个文件过大（\(name)，超过 \(limit / 1024 / 1024) MB），已停止解压。"
+        case .exceedsFileCountLimit(let limit): return "压缩包文件数超过上限（\(limit) 个），已停止解压。"
+        case .crcMismatch(let name): return "解压校验失败（CRC 不符）：\(name)"
         }
     }
 }
@@ -26,6 +35,11 @@ enum ZipExtractor {
     private static let eocdSignature: UInt32 = 0x06054b50
     private static let cdSignature: UInt32 = 0x02014b50
     private static let localSignature: UInt32 = 0x04034b50
+
+    // [Muse 2026-12-11] 新增：zip bomb 上限；数值来源：任务约定——总 2GB（单体 Galgame 压缩包多在 2GB 内，超过请用原地导入）、单文件 1GB、文件数 10 万（EOCD 总条数字段本身是 UInt16，上限 65535，此处为纵深防御）；zip bomb 通常膨胀数百至数千倍，这些上限足以拦截。
+    private static let maxTotalUncompressedBytes: Int64 = 2 * 1024 * 1024 * 1024
+    private static let maxEntryUncompressedBytes: Int64 = 1 * 1024 * 1024 * 1024
+    private static let maxFileCount: Int = 100_000
 
     static func extract(zipURL: URL, to destinationDir: URL) throws -> Int {
         let data = try Data(contentsOf: zipURL, options: .mappedIfSafe)
@@ -55,6 +69,8 @@ enum ZipExtractor {
 
         var pos = cdOffset
         var extractedFiles = 0
+        // [Muse 2026-12-11] 新增：累计未压缩大小；原因：zip bomb 检查要在膨胀前用 central directory 声明的大小先算账。
+        var totalUncompressedBytes: Int64 = 0
 
         for _ in 0..<totalEntries {
             guard pos + 46 <= data.count, readUInt32(data, at: pos) == cdSignature else {
@@ -65,6 +81,8 @@ enum ZipExtractor {
             let method = readUInt16(data, at: pos + 10)
             let compressedSize = Int(readUInt32(data, at: pos + 20))
             let uncompressedSize = Int(readUInt32(data, at: pos + 24))
+            // [Muse 2026-12-11] 新增：central directory 的 crc32 字段（偏移 +16），解压后校验用；原因：原来不校验，损坏/篡改的条目会静默写入。
+            let expectedCRC32 = readUInt32(data, at: pos + 16)
             let nameLen = Int(readUInt16(data, at: pos + 28))
             let extraLen = Int(readUInt16(data, at: pos + 30))
             let commentLen = Int(readUInt16(data, at: pos + 32))
@@ -95,6 +113,18 @@ enum ZipExtractor {
                 continue
             }
 
+            // [Muse 2026-12-11] 新增：zip bomb 上限检查（用 central directory 声明的未压缩大小先算账，膨胀前拦截）；原因：原先无上限，恶意包可在 inflate 时撑爆内存/磁盘。
+            if Int64(uncompressedSize) > maxEntryUncompressedBytes {
+                throw ZipExtractorError.exceedsEntrySizeLimit(normalizedName, maxEntryUncompressedBytes)
+            }
+            totalUncompressedBytes += Int64(uncompressedSize)
+            if totalUncompressedBytes > maxTotalUncompressedBytes {
+                throw ZipExtractorError.exceedsTotalSizeLimit(maxTotalUncompressedBytes)
+            }
+            if extractedFiles >= maxFileCount {
+                throw ZipExtractorError.exceedsFileCountLimit(maxFileCount)
+            }
+
             try fm.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
 
             guard localHeaderOffset + 30 <= data.count,
@@ -116,6 +146,11 @@ enum ZipExtractor {
                 outputData = try inflateRawDeflate(payload, expectedSize: uncompressedSize, entryName: normalizedName)
             default:
                 throw ZipExtractorError.unsupportedCompressionMethod(method)
+            }
+
+            // [Muse 2026-12-11] 新增：解压后校验 CRC32（写入磁盘前）；原因：见 expectedCRC32 注释。
+            if crc32(outputData) != expectedCRC32 {
+                throw ZipExtractorError.crcMismatch(normalizedName)
             }
 
             try outputData.write(to: targetURL, options: .atomic)
@@ -170,6 +205,25 @@ enum ZipExtractor {
             return sjis
         }
         return String(decoding: bytes, as: UTF8.self)
+    }
+
+    // [Muse 2026-12-11] 新增：标准 CRC-32（IEEE 802.3，多项式 0xEDB88320）查表实现；原因：ZipExtractor 原先无 CRC 校验，校验需要它。
+    private static let crc32Table: [UInt32] = {
+        (0..<256).map { i in
+            var c = UInt32(i)
+            for _ in 0..<8 {
+                c = (c & 1) != 0 ? (0xEDB88320 ^ (c >> 1)) : (c >> 1)
+            }
+            return c
+        }
+    }()
+
+    private static func crc32(_ data: Data) -> UInt32 {
+        var crc: UInt32 = 0xFFFFFFFF
+        for byte in data {
+            crc = crc32Table[Int((crc ^ UInt32(byte)) & 0xFF)] ^ (crc >> 8)
+        }
+        return crc ^ 0xFFFFFFFF
     }
 
     private static func readUInt16(_ data: Data, at offset: Int) -> UInt16 {

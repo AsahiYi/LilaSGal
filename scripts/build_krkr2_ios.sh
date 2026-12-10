@@ -51,6 +51,19 @@ fi
 
 mkdir -p "${WORK_DIR}" "${OUT_ENGINES_DIR}" "${VENDOR_FW_DIR}"
 
+# [Muse 2026-12-11] 构建前磁盘余量检查：krkr2 全量构建（含 vcpkg）占磁盘大，余量不足会在中途失败且难清理。
+# macOS df -k 第 2 行第 4 列为可用 1024-byte 块数；20GB = 20971520 KB。余量 <20GB 拒绝并提示清理。
+DF_AVAIL_KB="$(df -k "${WORK_DIR}" | awk 'NR==2 {print $4}')"
+if [[ "${DF_AVAIL_KB}" =~ ^[0-9]+$ ]]; then
+  if [[ "${DF_AVAIL_KB}" -lt 20971520 ]]; then
+    echo "::error::[krkr2] 磁盘余量不足：${WORK_DIR} 仅剩 $((DF_AVAIL_KB / 1024))MB 可用，需 >=20GB。请清理后重试（例如删除旧的 ${ROOT_DIR}/build/engines/krkr2 或 Xcode DerivedData）。" >&2
+    exit 1
+  fi
+  echo "[krkr2] 磁盘余量检查通过：$((DF_AVAIL_KB / 1024 / 1024))GB 可用（${WORK_DIR}）"
+else
+  echo "[krkr2] 警告：无法解析 df 输出（${DF_AVAIL_KB}），跳过磁盘余量检查" >&2
+fi
+
 read -r REPO COMMIT UPSTREAM_REPO UPSTREAM_SYNC_COMMIT ASSET_NAME < <(python3 -c '
 import json, sys
 m = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -3593,12 +3606,17 @@ grep -q 'DSH-PROBE-GLOBAL' "${SRC_DIR}/shinki/native/NativeSession.cpp" || { ech
 echo "[krkr2] Verified DSH-PATCH-43 (global probe)"
 
 # [DSH-PATCH-45 20261209] file-based probe (log pipeline unreliable, see D45)
+# [Muse 2026-12-11] 只读化：8 次 PropSet 写改为 PropGet 读（与 #47 同款只读探针）；门控仍为 LILAS_PROBE_GLOBAL，默认关。
 python3 - "${SRC_DIR}/cpp/core/environ/Application.cpp" << 'PY_DSH45'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text(encoding="utf-8")
 if "DSH-PROBE-FILE" in t:
-    print("probe already present")
+    # [Muse 2026-12-11] 原文：print("probe already present"); raise SystemExit(0) /
+    #   原因：标记残留时静默跳过会造成假 Verified；现校验功能锚点仍在，缺失则报错。
+    if 'static void dshProbeFile() {' not in t:
+        raise SystemExit("DSH-PROBE-FILE present but functional anchor static void dshProbeFile() { missing (stale/partial patch?)")
+    print("probe already present (anchor verified)")
     raise SystemExit(0)
 anchor = "void tTVPApplication::Run() {\n"
 if t.count(anchor) != 1:
@@ -3606,6 +3624,8 @@ if t.count(anchor) != 1:
 
 lines = []
 lines.append("// [DSH-PROBE-FILE] write session facts to Documents/dumped/probe.txt")
+lines.append("// [Muse 2026-12-11] 只读版：以下 8 次写（global/System 各 4 种 flag）已改为 PropGet 读；")
+lines.append("// 读 flag 映射：e1/s1=0，e2/s2=IGNOREPROP，e3/s3=MEMBERMUSTEXIST，e4/s4=MUSTEXIST|IGNOREPROP。")
 lines.append("// (spdlog output from this TU never reaches the app log; a plain FILE* does)")
 lines.append("static void dshProbeFile() {")
 lines.append("    if(!std::getenv(\"LILAS_PROBE_GLOBAL\")) return;")
@@ -3627,26 +3647,35 @@ lines.append("        if(vm) g = vm->GetGlobalNoAddRef();")
 lines.append("        if(g) {")
 lines.append("            tTJSVariant v;")
 lines.append("            er = static_cast<int>(g->PropGet(0, TJS_W(\"debugWindowEnabled\"), nullptr, &v, g));")
-lines.append("            tTJSVariant nv((tjs_int)1);")
-lines.append("            e1 = static_cast<int>(g->PropSet(TJS_MEMBERENSURE, TJS_W(\"debugWindowEnabled\"), nullptr, &nv, g));")
-lines.append("            e2 = static_cast<int>(g->PropSet(TJS_MEMBERENSURE | TJS_IGNOREPROP, TJS_W(\"debugWindowEnabled\"), nullptr, &nv, g));")
-lines.append("            e3 = static_cast<int>(g->PropSet(0, TJS_W(\"debugWindowEnabled\"), nullptr, &nv, g));")
-lines.append("            e4 = static_cast<int>(g->PropSet(TJS_MEMBERMUSTEXIST, TJS_W(\"debugWindowEnabled\"), nullptr, &nv, g));")
+# [Muse 2026-12-11] 原文：lines.append("            tTJSVariant nv((tjs_int)1);") / 原因：写探针改为只读，待写入的值变量不再需要。
+# [Muse 2026-12-11] 原文：e1 = ...(g->PropSet(TJS_MEMBERENSURE, ..., &nv, g)) / 原因：探针写改读，MEMBERENSURE 写模式改为 plain 读（er 列同为 plain 读，两列一致属预期）。
+lines.append("            e1 = static_cast<int>(g->PropGet(0, TJS_W(\"debugWindowEnabled\"), nullptr, &v, g));")
+# [Muse 2026-12-11] 原文：e2 = ...(g->PropSet(TJS_MEMBERENSURE | TJS_IGNOREPROP, ..., &nv, g)) / 原因：探针写改读，只读 flag 只取 IGNOREPROP。
+lines.append("            e2 = static_cast<int>(g->PropGet(TJS_IGNOREPROP, TJS_W(\"debugWindowEnabled\"), nullptr, &v, g));")
+# [Muse 2026-12-11] 原文：e3 = ...(g->PropSet(0, ..., &nv, g)) / 原因：探针写改读，plain 写改为 MEMBERMUSTEXIST 读。
+lines.append("            e3 = static_cast<int>(g->PropGet(TJS_MEMBERMUSTEXIST, TJS_W(\"debugWindowEnabled\"), nullptr, &v, g));")
+# [Muse 2026-12-11] 原文：e4 = ...(g->PropSet(TJS_MEMBERMUSTEXIST, ..., &nv, g)) / 原因：探针写改读，改为 MUSTEXIST|IGNOREPROP 读。
+lines.append("            e4 = static_cast<int>(g->PropGet(TJS_MEMBERMUSTEXIST | TJS_IGNOREPROP, TJS_W(\"debugWindowEnabled\"), nullptr, &v, g));")
 lines.append("            tTJSVariant sv;")
 lines.append("            if(g->PropGet(0, TJS_W(\"System\"), nullptr, &sv, g) == 0) {")
 lines.append("                iTJSDispatch2 *sys = sv.AsObjectNoAddRef();")
 lines.append("                if(sys) {")
 lines.append("                    has_sys = 1;")
-lines.append("                    tTJSVariant snv((tjs_int)1);")
-lines.append("                    s1 = static_cast<int>(sys->PropSet(TJS_MEMBERENSURE, TJS_W(\"debugWindowEnabled\"), nullptr, &snv, sys));")
-lines.append("                    s2 = static_cast<int>(sys->PropSet(TJS_MEMBERENSURE | TJS_IGNOREPROP, TJS_W(\"debugWindowEnabled\"), nullptr, &snv, sys));")
-lines.append("                    s3 = static_cast<int>(sys->PropSet(0, TJS_W(\"debugWindowEnabled\"), nullptr, &snv, sys));")
-lines.append("                    s4 = static_cast<int>(sys->PropSet(TJS_MEMBERMUSTEXIST, TJS_W(\"debugWindowEnabled\"), nullptr, &snv, sys));")
+# [Muse 2026-12-11] 原文：lines.append("                    tTJSVariant snv((tjs_int)1);") / 原因：写探针改为只读，待写入的值变量不再需要。
+# [Muse 2026-12-11] 原文：s1 = ...(sys->PropSet(TJS_MEMBERENSURE, ..., &snv, sys)) / 原因：探针写改读，MEMBERENSURE 写模式改为 plain 读。
+lines.append("                    s1 = static_cast<int>(sys->PropGet(0, TJS_W(\"debugWindowEnabled\"), nullptr, &sv, sys));")
+# [Muse 2026-12-11] 原文：s2 = ...(sys->PropSet(TJS_MEMBERENSURE | TJS_IGNOREPROP, ..., &snv, sys)) / 原因：探针写改读，只读 flag 只取 IGNOREPROP。
+lines.append("                    s2 = static_cast<int>(sys->PropGet(TJS_IGNOREPROP, TJS_W(\"debugWindowEnabled\"), nullptr, &sv, sys));")
+# [Muse 2026-12-11] 原文：s3 = ...(sys->PropSet(0, ..., &snv, sys)) / 原因：探针写改读，plain 写改为 MEMBERMUSTEXIST 读。
+lines.append("                    s3 = static_cast<int>(sys->PropGet(TJS_MEMBERMUSTEXIST, TJS_W(\"debugWindowEnabled\"), nullptr, &sv, sys));")
+# [Muse 2026-12-11] 原文：s4 = ...(sys->PropSet(TJS_MEMBERMUSTEXIST, ..., &snv, sys)) / 原因：探针写改读，改为 MUSTEXIST|IGNOREPROP 读。
+lines.append("                    s4 = static_cast<int>(sys->PropGet(TJS_MEMBERMUSTEXIST | TJS_IGNOREPROP, TJS_W(\"debugWindowEnabled\"), nullptr, &sv, sys));")
 lines.append("                }")
 lines.append("            }")
 lines.append("        }")
 lines.append("    } catch(...) { er = -1000; }")
-lines.append("    std::fprintf(f, \"run=%d vm=%p global=%p get=%d ens=%d ign=%d pln=%d mus=%d sys=%d/%d/%d/%d/%d\\n\", calls, static_cast<void *>(vm), static_cast<void *>(g), er, e1, e2, e3, e4, has_sys, s1, s2, s3, s4);")
+# [Muse 2026-12-11] 原文：日志列 ens/ign/pln/mus 对应 4 种写模式 / 原因：改为读后列含义变为 pln/ign/mus/mi（见上文 flag 映射）。
+lines.append("    std::fprintf(f, \"run=%d vm=%p global=%p get=%d pln=%d ign=%d mus=%d mi=%d sys=%d/%d/%d/%d/%d\\n\", calls, static_cast<void *>(vm), static_cast<void *>(g), er, e1, e2, e3, e4, has_sys, s1, s2, s3, s4);")
 lines.append("    std::fclose(f);")
 lines.append("}")
 lines.append("")
@@ -3674,7 +3703,11 @@ import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text(encoding="utf-8")
 if "DSH-PROBE-SETFAIL" in t:
-    print("setfail probe already present")
+    # [Muse 2026-12-11] 原文：print("setfail probe already present"); raise SystemExit(0) /
+    #   原因：标记残留时静默跳过会造成假 Verified；现校验功能锚点仍在，缺失则报错。
+    if 'clo.ObjThis ? clo.ObjThis : ra[-1].AsObjectNoAddRef()' not in t:
+        raise SystemExit("DSH-PROBE-SETFAIL present but functional anchor clo.ObjThis ? clo.ObjThis : ra[-1].AsObjectNoAddRef() missing (stale/partial patch?)")
+    print("setfail probe already present (anchor verified)")
     raise SystemExit(0)
 anchor = """        if(TJS_FAILED(hr))
             TJSThrowFrom_tjs_error(
@@ -3684,7 +3717,8 @@ if t.count(anchor) != 1:
     raise SystemExit("anchor count=%d" % t.count(anchor))
 
 L = []
-L.append("        if(TJS_FAILED(hr)) {")
+# [Muse 2026-12-11] 原文：L.append("        if(TJS_FAILED(hr)) {") / 原因：探针默认关闭，LILAS_PROBE_SETFAIL=1 才写盘，减噪。
+L.append("        if(TJS_FAILED(hr) && std::getenv(\"LILAS_PROBE_SETFAIL\")) {")
 L.append("            // [DSH-PROBE-SETFAIL] who rejected this write? (plain FILE*; spdlog from this TU is lost)")
 L.append("            const char *dshHome = std::getenv(\"HOME\");")
 L.append("            std::string dshDir = std::string(dshHome ? dshHome : \".\") + \"/Documents/dumped\";")
@@ -3739,7 +3773,11 @@ import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text(encoding="utf-8")
 if "DSH-PROBE-DBGWIN" in t:
-    print("dbgwin probe already present")
+    # [Muse 2026-12-11] 原文：print("dbgwin probe already present"); raise SystemExit(0) /
+    #   原因：标记残留时静默跳过会造成假 Verified；现校验功能锚点仍在，缺失则报错。
+    if 'static void dshDbgWinProbe() {' not in t:
+        raise SystemExit("DSH-PROBE-DBGWIN present but functional anchor static void dshDbgWinProbe() { missing (stale/partial patch?)")
+    print("dbgwin probe already present (anchor verified)")
     raise SystemExit(0)
 
 ls = t.split("\n")
@@ -3809,7 +3847,11 @@ import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text(encoding="utf-8")
 if "DSH-EXEC-COUNT" in t:
-    print("exec counter already present")
+    # [Muse 2026-12-11] 原文：print("exec counter already present"); raise SystemExit(0) /
+    #   原因：标记残留时静默跳过会造成假 Verified；现校验功能锚点仍在，缺失则报错。
+    if '/exec.txt' not in t:
+        raise SystemExit("DSH-EXEC-COUNT present but functional anchor /exec.txt missing (stale/partial patch?)")
+    print("exec counter already present (anchor verified)")
     raise SystemExit(0)
 anchor = """        if(!isexpression)
             TVPScriptEngine->ExecScript(buffer, result, context, &shortname);"""
@@ -3817,7 +3859,8 @@ if t.count(anchor) != 1:
     raise SystemExit("anchor count=%d" % t.count(anchor))
 
 L = []
-L.append("        {")
+# [Muse 2026-12-11] 原文：L.append("        {") / 原因：探针默认关闭，LILAS_PROBE_EXEC=1 才写盘，减噪。
+L.append("        if(std::getenv(\"LILAS_PROBE_EXEC\")) {")
 L.append("            // [DSH-EXEC-COUNT] how many times does each storage script run per session?")
 L.append("            const char *dshH = std::getenv(\"HOME\");")
 L.append("            std::string dshD = std::string(dshH ? dshH : \".\") + \"/Documents/dumped\";")
@@ -3858,7 +3901,11 @@ import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text(encoding="utf-8")
 if "DSH-EXEC-TRACE" in t:
-    print("exec trace already present")
+    # [Muse 2026-12-11] 原文：print("exec trace already present"); raise SystemExit(0) /
+    #   原因：标记残留时静默跳过会造成假 Verified；现校验功能锚点仍在，缺失则报错。
+    if '/exec2.txt' not in t:
+        raise SystemExit("DSH-EXEC-TRACE present but functional anchor /exec2.txt missing (stale/partial patch?)")
+    print("exec trace already present (anchor verified)")
     raise SystemExit(0)
 anchor = """void TVPExecuteStorage(const ttstr &name, iTJSDispatch2 *context,
                        tTJSVariant *result, bool isexpression,
@@ -3870,7 +3917,8 @@ if t.count(anchor) != 1:
 L = []
 L.append(anchor.rstrip("\n"))
 L.append("    // [DSH-EXEC-TRACE] which storage scripts run, in which order, resolved from where")
-L.append("    {")
+# [Muse 2026-12-11] 原文：L.append("    {") / 原因：探针默认关闭，LILAS_PROBE_EXEC=1 才写盘（与 #50 共用变量），减噪。
+L.append("    if(std::getenv(\"LILAS_PROBE_EXEC\")) {")
 L.append("        const char *dshH = std::getenv(\"HOME\");")
 L.append("        std::string dshD = std::string(dshH ? dshH : \".\") + \"/Documents/dumped\";")
 L.append("        std::filesystem::create_directories(dshD);")
@@ -3910,7 +3958,11 @@ import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text(encoding="utf-8")
 if "DSH-ERR-DUMP" in t:
-    print("startup error dump already present")
+    # [Muse 2026-12-11] 原文：print("startup error dump already present"); raise SystemExit(0) /
+    #   原因：标记残留时静默跳过会造成假 Verified；现校验功能锚点仍在，缺失则报错。
+    if '/startup_error.txt' not in t:
+        raise SystemExit("DSH-ERR-DUMP present but functional anchor /startup_error.txt missing (stale/partial patch?)")
+    print("startup error dump already present (anchor verified)")
     raise SystemExit(0)
 anchor = """            spdlog::warn("SHINKI_EMU_KRKR_DBG startup.tjs threw scriptErr={} trace={}",
                 ex.getMessage().AsStdString(), ex.GetTrace().AsStdString());"""
@@ -3953,15 +4005,29 @@ import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text(encoding="utf-8")
 if "DSH-MENU-IP-READ" in t:
-    print("menu-ip probe already present")
+    # [Muse 2026-12-11] 原文：print("menu-ip probe already present"); raise SystemExit(0) /
+    #   原因：标记残留时静默跳过会造成假 Verified；现校验功能锚点仍在，缺失则报错。
+    if '/menuread.txt' not in t:
+        raise SystemExit("DSH-MENU-IP-READ present but functional anchor /menuread.txt missing (stale/partial patch?)")
+    print("menu-ip probe already present (anchor verified)")
     raise SystemExit(0)
 anchor = """        tTJSVariantClosure clo = ra_code2->AsObjectClosureNoAddRef();
         tTJSVariant *name = TJS_GET_VM_REG_ADDR(DataArea, code[3]);
 """
 if t.count(anchor) != 1:
     raise SystemExit("anchor count=%d" % t.count(anchor))
-ins = '        // [DSH-MENU-IP-READ] ip + register state for every MenuItem read\n        {\n            ttstr dshMn(name->GetString());\n            if(dshMn.AsStdString() == "MenuItem") {\n                const char *dshH = std::getenv("HOME");\n                std::string dshD = std::string(dshH ? dshH : ".") + "/Documents/dumped";\n                std::filesystem::create_directories(dshD);\n                if(FILE *dshF = std::fopen((dshD + "/menuread.txt").c_str(), "a")) {\n                    std::fprintf(dshF, "ip=%ld c2=%d ty=%d obj=%p ctx=%p ",\n                        static_cast<long>(code - CodeArea), code[2],\n                        static_cast<int>(ra_code2->Type()), static_cast<void *>(clo.Object),\n                        static_cast<const void *>(this));\n                    std::fputc(10, dshF);\n                    std::fclose(dshF);\n                }\n            }\n        }\n' + "\n"
+# [Muse 2026-12-11] 原文：if(dshMn.AsStdString() == "MenuItem") {（无条件写盘） / 原因：探针默认关闭，LILAS_PROBE_MENUIP=1 才写盘，减噪。
+ins = '        // [DSH-MENU-IP-READ] ip + register state for every MenuItem read\n        {\n            ttstr dshMn(name->GetString());\n            if(dshMn.AsStdString() == "MenuItem" && std::getenv("LILAS_PROBE_MENUIP")) {\n                const char *dshH = std::getenv("HOME");\n                std::string dshD = std::string(dshH ? dshH : ".") + "/Documents/dumped";\n                std::filesystem::create_directories(dshD);\n                if(FILE *dshF = std::fopen((dshD + "/menuread.txt").c_str(), "a")) {\n                    std::fprintf(dshF, "ip=%ld c2=%d ty=%d obj=%p ctx=%p ",\n                        static_cast<long>(code - CodeArea), code[2],\n                        static_cast<int>(ra_code2->Type()), static_cast<void *>(clo.Object),\n                        static_cast<const void *>(this));\n                    std::fputc(10, dshF);\n                    std::fclose(dshF);\n                }\n            }\n        }\n' + "\n"
 t = t.replace(anchor, anchor + ins, 1)
+# [Muse 2026-12-11] 原文：此处无 include 补齐 / 原因：门控新增 std::getenv 需 <cstdlib>，此前靠其它补丁顺带引入，现改为自给自足。
+for inc in ("#include <cstdio>", "#include <cstdlib>", "#include <filesystem>", "#include <string>"):
+    if inc not in t:
+        ls = t.split("\n")
+        for i, l in enumerate(ls):
+            if l.lstrip().startswith("#include"):
+                ls.insert(i, inc + " // [DSH-MENU-IP-READ]")
+                break
+        t = "\n".join(ls)
 p.write_text(t, encoding="utf-8")
 print("[krkr2] Patched menu-ip probe: DSH-MENU-IP-READ")
 PY_DSH65
@@ -3974,7 +4040,11 @@ import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text(encoding="utf-8")
 if "DSH-NULL-CALL" in t:
-    print("null-call probe already present")
+    # [Muse 2026-12-11] 原文：print("null-call probe already present"); raise SystemExit(0) /
+    #   原因：标记残留时静默跳过会造成假 Verified；现校验功能锚点仍在，缺失则报错。
+    if '/nullcall.txt' not in t:
+        raise SystemExit("DSH-NULL-CALL present but functional anchor /nullcall.txt missing (stale/partial patch?)")
+    print("null-call probe already present (anchor verified)")
     raise SystemExit(0)
 anchor = """        TJS_BEGIN_FUNC_CALL_ARGS(code + 3)
 
@@ -3982,9 +4052,19 @@ anchor = """        TJS_BEGIN_FUNC_CALL_ARGS(code + 3)
         try {"""
 if t.count(anchor) != 1:
     raise SystemExit("anchor count=%d" % t.count(anchor))
-ins = '        // [DSH-NULL-CALL] calling a method on a null object -> the real crash signal\n        if(clo.Object == nullptr) {\n            const char *dshH = std::getenv("HOME");\n            std::string dshD = std::string(dshH ? dshH : ".") + "/Documents/dumped";\n            std::filesystem::create_directories(dshD);\n            if(FILE *dshF = std::fopen((dshD + "/nullcall.txt").c_str(), "a")) {\n                std::fprintf(dshF, "op=%d ip=%ld objthis=%p ctx=%p ", code[0],\n                    static_cast<long>(code - CodeArea), static_cast<void *>(clo.ObjThis),\n                    static_cast<const void *>(this));\n                std::fputc(10, dshF);\n                std::fclose(dshF);\n            }\n        }\n' + "\n"
+# [Muse 2026-12-11] 原文：if(clo.Object == nullptr) {（无条件写盘） / 原因：探针默认关闭，LILAS_PROBE_NULLCALL=1 才写盘，减噪。
+ins = '        // [DSH-NULL-CALL] calling a method on a null object -> the real crash signal\n        if(clo.Object == nullptr && std::getenv("LILAS_PROBE_NULLCALL")) {\n            const char *dshH = std::getenv("HOME");\n            std::string dshD = std::string(dshH ? dshH : ".") + "/Documents/dumped";\n            std::filesystem::create_directories(dshD);\n            if(FILE *dshF = std::fopen((dshD + "/nullcall.txt").c_str(), "a")) {\n                std::fprintf(dshF, "op=%d ip=%ld objthis=%p ctx=%p ", code[0],\n                    static_cast<long>(code - CodeArea), static_cast<void *>(clo.ObjThis),\n                    static_cast<const void *>(this));\n                std::fputc(10, dshF);\n                std::fclose(dshF);\n            }\n        }\n' + "\n"
 new_block = anchor.replace("        try {", ins + "        try {")
 t = t.replace(anchor, new_block, 1)
+# [Muse 2026-12-11] 原文：此处无 include 补齐 / 原因：门控新增 std::getenv 需 <cstdlib>，此前靠其它补丁顺带引入，现改为自给自足。
+for inc in ("#include <cstdio>", "#include <cstdlib>", "#include <filesystem>", "#include <string>"):
+    if inc not in t:
+        ls = t.split("\n")
+        for i, l in enumerate(ls):
+            if l.lstrip().startswith("#include"):
+                ls.insert(i, inc + " // [DSH-NULL-CALL]")
+                break
+        t = "\n".join(ls)
 p.write_text(t, encoding="utf-8")
 print("[krkr2] Patched null-call probe: DSH-NULL-CALL")
 PY_DSH66
@@ -3997,12 +4077,17 @@ import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text(encoding="utf-8")
 if "DSH-NULL-THROW" in t:
-    print("null-throw probe already present")
+    # [Muse 2026-12-11] 原文：print("null-throw probe already present"); raise SystemExit(0) /
+    #   原因：标记残留时静默跳过会造成假 Verified；现校验功能锚点仍在，缺失则报错。
+    if '/nullthrow.txt' not in t:
+        raise SystemExit("DSH-NULL-THROW present but functional anchor /nullthrow.txt missing (stale/partial patch?)")
+    print("null-throw probe already present (anchor verified)")
     raise SystemExit(0)
 old = "void TJSThrowNullAccess() { TJS_eTJSError(TJSNullAccess); }"
 if t.count(old) != 1:
     raise SystemExit("anchor count=%d" % t.count(old))
-ins = 'void TJSThrowNullAccess() {\n    // [DSH-NULL-THROW] one-shot: which function is really throwing the null-access error?\n    {\n        static int dshN = 0;\n        if(dshN < 4) {\n            ++dshN;\n            const char *dshH = std::getenv("HOME");\n            std::string dshD = std::string(dshH ? dshH : ".") + "/Documents/dumped";\n            std::filesystem::create_directories(dshD);\n            void *dshRet = __builtin_return_address(0);\n            Dl_info dshInfo;\n            unsigned long dshOff = 0;\n            const char *dshSym = "?";\n            if(dladdr(dshRet, &dshInfo)) {\n                if(dshInfo.dli_fbase) dshOff = reinterpret_cast<unsigned long>(dshRet) - reinterpret_cast<unsigned long>(dshInfo.dli_fbase);\n                if(dshInfo.dli_sname) dshSym = dshInfo.dli_sname;\n            }\n            if(FILE *dshF = std::fopen((dshD + "/nullthrow.txt").c_str(), "a")) {\n                std::fprintf(dshF, "throw#%d ret=%p off=0x%lx sym=%s ", dshN, dshRet, dshOff, dshSym);\n                std::fputc(10, dshF);\n                std::fclose(dshF);\n            }\n        }\n    }\n    TJS_eTJSError(TJSNullAccess);\n}'
+# [Muse 2026-12-11] 原文：if(dshN < 4) {（无条件写盘） / 原因：探针默认关闭，LILAS_PROBE_NULLTHROW=1 才写盘，减噪。
+ins = 'void TJSThrowNullAccess() {\n    // [DSH-NULL-THROW] one-shot: which function is really throwing the null-access error?\n    {\n        static int dshN = 0;\n        if(dshN < 4 && std::getenv("LILAS_PROBE_NULLTHROW")) {\n            ++dshN;\n            const char *dshH = std::getenv("HOME");\n            std::string dshD = std::string(dshH ? dshH : ".") + "/Documents/dumped";\n            std::filesystem::create_directories(dshD);\n            void *dshRet = __builtin_return_address(0);\n            Dl_info dshInfo;\n            unsigned long dshOff = 0;\n            const char *dshSym = "?";\n            if(dladdr(dshRet, &dshInfo)) {\n                if(dshInfo.dli_fbase) dshOff = reinterpret_cast<unsigned long>(dshRet) - reinterpret_cast<unsigned long>(dshInfo.dli_fbase);\n                if(dshInfo.dli_sname) dshSym = dshInfo.dli_sname;\n            }\n            if(FILE *dshF = std::fopen((dshD + "/nullthrow.txt").c_str(), "a")) {\n                std::fprintf(dshF, "throw#%d ret=%p off=0x%lx sym=%s ", dshN, dshRet, dshOff, dshSym);\n                std::fputc(10, dshF);\n                std::fclose(dshF);\n            }\n        }\n    }\n    TJS_eTJSError(TJSNullAccess);\n}'
 t = t.replace(old, ins, 1)
 for inc in ("#include <cstdio>", "#include <cstdlib>", "#include <filesystem>", "#include <string>", "#include <dlfcn.h>"):
     if inc not in t:
@@ -4024,7 +4109,11 @@ import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text(encoding="utf-8")
 if "DSH-READ-FAIL" in t:
-    print("read-fail probe already present")
+    # [Muse 2026-12-11] 原文：print("read-fail probe already present"); raise SystemExit(0) /
+    #   原因：标记残留时静默跳过会造成假 Verified；现校验功能锚点仍在，缺失则报错。
+    if '/readfail.txt' not in t:
+        raise SystemExit("DSH-READ-FAIL present but functional anchor /readfail.txt missing (stale/partial patch?)")
+    print("read-fail probe already present (anchor verified)")
     raise SystemExit(0)
 anchor = """        tjs_error hr =
             clo.PropGet(flags, name->GetString(), name->GetHint(),
@@ -4033,9 +4122,19 @@ anchor = """        tjs_error hr =
 """
 if t.count(anchor) != 1:
     raise SystemExit("anchor count=%d" % t.count(anchor))
-ins = '        if(TJS_FAILED(hr)) {\n            // [DSH-READ-FAIL] which member read failed, on which object?\n            const char *dshH = std::getenv("HOME");\n            std::string dshD = std::string(dshH ? dshH : ".") + "/Documents/dumped";\n            std::filesystem::create_directories(dshD);\n            if(FILE *dshF = std::fopen((dshD + "/readfail.txt").c_str(), "a")) {\n                std::fprintf(dshF, "hr=%d member=%s obj=%p objthis=%p ip=%ld ty=%d ", static_cast<int>(hr),\n                    ttstr(name->GetString()).AsStdString().c_str(), static_cast<void *>(clo.Object),\n                    static_cast<void *>(clo.ObjThis), static_cast<long>(code - CodeArea),\n                    static_cast<int>(ra_code2->Type()));\n                std::fputc(10, dshF);\n                std::fclose(dshF);\n            }\n        }\n' + "\n"
+# [Muse 2026-12-11] 原文：if(TJS_FAILED(hr)) {（无条件写盘） / 原因：探针默认关闭，LILAS_PROBE_NULLREAD=1 才写盘（与 #53 共用变量），减噪。
+ins = '        if(TJS_FAILED(hr) && std::getenv("LILAS_PROBE_NULLREAD")) {\n            // [DSH-READ-FAIL] which member read failed, on which object?\n            const char *dshH = std::getenv("HOME");\n            std::string dshD = std::string(dshH ? dshH : ".") + "/Documents/dumped";\n            std::filesystem::create_directories(dshD);\n            if(FILE *dshF = std::fopen((dshD + "/readfail.txt").c_str(), "a")) {\n                std::fprintf(dshF, "hr=%d member=%s obj=%p objthis=%p ip=%ld ty=%d ", static_cast<int>(hr),\n                    ttstr(name->GetString()).AsStdString().c_str(), static_cast<void *>(clo.Object),\n                    static_cast<void *>(clo.ObjThis), static_cast<long>(code - CodeArea),\n                    static_cast<int>(ra_code2->Type()));\n                std::fputc(10, dshF);\n                std::fclose(dshF);\n            }\n        }\n' + "\n"
 newblk = anchor + ins
 t = t.replace(anchor, newblk, 1)
+# [Muse 2026-12-11] 原文：此处无 include 补齐 / 原因：门控新增 std::getenv 需 <cstdlib>，此前靠其它补丁顺带引入，现改为自给自足。
+for inc in ("#include <cstdio>", "#include <cstdlib>", "#include <filesystem>", "#include <string>"):
+    if inc not in t:
+        ls = t.split("\n")
+        for i, l in enumerate(ls):
+            if l.lstrip().startswith("#include"):
+                ls.insert(i, inc + " // [DSH-READ-FAIL]")
+                break
+        t = "\n".join(ls)
 p.write_text(t, encoding="utf-8")
 print("[krkr2] Patched read-fail probe: DSH-READ-FAIL")
 PY_DSH68
@@ -4043,12 +4142,17 @@ grep -q 'DSH-READ-FAIL' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { ech
 echo "[krkr2] Verified DSH-PATCH-68 (read-fail probe)"
 
 # [DSH-PATCH-69 20261210] null frame slot + global-name read -> resolve against global
+# [Muse 2026-12-11] 保留：删掉则 ShortCutInitialPadKeyMap 在 ip=2 又读不到（0.2.2 失败点）；语义代价：空帧槽读任何同名全局都会落到 global，可能掩盖未初始化局部量——触发条件窄（code[2]<0 且 tvtNull），暂留。
 python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH69'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text(encoding="utf-8")
 if "DSH-GLOBAL-FALLBACK" in t:
-    print("global fallback already present")
+    # [Muse 2026-12-11] 原文：print("global fallback already present"); raise SystemExit(0) /
+    #   原因：标记残留时静默跳过会造成假 Verified；现校验功能锚点仍在，缺失则报错。
+    if '/globalfb.txt' not in t:
+        raise SystemExit("DSH-GLOBAL-FALLBACK present but functional anchor /globalfb.txt missing (stale/partial patch?)")
+    print("global fallback already present (anchor verified)")
     raise SystemExit(0)
 anchor = """        tjs_error hr =
             clo.PropGet(flags, name->GetString(), name->GetHint(),
@@ -4066,17 +4170,26 @@ grep -q 'DSH-GLOBAL-FALLBACK' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" ||
 echo "[krkr2] Verified DSH-PATCH-69 (global fallback)"
 
 # [DSH-PATCH-70 20261210] seed an empty ShortCutInitialPadKeyMap (gamepad shim)
+# [Muse 2026-12-11] 保留并改为 startup 期白名单循环供给（方案 B 兜底，非根治），见 helper 内注释；.count 链对象身份未定，不列入白名单。
 python3 - "${SRC_DIR}/cpp/core/base/ScriptMgnIntf.cpp" << 'PY_DSH70'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text(encoding="utf-8")
 if "dshEnsurePadKeyMapShim" in t:
-    print("padmap shim already present")
+    # [Muse 2026-12-11] 原文：print("padmap shim already present"); raise SystemExit(0) /
+    #   原因：标记残留时静默跳过会造成假 Verified；现校验功能锚点仍在，缺失则报错。
+    if '/padmap_shim.txt' not in t:
+        raise SystemExit("dshEnsurePadKeyMapShim present but functional anchor /padmap_shim.txt missing (stale/partial patch?)")
+    print("padmap shim already present (anchor verified)")
     raise SystemExit(0)
 anchor = """void TVPExecuteStartupScript() {"""
 if t.count(anchor) != 1:
     raise SystemExit("anchor count=%d" % t.count(anchor))
-helper = 'void dshEnsurePadKeyMapShim() {\n    try {\n        if(!TVPScriptEngine) return;\n        iTJSDispatch2 *dshG = TVPScriptEngine->GetGlobalNoAddRef();\n        if(!dshG) return;\n        tTJSVariant dshCur;\n        if(TJS_SUCCEEDED(dshG->PropGet(0, TJS_W("ShortCutInitialPadKeyMap"), nullptr, &dshCur, dshG)) &&\n           static_cast<int>(dshCur.Type()) != 0 && static_cast<int>(dshCur.Type()) != 1) return;\n        tTJSVariant dshCls;\n        if(TJS_FAILED(dshG->PropGet(0, TJS_W("Dictionary"), nullptr, &dshCls, dshG))) return;\n        tTJSVariantClosure dshC = dshCls.AsObjectClosureNoAddRef();\n        iTJSDispatch2 *dshDict = nullptr;\n        if(TJS_FAILED(dshC.CreateNew(0, nullptr, nullptr, &dshDict, 0, nullptr, dshG)) || !dshDict) return;\n        tTJSVariant dshVal(dshDict, dshDict);\n        dshG->PropSet(0, TJS_W("ShortCutInitialPadKeyMap"), nullptr, &dshVal, dshG);\n        dshDict->Release();\n        const char *dshH = std::getenv("HOME");\n        std::string dshD = std::string(dshH ? dshH : ".") + "/Documents/dumped";\n        std::filesystem::create_directories(dshD);\n        if(FILE *dshF = std::fopen((dshD + "/padmap_shim.txt").c_str(), "a")) {\n            std::fputs("seeded ShortCutInitialPadKeyMap", dshF); std::fputc(10, dshF); std::fclose(dshF);\n        }\n    } catch(...) { }\n}\n' + "\n"
+# [Muse 2026-12-11] 原文：helper 只给 ShortCutInitialPadKeyMap 一个名字种空 Dictionary（单名直写） /
+#   原因：改为 startup 期白名单循环供给（方案 B 兜底，非根治）；对该名字行为等价，白名单逐项列名、禁止 blanket。
+#   .count 链对象（createMyMenus 里 gpd %-7.*22 的持有者）身份未定：完整反汇编缺失，%-7 可能是局部量而非全局，
+#   名字编不出来，故不列入白名单，待 DSH-PATCH-71（LILAS_PROBE_RA=1）指认后再逐项追加；不要猜 count 初值。
+helper = '// [Muse 2026-12-11] startup 期缺失全局白名单供给（方案 B）：只在 TVPExecuteStartupScript() 入口、只对白名单逐项列名的名字生效。\nvoid dshEnsurePadKeyMapShim() {\n    try {\n        if(!TVPScriptEngine) return;\n        iTJSDispatch2 *dshG = TVPScriptEngine->GetGlobalNoAddRef();\n        if(!dshG) return;\n        static const tjs_char *dshWhitelist[] = { TJS_W("ShortCutInitialPadKeyMap") };\n        for(const tjs_char *dshName : dshWhitelist) {\n        tTJSVariant dshCur;\n        if(TJS_SUCCEEDED(dshG->PropGet(0, dshName, nullptr, &dshCur, dshG)) &&\n           static_cast<int>(dshCur.Type()) != 0 && static_cast<int>(dshCur.Type()) != 1) continue;\n        tTJSVariant dshCls;\n        if(TJS_FAILED(dshG->PropGet(0, TJS_W("Dictionary"), nullptr, &dshCls, dshG))) continue;\n        tTJSVariantClosure dshC = dshCls.AsObjectClosureNoAddRef();\n        iTJSDispatch2 *dshDict = nullptr;\n        if(TJS_FAILED(dshC.CreateNew(0, nullptr, nullptr, &dshDict, 0, nullptr, dshG)) || !dshDict) continue;\n        tTJSVariant dshVal(dshDict, dshDict);\n        dshG->PropSet(0, dshName, nullptr, &dshVal, dshG);\n        dshDict->Release();\n        const char *dshH = std::getenv("HOME");\n        std::string dshD = std::string(dshH ? dshH : ".") + "/Documents/dumped";\n        std::filesystem::create_directories(dshD);\n        if(FILE *dshF = std::fopen((dshD + "/padmap_shim.txt").c_str(), "a")) {\n            std::fprintf(dshF, "seeded %s", ttstr(dshName).AsStdString().c_str()); std::fputc(10, dshF); std::fclose(dshF);\n        }\n        } // [Muse 2026-12-11] 白名单 for 循环结束\n    } catch(...) { }\n}\n' + "\n"
 t = t.replace(anchor, helper + anchor, 1)
 call_anchor = """        ttstr place(TVPSearchPlacedPath(TVPStartupScriptName));"""
 if t.count(call_anchor) != 1:
@@ -4096,7 +4209,11 @@ import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text(encoding="utf-8")
 if "DSH-NULL-READ" in t:
-    print("null-read probe already present")
+    # [Muse 2026-12-11] 原文：print("null-read probe already present"); raise SystemExit(0) /
+    #   原因：标记残留时静默跳过会造成假 Verified；现校验功能锚点仍在，缺失则报错。
+    if '/nullread.txt' not in t:
+        raise SystemExit("DSH-NULL-READ present but functional anchor /nullread.txt missing (stale/partial patch?)")
+    print("null-read probe already present (anchor verified)")
     raise SystemExit(0)
 anchor = """        tTJSVariantClosure clo = ra_code2->AsObjectClosureNoAddRef();
         tTJSVariant *name = TJS_GET_VM_REG_ADDR(DataArea, code[3]);
@@ -4107,7 +4224,8 @@ if t.count(anchor) != 1:
 L = []
 L.append(anchor.rstrip("\n"))
 L.append("        // [DSH-NULL-READ] reading a member through a null object -> 'Accessing to nullptr object'")
-L.append("        if(clo.Object == nullptr) {")
+# [Muse 2026-12-11] 原文：L.append("        if(clo.Object == nullptr) {") / 原因：探针默认关闭，LILAS_PROBE_NULLREAD=1 才写盘（与 #68 共用变量），减噪。
+L.append("        if(clo.Object == nullptr && std::getenv(\"LILAS_PROBE_NULLREAD\")) {")
 L.append("            const char *dshH = std::getenv(\"HOME\");")
 L.append("            std::string dshD = std::string(dshH ? dshH : \".\") + \"/Documents/dumped\";")
 L.append("            std::filesystem::create_directories(dshD);")
@@ -4144,7 +4262,11 @@ import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text(encoding="utf-8")
 if "DSH-CALL-RING" in t:
-    print("call ring already present")
+    # [Muse 2026-12-11] 原文：print("call ring already present"); raise SystemExit(0) /
+    #   原因：标记残留时静默跳过会造成假 Verified；现校验功能锚点仍在，缺失则报错。
+    if '/callring.txt' not in t:
+        raise SystemExit("DSH-CALL-RING present but functional anchor /callring.txt missing (stale/partial patch?)")
+    print("call ring already present (anchor verified)")
     raise SystemExit(0)
 anchor = """    void tTJSInterCodeContext::ExecuteAsFunction(iTJSDispatch2 *objthis,
                                                  tTJSVariant **args,
@@ -4201,14 +4323,19 @@ import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text(encoding="utf-8")
 if "DSH-NEW-TRACE" in t:
-    print("new trace already present")
+    # [Muse 2026-12-11] 原文：print("new trace already present"); raise SystemExit(0) /
+    #   原因：标记残留时静默跳过会造成假 Verified；现校验功能锚点仍在，缺失则报错。
+    if '/newtrace.txt' not in t:
+        raise SystemExit("DSH-NEW-TRACE present but functional anchor /newtrace.txt missing (stale/partial patch?)")
+    print("new trace already present (anchor verified)")
     raise SystemExit(0)
 
 anchor_new = """            iTJSDispatch2 *dsp = new inherited();"""
 if t.count(anchor_new) != 1:
     raise SystemExit("CreateNew anchor count=%d" % t.count(anchor_new))
+# [Muse 2026-12-11] 原文：两处探针块以裸 { 开头（无条件写盘） / 原因：探针默认关闭，LILAS_PROBE_NEW=1 才写盘，减噪；以下两处 { 改为 if(std::getenv("LILAS_PROBE_NEW")) {。
 new_a = """            iTJSDispatch2 *dsp = new inherited();
-            { // [DSH-NEW-TRACE] class instantiation
+            if(std::getenv("LILAS_PROBE_NEW")) { // [DSH-NEW-TRACE] class instantiation
                 const char *dshH = std::getenv("HOME");
                 std::string dshD = std::string(dshH ? dshH : ".") + "/Documents/dumped";
                 std::filesystem::create_directories(dshD);
@@ -4225,7 +4352,7 @@ anchor_exec = """        TJSVariantArrayStackAddRef();"""
 if t.count(anchor_exec) != 1:
     raise SystemExit("ExecuteAsFunction anchor count=%d" % t.count(anchor_exec))
 new_b = """        TJSVariantArrayStackAddRef();
-        { // [DSH-NEW-TRACE] entry bookkeeping + null objthis report (read-only)
+        if(std::getenv("LILAS_PROBE_NEW")) { // [DSH-NEW-TRACE] entry bookkeeping + null objthis report (read-only)
             static void *dshPrevCtx = nullptr;
             static std::string dshPrevName;
             const tjs_char *dshNm = (Block ? Block->GetName() : nullptr);
@@ -4267,7 +4394,11 @@ import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text(encoding="utf-8")
 if "DSH-PROXY-HEAP" in t:
-    print("proxy fix already present")
+    # [Muse 2026-12-11] 原文：print("proxy fix already present"); raise SystemExit(0) /
+    #   原因：标记残留时静默跳过会造成假 Verified；现校验功能锚点仍在，缺失则报错。
+    if 'new tTJSObjectProxy()' not in t:
+        raise SystemExit("DSH-PROXY-HEAP present but functional anchor new tTJSObjectProxy() missing (stale/partial patch?)")
+    print("proxy fix already present (anchor verified)")
     raise SystemExit(0)
 old = """            tTJSObjectProxy proxy;
             if(objthis) {
@@ -4306,12 +4437,17 @@ grep -q 'DSH-PROXY-HEAP' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { ec
 echo "[krkr2] Verified DSH-PATCH-57 (proxy lifetime)"
 
 # [DSH-PATCH-58 20261210] null `%-2` (objthis-proxy) falls back to the global object on read (v2)
+# [Muse 2026-12-11] 保留：menuread 两会话各 696 行、ip 分布相同，无法证明 %-2 回退已死；删掉可能让目前成功的 %-2 MenuItem 读回归 null。语义代价：仅 code[2]==-2 且类型为 null 时回退 global。待 A/B 验证后再定去留。
 python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH58'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text(encoding="utf-8")
 if "DSH-PROXY-FALLBACK" in t:
-    print("proxy fallback already present")
+    # [Muse 2026-12-11] 原文：print("proxy fallback already present"); raise SystemExit(0) /
+    #   原因：标记残留时静默跳过会造成假 Verified；现校验功能锚点仍在，缺失则报错。
+    if 'if(code[2] == -2' not in t:
+        raise SystemExit("DSH-PROXY-FALLBACK present but functional anchor if(code[2] == -2 missing (stale/partial patch?)")
+    print("proxy fallback already present (anchor verified)")
     raise SystemExit(0)
 anchor = """        tTJSVariantClosure clo = ra_code2->AsObjectClosureNoAddRef();
         tTJSVariant *name = TJS_GET_VM_REG_ADDR(DataArea, code[3]);
@@ -4345,7 +4481,11 @@ import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text(encoding="utf-8")
 if "DSH-GPD-IP" in t:
-    print("gpd ip probe already present")
+    # [Muse 2026-12-11] 原文：print("gpd ip probe already present"); raise SystemExit(0) /
+    #   原因：标记残留时静默跳过会造成假 Verified；现校验功能锚点仍在，缺失则报错。
+    if '/gpdnil.txt' not in t:
+        raise SystemExit("DSH-GPD-IP present but functional anchor /gpdnil.txt missing (stale/partial patch?)")
+    print("gpd ip probe already present (anchor verified)")
     raise SystemExit(0)
 anchor = """                    case VM_GPD:
                         GetPropertyDirect(ra, code, 0);"""
@@ -4386,6 +4526,69 @@ PY_DSH59
 grep -q 'DSH-GPD-IP' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-59] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-59 (gpd ip probe)"
 
+# [DSH-PATCH-71 20261211] [Muse 2026-12-11] 临时诊断：记录崩溃点 ra[code[2]] 的类型与对象指针（两会话对照用）
+# 门控：LILAS_PROBE_RA=1，默认关闭；只在命中 ip=741 的 .count 读、或 MenuItem 空寄存器读时写一行到 dumped/radump.txt，
+# 不改控制流、不改时序（除命中行外零写盘）。ip=741 来自当前证据（HEAD 构建 readfail member=count ip=741）；
+# 若代码偏移导致 ip 变化，需同步更新此处字面量。会话区分：行内带 pid 与 VM 上下文指针 ctx（局限见报告）。
+python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH71'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-RA-DUMP" in t:
+    # [Muse 2026-12-11] 原文：print("ra dump already present"); raise SystemExit(0) /
+    #   原因：标记残留时静默跳过会造成假 Verified；现校验功能锚点仍在，缺失则报错。
+    if '"/radump.txt"' not in t:
+        raise SystemExit("DSH-RA-DUMP present but functional anchor /radump.txt missing (stale/partial patch?)")
+    print("ra dump already present (anchor verified)")
+    raise SystemExit(0)
+anchor = """                    case VM_GPD:
+                        GetPropertyDirect(ra, code, 0);"""
+if t.count(anchor) != 1:
+    raise SystemExit("VM_GPD anchor count=%d" % t.count(anchor))
+
+L = []
+L.append("                    case VM_GPD:")
+L.append("                        { // [DSH-RA-DUMP] [Muse 2026-12-11] 崩溃点寄存器快照：只命中才写一行")
+L.append("                            const char *dshGate71 = std::getenv(\"LILAS_PROBE_RA\");")
+L.append("                            if(dshGate71) {")
+L.append("                                long dshIp71 = static_cast<long>(code - CodeArea);")
+L.append("                                std::string dshNm71 = ttstr(TJS_GET_VM_REG(DataArea, code[3]).GetString()).AsStdString();")
+L.append("                                tTJSVariant *dshRa71 = TJS_GET_VM_REG_ADDR(ra, code[2]);")
+L.append("                                int dshTy71 = static_cast<int>(dshRa71->Type());")
+L.append("                                if((dshIp71 == 741 && dshNm71 == \"count\") || (dshNm71 == \"MenuItem\" && dshTy71 == 1)) {")
+L.append("                                    const char *dshH = std::getenv(\"HOME\");")
+L.append("                                    std::string dshD = std::string(dshH ? dshH : \".\") + \"/Documents/dumped\";")
+L.append("                                    std::filesystem::create_directories(dshD);")
+L.append("                                    static int dshHit71 = 0;")
+L.append("                                    ++dshHit71;")
+L.append("                                    if(FILE *dshF = std::fopen((dshD + \"/radump.txt\").c_str(), \"a\")) {")
+L.append("                                        std::fprintf(dshF, \"pid=%d ctx=%p hit=%d ip=%ld member=%s code2=%d ty=%d obj=%p\\n\",")
+L.append("                                            static_cast<int>(::getpid()), static_cast<const void *>(this), dshHit71, dshIp71,")
+L.append("                                            dshNm71.c_str(), code[2], dshTy71,")
+L.append("                                            static_cast<void *>(dshRa71->AsObjectNoAddRef()));")
+L.append("                                        std::fclose(dshF);")
+L.append("                                    }")
+L.append("                                }")
+L.append("                            }")
+L.append("                        }")
+L.append("                        GetPropertyDirect(ra, code, 0);")
+body = "\n".join(L) + "\n"
+
+t = t.replace(anchor, body, 1)
+for inc in ("#include <cstdio>", "#include <cstdlib>", "#include <filesystem>", "#include <string>", "#include <unistd.h>"):
+    if inc not in t:
+        ls = t.split("\n")
+        for i, l in enumerate(ls):
+            if l.lstrip().startswith("#include"):
+                ls.insert(i, inc + " // [DSH-RA-DUMP]")
+                break
+        t = "\n".join(ls)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched ra dump probe: DSH-RA-DUMP")
+PY_DSH71
+grep -q 'DSH-RA-DUMP' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-71] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-71 (ra dump probe)"
+
 
 
 
@@ -4395,12 +4598,17 @@ echo "[krkr2] Verified DSH-PATCH-59 (gpd ip probe)"
 
 
 # [DSH-PATCH-55 20261209] FIX: null objthis falls back to the global object (top-level `this`)
+# [Muse 2026-12-11] 保留：删掉则无 objthis 的自由调用又会把 null 传进 ra[-1]，KAGWindow 链等处直接崩；语义代价：自由调用的 this 变 global——与 TJS 顶层 this 即 global 的语义一致，代价低。
 python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH55'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 t = p.read_text(encoding="utf-8")
 if "DSH-OBJTHIS-FIX" in t:
-    print("objthis fix already present")
+    # [Muse 2026-12-11] 原文：print("objthis fix already present"); raise SystemExit(0) /
+    #   原因：标记残留时静默跳过会造成假 Verified；现校验功能锚点仍在，缺失则报错。
+    if 'iTJSDispatch2 *dshThis = objthis;' not in t:
+        raise SystemExit("DSH-OBJTHIS-FIX present but functional anchor iTJSDispatch2 *dshThis = objthis; missing (stale/partial patch?)")
+    print("objthis fix already present (anchor verified)")
     raise SystemExit(0)
 old = """                ra[-1].SetObject(objthis, objthis);
                 ra[0].Clear();"""
@@ -4468,9 +4676,9 @@ echo "[krkr2] Verified DSH-PATCH-55 (objthis fallback)"
 
 
 
-echo "[krkr2] Verified DSH-PATCH-26 (GC before VM teardown)"
-
-echo "[krkr2] Verified DSH-PATCH-24 source cap: 192MB (iOS branch)"
+# [Muse 2026-12-11] 原文（已删）：echo "[krkr2] Verified DSH-PATCH-26 (GC before VM teardown)" 与
+#   echo "[krkr2] Verified DSH-PATCH-24 source cap: 192MB (iOS branch)" /
+#   原因：两行是无检查的重复 Verified 回显；真正的 grep 校验已在补丁应用处（#26 约 L3210、#24 源码级断言约 L3179），留在这里会造成未校验也显示已验证的假象。
 
 echo "[krkr2] Patching vcpkg cocos2dx port so Director::~Director() does not call exit(0) on embedded iOS..."
 python3 - "${SRC_DIR}/vcpkg/ports/cocos2dx" << 'PY'
@@ -4561,6 +4769,10 @@ mkdir -p "${FW_DIR}/cores/krkr2/Resources"
 cp "${DYLIB_PATH}" "${FW_DIR}/krkr2"
 chmod 0755 "${FW_DIR}/krkr2"
 
+# [Muse 2026-12-11] 与 shinki 脚本同款（scripts/build_shinki_rust_engine_ios.sh 约 L308）：
+# 确保 Mach-O LC_ID_DYLIB 为 @rpath/krkr2.framework/krkr2，否则 iOS 签名/dlopen 会失败。
+xcrun install_name_tool -id "@rpath/krkr2.framework/krkr2" "${FW_DIR}/krkr2"
+
 # NativeOwner.cpp (SHINKI_EMU_STATIC_CORE && __APPLE__) resolves:
 #   module_path.parent_path() / "cores/krkr2/Resources"
 if [[ ! -d "${SRC_DIR}/ui/cocos-studio" ]]; then
@@ -4607,7 +4819,10 @@ cat > "${FW_DIR}/Info.plist" << EOF
 EOF
 
 echo "[krkr2] Verifying packaged framework..."
-xcrun otool -D "${FW_DIR}/krkr2"
+# [Muse 2026-12-11] 原文：xcrun otool -D "${FW_DIR}/krkr2" / 原因：只打印不校验，LC_ID 错误会漏网；改为捕获输出并 grep 断言（与 shinki 脚本约 L349-351 同款）。
+OTOOL_OUT="$(xcrun otool -D "${FW_DIR}/krkr2")"
+echo "${OTOOL_OUT}"
+grep -Fq "@rpath/krkr2.framework/krkr2" <<< "${OTOOL_OUT}"
 NM_OUT="$(xcrun nm -gUj "${FW_DIR}/krkr2")"
 grep -Fqx "_shinki_emu_query" <<< "${NM_OUT}"
 test -d "${FW_DIR}/cores/krkr2/Resources"

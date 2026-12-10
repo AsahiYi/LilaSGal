@@ -330,10 +330,38 @@ final class CoverArtworkCache {
     static let shared = CoverArtworkCache()
 
     private var memory: [UUID: LoadedArtwork] = [:]
+    // [Muse 2026-12-11] 新增：插入顺序数组 + 上限 100 项；原因：memory 字典原来只增不减，游戏一多就常驻一堆封面图；超限淘汰最久未用的（命中时移到队尾，简单 FIFO 近似 LRU，不引入复杂结构）。
+    private var order: [UUID] = []
+    private static let maxEntries = 100
     private let ciContext = CIContext(options: [.workingColorSpace: NSNull()])
 
     func cached(for id: UUID) -> LoadedArtwork? {
-        memory[id]
+        // [Muse 2026-12-11] 原文：memory[id]；原因：命中也算“用过”，移到队尾，淘汰时最久未用的先走。
+        // memory[id]
+        guard let hit = memory[id] else { return nil }
+        touch(id)
+        return hit
+    }
+
+    // [Muse 2026-12-11] 新增：统一入库 + 超限淘汰；原因：load() 里有 4 处 memory[game.id] = result，分散写容易漏淘汰。
+    private func store(_ result: LoadedArtwork, for id: UUID) {
+        if memory[id] == nil {
+            order.append(id)
+        } else {
+            touch(id)
+        }
+        memory[id] = result
+        while order.count > Self.maxEntries, let oldest = order.first {
+            order.removeFirst()
+            memory.removeValue(forKey: oldest)
+        }
+    }
+
+    private func touch(_ id: UUID) {
+        if let idx = order.firstIndex(of: id) {
+            order.remove(at: idx)
+            order.append(id)
+        }
     }
 
     func fallbackColor(for game: GameItem) -> Color {
@@ -341,7 +369,11 @@ final class CoverArtworkCache {
     }
 
     func load(for game: GameItem, store: GameLibraryStore) async -> LoadedArtwork {
-        if let hit = memory[game.id] {
+        // [Muse 2026-12-11] 原文：if let hit = memory[game.id] { return hit }；原因：命中也要刷新使用顺序，改走 cached(for:)。
+        // if let hit = memory[game.id] {
+        //     return hit
+        // }
+        if let hit = cached(for: game.id) {
             return hit
         }
 
@@ -355,7 +387,9 @@ final class CoverArtworkCache {
             if let data = customData, let uiImage = UIImage(data: data) {
                 let extracted = extractVibrantColor(from: uiImage) ?? fallback
                 let result = LoadedArtwork(image: uiImage, dominantColor: extracted)
-                memory[game.id] = result
+                // [Muse 2026-12-11] 原文：memory[game.id] = result；原因：改走统一入库，超限淘汰。
+                // memory[game.id] = result
+                store(result, for: game.id)
                 return result
             }
         }
@@ -364,7 +398,9 @@ final class CoverArtworkCache {
         guard !game.coverRelPath.isEmpty,
               let resolved = store.resolveGameURL(for: game) else {
             let result = LoadedArtwork(image: nil, dominantColor: fallback)
-            memory[game.id] = result
+            // [Muse 2026-12-11] 原文：memory[game.id] = result；原因：改走统一入库，超限淘汰。
+            // memory[game.id] = result
+            store(result, for: game.id)
             return result
         }
 
@@ -376,18 +412,24 @@ final class CoverArtworkCache {
 
         guard let data = imageData, let uiImage = UIImage(data: data) else {
             let result = LoadedArtwork(image: nil, dominantColor: fallback)
-            memory[game.id] = result
+            // [Muse 2026-12-11] 原文：memory[game.id] = result；原因：改走统一入库，超限淘汰。
+            // memory[game.id] = result
+            store(result, for: game.id)
             return result
         }
 
         let extracted = extractVibrantColor(from: uiImage) ?? fallback
         let result = LoadedArtwork(image: uiImage, dominantColor: extracted)
-        memory[game.id] = result
+        // [Muse 2026-12-11] 原文：memory[game.id] = result；原因：改走统一入库，超限淘汰。
+        // memory[game.id] = result
+        store(result, for: game.id)
         return result
     }
 
     func invalidate(for id: UUID) {
         memory.removeValue(forKey: id)
+        // [Muse 2026-12-11] 新增：同步清掉顺序数组；原因：否则 order 里留着已失效的 id，淘汰时会空转、且计数失真。
+        order.removeAll { $0 == id }
     }
 
     private func extractVibrantColor(from image: UIImage) -> Color? {

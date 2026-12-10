@@ -295,6 +295,8 @@ initialize.tjs(1)[(top level script) global]
 
 ### 10.4 当前结论
 
+> [Muse 2026-12-11] 已推翻 / 已过时：本节的预处理器守卫残留结论已被 QK-REVIEW.md §3 推翻——会话 1 执行的是游戏自己的 `system/Initiallze.tjs`（两个 l），`system/Initialize.tjs` 是引擎兜底；真错是 startup.tjs 里读 ShortCutInitialPadKeyMap 等缺失插件全局（见 LilaSGalmemory.md §10）。原文保留在下方，仅供追溯。
+
 失败发生在 `system/Initialize.tjs` **第二次执行**时；`@set(PACKED=1)/@set(DEBUG=…)` 这个预处理器守卫在会话 2 里没有起到作用（或它的状态跨会话残留），于是第二次执行仍去写已经变成 closure 的 `debugWindowEnabled`。
 
 **下一步**：给 `exec2.txt` 加**会话分隔标记**（在 `NativeSession::boot()` 里写一行 `=== session N ===`），对比会话 1 与会话 2 里 `system/Initialize.tjs` 的执行次数是否一致。若会话 2 是 2 次、会话 1 是 1 次 → 实锤「守卫状态跨会话残留」，修法转向**会话开始时重置脚本/预处理器状态**（在 `TVPBeginSystemSession()`，见 `[DSH-PATCH-31]` 所在函数），而不是去动属性。

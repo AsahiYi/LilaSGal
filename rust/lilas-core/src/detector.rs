@@ -76,7 +76,16 @@ impl ScanBudget {
         let capped = len.min(MAX_TOTAL_BYTES - self.bytes_read);
         let mut f = File::open(path).ok()?;
         let mut buf = vec![0u8; capped];
-        let n = f.read(&mut buf).ok()?;
+        // [Muse 2026-12-11] 原文：let n = f.read(&mut buf).ok()?;
+        // 原因：单次 read 可能短读（管道/特殊文件系统），循环读满 capped 或 EOF；EOF 时按实际读到的长度 truncate。
+        let mut n = 0usize;
+        while n < capped {
+            match f.read(&mut buf[n..]) {
+                Ok(0) => break, // EOF
+                Ok(m) => n += m,
+                Err(_) => return None,
+            }
+        }
         buf.truncate(n);
         self.headers_read += 1;
         self.bytes_read += n;
@@ -144,6 +153,13 @@ fn looks_chinese_hint(name_lower: &str) -> bool {
     }
     // Check CJK Unified Ideographs in folder/file names (very common in Chinese hard-disk packs)
     name_lower.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+}
+
+// [Muse 2026-12-11] 新增：繁体提示与简体提示分开跟踪，繁体建议 big5 而非 gbk。
+fn looks_traditional_hint(name_lower: &str) -> bool {
+    ["cht", "繁體", "繁体", "big5"]
+        .iter()
+        .any(|k| name_lower.contains(k))
 }
 
 fn is_cover_ext(ext: &str) -> bool {
@@ -217,6 +233,8 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
     let mut scores: HashMap<&'static str, (u8, Vec<String>, Option<String>)> = HashMap::new();
 
     let mut has_chinese_hint = looks_chinese_hint(&title.to_lowercase());
+    // [Muse 2026-12-11] 新增：繁体提示单独跟踪，用于编码建议 big5（简体仍 gbk）。
+    let mut has_traditional_hint = looks_traditional_hint(&title.to_lowercase());
     let mut has_krkr_xp3 = false;
     let mut has_krkr_data_xp3 = false;
     let mut has_startup_tjs = false;
@@ -224,6 +242,9 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
     // [DSH-DETECT 20261209] SiglusEngine ships Gameexe.ini + Scene/*.x (no scene.pck)
     let mut has_scene_x = false;
     let mut has_seen_txt = false;
+    // [Muse 2026-12-11] 新增：.pdt 只置标志，循环后与 gameexe.ini 组合统一加分（原循环内即时判断依赖 read_dir 顺序）。
+    let mut has_pdt = false;
+    let mut pdt_rel: Option<String> = None;
     let mut has_tyrano_dir = false;
     let mut has_index_html = false;
     let mut best_cover: Option<(u8, String)> = None;
@@ -257,6 +278,10 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
 
             if looks_chinese_hint(&lower) {
                 has_chinese_hint = true;
+            }
+            // [Muse 2026-12-11] 新增：繁体提示单独跟踪，用于编码建议 big5。
+            if looks_traditional_hint(&lower) {
+                has_traditional_hint = true;
             }
 
             if ft.is_dir() {
@@ -460,8 +485,11 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
                     }
                 }
                 "pdt" => {
-                    if has_gameexe_ini {
-                        add_score(&mut scores, "reallive", 70, format!("pair:Gameexe+PDT({rel})"), Some(rel.clone()));
+                    // [Muse 2026-12-11] 原文：if has_gameexe_ini { add_score(&mut scores, "reallive", 70, format!("pair:Gameexe+PDT({rel})"), Some(rel.clone())); }
+                    // 原因：循环内即时判断依赖 read_dir 顺序，.pdt 先于 gameexe.ini 被扫到会丢分；循环内只置标志，循环后统一加分。
+                    if !has_pdt {
+                        has_pdt = true;
+                        pdt_rel = Some(rel.clone());
                     }
                 }
                 _ => {}
@@ -471,6 +499,16 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
 
     if has_gameexe_ini && has_seen_txt {
         add_score(&mut scores, "reallive", 25, "pair:Gameexe.ini+Seen.txt".to_string(), None);
+    }
+    // [Muse 2026-12-11] 新增：.pdt 补偿加分（原在循环内即时判断，见上；与 L473 左右的组合处理同款）。
+    if has_gameexe_ini && has_pdt {
+        add_score(
+            &mut scores,
+            "reallive",
+            70,
+            format!("pair:Gameexe+PDT({})", pdt_rel.as_deref().unwrap_or("*.pdt")),
+            pdt_rel.clone(),
+        );
     }
     // [DSH-DETECT 20261209] SiglusEngine real layout: Gameexe.ini + Scene/*.x
     if has_gameexe_ini && has_scene_x {
@@ -533,6 +571,10 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
 
     let recommended_encoding = if engine_id == "tyrano" || engine_id == "renpy" || engine_id == "krkr" {
         "utf8".to_string()
+    } else if has_traditional_hint {
+        // [Muse 2026-12-11] 原文：繁体提示也落入下面的 has_chinese_hint 分支返回 "gbk"。
+        // 原因：繁体应建议 big5（lilas_text_encoding_t BIG5=3，见 lilas_core.h），简体仍 gbk。
+        "big5".to_string()
     } else if has_chinese_hint {
         "gbk".to_string()
     } else {
@@ -562,6 +604,138 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    // [Muse 2026-12-11] 新增：唯一临时目录（进程 id + 原子计数），避免旧固定名 lilas_test_bgi_chs 的并行干扰。
+    fn unique_tmp_dir(tag: &str) -> PathBuf {
+        static COUNTER: std::sync::atomic::AtomicUsize =
+            std::sync::atomic::AtomicUsize::new(0);
+        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        std::env::temp_dir().join(format!("lilas_test_{}_{}_{}", tag, std::process::id(), n))
+    }
+
+    fn write_file(path: &Path, bytes: &[u8]) {
+        let mut f = File::create(path).unwrap();
+        f.write_all(bytes).unwrap();
+    }
+
+    // (a) krkr XP3 魔数：XP3 魔数头 +85，startup.tjs +45，合计 130 封顶 100。
+    #[test]
+    fn detects_krkr_xp3_magic() {
+        let dir = unique_tmp_dir("krkr_xp3");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut magic = b"XP3\r\n \n\x1a\x8b\x67\x01".to_vec();
+        magic.extend_from_slice(&[0u8; 32]);
+        write_file(&dir.join("data.xp3"), &magic);
+        write_file(&dir.join("startup.tjs"), b"// startup");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.engine_id, "krkr");
+        assert_eq!(rep.confidence, 100);
+        assert!(!rep.needs_startup_tjs);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // (b) siglus 组合：Gameexe.ini + Scene/*.x 只给组合分 60。
+    #[test]
+    fn detects_siglus_gameexe_scene() {
+        let dir = unique_tmp_dir("siglus_scene");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("Scene")).unwrap();
+        write_file(&dir.join("Gameexe.ini"), b"[Game]\n");
+        write_file(&dir.join("Scene").join("0001.x"), b"// scene");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.engine_id, "siglus");
+        assert_eq!(rep.confidence, 60);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // (c) Siglus/RealLive 冲突：reallive = Seen.txt 65 + 组合 25 = 90；
+    // siglus = 组合 60；排序键 confidence 降序，reallive 胜出。
+    #[test]
+    fn siglus_reallive_conflict_prefers_reallive() {
+        let dir = unique_tmp_dir("siglus_reallive");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("Scene")).unwrap();
+        write_file(&dir.join("Gameexe.ini"), b"[Game]\n");
+        write_file(&dir.join("Seen.txt"), b"seen");
+        write_file(&dir.join("Scene").join("0001.x"), b"// scene");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.engine_id, "reallive");
+        assert_eq!(rep.confidence, 90);
+        assert_eq!(rep.candidates.len(), 2);
+        assert_eq!(rep.candidates[0].engine_id, "reallive");
+        assert_eq!(rep.candidates[0].confidence, 90);
+        assert_eq!(rep.candidates[1].engine_id, "siglus");
+        assert_eq!(rep.candidates[1].confidence, 60);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // (d) 预算耗尽：600 个需读头的 .arc 文件超过 MAX_HEADER_READS (512)，
+    // 检测不 panic、返回报告（无魔数命中故为 unknown）。
+    #[test]
+    fn header_budget_exhaustion_does_not_panic() {
+        let dir = unique_tmp_dir("budget_hdr");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..600 {
+            write_file(&dir.join(format!("data{i:04}.arc")), b"NOPE....");
+        }
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.engine_id, "unknown");
+        assert_eq!(rep.confidence, 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // (d) 续：超过 MAX_ENTRIES (2048) 的条目数，检测不 panic、返回报告。
+    #[test]
+    fn entry_budget_exhaustion_does_not_panic() {
+        let dir = unique_tmp_dir("budget_entries");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..2100 {
+            write_file(&dir.join(format!("f{i:05}.txt")), b"x");
+        }
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.engine_id, "unknown");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // .pdt 循环后补偿：Gameexe.ini + foo.pdt 应得 reallive 70，与 read_dir 顺序无关。
+    #[test]
+    fn pdt_scores_with_gameexe_regardless_of_order() {
+        let dir = unique_tmp_dir("pdt_pair");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        write_file(&dir.join("Gameexe.ini"), b"[Game]\n");
+        write_file(&dir.join("voice.pdt"), b"\x00\x01\x02\x03");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.engine_id, "reallive");
+        assert_eq!(rep.confidence, 70);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // 繁体提示建议 big5；简体提示仍建议 gbk（对照组）。
+    #[test]
+    fn traditional_hint_recommends_big5() {
+        let dir = unique_tmp_dir("cht_game");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        write_file(&dir.join("readme.txt"), b"hi");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.recommended_encoding, "big5");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn simplified_hint_still_recommends_gbk() {
+        let dir = unique_tmp_dir("chs_game");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        write_file(&dir.join("readme.txt"), b"hi");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.recommended_encoding, "gbk");
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn detects_bgi_and_chinese_hint() {

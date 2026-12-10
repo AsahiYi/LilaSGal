@@ -236,7 +236,9 @@ struct PlayerContainerView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
-    @StateObject private var shinkiSession = ShinkiEngineSession()
+    // [Muse 2026-12-11] 原文：@StateObject private var shinkiSession = ShinkiEngineSession()；原因：声明处给了默认值，init 里又用 StateObject(wrappedValue:) 赋值，两处初始化冲突，改为只在 init 赋值。
+    // @StateObject private var shinkiSession = ShinkiEngineSession()
+    @StateObject private var shinkiSession: ShinkiEngineSession
     @ObservedObject private var diagFeed = LaunchDiagnosticsFeed.shared
     @State private var metalRenderer: MetalFrameRenderer?
     @State private var showInGameMenu = false
@@ -683,7 +685,9 @@ struct PlayerContainerView: View {
     // [DSH-KEEPALIVE] identity of the session that may survive a return to the library
     // [DSH-KEEPALIVE] stable key: same game => same session may be resumed
     private var sessionKeepKey: String {
-        "\(game.id)|\(game.title)"
+        // [Muse 2026-12-11] 原文："\(game.id)|\(game.title)"；原因：title 可改名，改名后 key 对不上、保活会话永远 adopt 不到；game.id 是稳定唯一键。LibraryView 的 peek key 已同步改。
+        // "\(game.id)|\(game.title)"
+        "\(game.id)"
     }
 
     private func adoptKeptSessionIfAvailable() {
@@ -731,6 +735,7 @@ struct PlayerContainerView: View {
             .ignoresSafeArea()
         } else {
             switch game.renderMode {
+            // [Muse 2026-12-11] 注释：native_view 现状——当前所有已安装引擎实际都走 cpu_rgba8 的 MetalFrameCanvasView（见上：isInstalled 分支不看 renderMode，直接用 Metal 帧画布）；NativeMetalHostView 只出现在这里的“framework 未安装”占位分支，且未传 onSurfaceReady、无任何引擎接线；wgpu 系引擎（siglus_rs / ethornell_rs / rfvp）在 detector 里声明 native_view，但宿主侧尚未接线。本分支仅作注释，不改行为。
             case .nativeView:
                 ZStack {
                     NativeMetalHostView()
@@ -905,6 +910,8 @@ struct PlayerContainerView: View {
                     LabeledContent("游戏", value: shinkiSession.windowTitle.isEmpty ? game.title : shinkiSession.windowTitle)
                     LabeledContent("识别引擎", value: game.engineName)
                     LabeledContent("渲染模式", value: usesLiveShinkiCore ? "Metal 实机渲染（节能自适应 60/15Hz）" : game.renderMode.label)
+                    // [Muse 2026-12-11] 新增：渲染管线错误状态；原因：buildPipeline 失败时原来只静默黑屏，诊断里看不到；现在失败记到 LaunchDiagnostics 并在这里可见。
+                    LabeledContent("渲染管线", value: metalRenderer?.lastPipelineError ?? "正常")
                     LabeledContent("文本编码", value: game.encoding.displayName)
                     Picker("屏幕方向", selection: $orientationPrefRaw) {
                         ForEach(PlayerOrientationPreference.allCases) { option in

@@ -22,10 +22,14 @@ if [[ ! -d "$SRC_DIR" ]]; then
 fi
 
 cat <<'MSG'
-[ons] skeleton only — the following steps still have to be implemented:
+[ons] NOT IMPLEMENTED — skeleton only, none of the steps below have been done.
+[ons] Exiting with code 2 so CI does not mistake this skeleton for a successful build.
+[ons] The following steps still have to be implemented:
   1. build onscripter core for $TARGET (CMake or meson, per fork layout)
   2. add the shinki ABI v3 shim (query/open/control/frame) around it
   3. package as $FW_NAME.framework + tar.gz into out/engines/
   4. verify: nm -gU <fw> | grep shinki_emu_query
 MSG
-exit 0
+# [Muse 2026-12-11] 原文：exit 0
+# 原因：源存在但步骤未实现时 exit 0 会让 CI 误判成功；改为 exit 2，与源缺失时一致
+exit 2

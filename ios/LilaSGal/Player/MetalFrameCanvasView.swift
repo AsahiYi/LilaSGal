@@ -31,6 +31,7 @@ final class NativeMetalLayerUIView: UIView {
     }
 }
 
+// [Muse 2026-12-11] 注释：NativeMetalHostView 现状——见 PlayerContainerView.playerSurface 的说明；当前无任何已安装引擎使用它（都走 MetalFrameCanvasView），本 struct 仅保留作未来 wgpu 引擎接线用，不删除。
 struct NativeMetalHostView: UIViewRepresentable {
     var onSurfaceReady: ((UIView, CGSize, CGFloat) -> Void)?
 
@@ -55,6 +56,8 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate {
     private let commandQueue: MTLCommandQueue
     private weak var hostView: MTKView?
     private var pipelineState: MTLRenderPipelineState?
+    // [Muse 2026-12-11] 新增：管线创建失败的可观测状态；原因：原来 buildPipeline 失败只静默黑屏，PlayerContainerView 诊断里看不到。
+    private(set) var lastPipelineError: String?
     private var frameTexture: MTLTexture?
     private var texturePixelFormat: MTLPixelFormat = .rgba8Unorm
     private var forceOpaqueAlpha: Bool = true
@@ -101,16 +104,43 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate {
     }
 
     private func buildPipeline(for view: MTKView) {
-        guard let library = device.makeDefaultLibrary(),
-              let vert = library.makeFunction(name: "lilas_quad_vertex"),
-              let frag = library.makeFunction(name: "lilas_quad_fragment") else {
+        // [Muse 2026-12-11] 原文：guard let library/vert/frag else { return }，且 makeRenderPipelineState 用 try? 吞错；原因：失败时 pipelineState 保持 nil、draw 只清屏，静默黑屏无从诊断；改为分步记错并写进 LaunchDiagnostics。
+        // guard let library = device.makeDefaultLibrary(),
+        //       let vert = library.makeFunction(name: "lilas_quad_vertex"),
+        //       let frag = library.makeFunction(name: "lilas_quad_fragment") else {
+        //     return
+        // }
+        guard let library = device.makeDefaultLibrary() else {
+            let msg = "makeDefaultLibrary() 返回 nil（未找到默认 Metal 库）"
+            lastPipelineError = msg
+            LaunchDiagnostics.log("[Metal] pipeline FAILED: \(msg)")
+            return
+        }
+        guard let vert = library.makeFunction(name: "lilas_quad_vertex") else {
+            let msg = "未找到顶点函数 lilas_quad_vertex"
+            lastPipelineError = msg
+            LaunchDiagnostics.log("[Metal] pipeline FAILED: \(msg)")
+            return
+        }
+        guard let frag = library.makeFunction(name: "lilas_quad_fragment") else {
+            let msg = "未找到片元函数 lilas_quad_fragment"
+            lastPipelineError = msg
+            LaunchDiagnostics.log("[Metal] pipeline FAILED: \(msg)")
             return
         }
         let desc = MTLRenderPipelineDescriptor()
         desc.vertexFunction = vert
         desc.fragmentFunction = frag
         desc.colorAttachments[0].pixelFormat = view.colorPixelFormat
-        pipelineState = try? device.makeRenderPipelineState(descriptor: desc)
+        do {
+            pipelineState = try device.makeRenderPipelineState(descriptor: desc)
+        } catch {
+            // [Muse 2026-12-11] 原文：pipelineState = try? device.makeRenderPipelineState(descriptor: desc)；原因：try? 会吞掉创建失败的具体错误。
+            // pipelineState = try? device.makeRenderPipelineState(descriptor: desc)
+            let msg = "makeRenderPipelineState 失败：\(error.localizedDescription)"
+            lastPipelineError = msg
+            LaunchDiagnostics.log("[Metal] pipeline FAILED: \(msg)")
+        }
     }
 
     func uploadFrame(
@@ -287,6 +317,9 @@ struct MetalFrameCanvasView: UIViewRepresentable {
             DispatchQueue.main.async {
                 onRendererReady?(renderer, initialSize, scale)
             }
+        } else {
+            // [Muse 2026-12-11] 新增：renderer 创建失败时记日志；原因：原来 init? 返回 nil 时只剩一个黑 MTKView，无任何诊断。
+            LaunchDiagnostics.log("[Metal] MetalFrameRenderer init FAILED: no Metal device or command queue")
         }
         return view
     }

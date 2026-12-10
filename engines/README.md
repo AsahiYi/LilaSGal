@@ -2,6 +2,8 @@
 
 > **红线**：本目录下接入的任何引擎均不得包含 GPL / AGPL / 商业闭源音频库（如 FMOD）污染。
 
+> [Muse 2026-12-11] 与 manifest / 实测不一致处（原文表格保留在下方，仅加此标注）：(1) 渲染模式——本表把 siglus / ethornell / fvp 标为 Native `CAMetalLayer`，`engines/manifest.json` 把 6 个引擎全标 `cpu_rgba8`，而 Swift 宿主实测所有已安装引擎都走 cpu_rgba8 的 Metal 纹理上传（见 ios/LilaSGal/Player/PlayerContainerView.swift 的 [Muse 2026-12-11] 注释），以实测为准；(2) krkr 许可证——本表写 "BSD-like"，manifest 写 `(MIT OR Apache-2.0) AND LicenseRef-KiriKiri2`，以 manifest 为准；(3) 引擎 ID——本表把 `reallive` 与 `tyrano` 列为独立 Stage 1 引擎，manifest 里没有这两个条目（RealLive 由 siglus framework 覆盖；Tyrano 只有 WKWebView 容器，未接入）；softpal 上游本表写 `xmoezzz/softpal-rs`，manifest 的 repo 是 `Project-Shinkirou/sena-rs`（fork 关系，命名不一致）。
+
 ## 1. 引擎分阶段合规台账
 
 | 阶段 | 引擎 ID | 覆盖格式 | 选定上游仓库 | 许可证 | 渲染模式 |

@@ -12,7 +12,9 @@ param(
     [int]$SshPort = 33133,
     [string]$SshUser = 'asahi',
     [string]$SshKey = 'C:\Users\伊\.ssh\reims_vm',
-    [string]$RemoteDir = '~/LilaSGal_build'
+    [string]$RemoteDir = '~/LilaSGal'
+    # [Muse 2026-12-11] 原文：[string]$RemoteDir = '~/LilaSGal_build'
+    # 原因：手册 docs/PROJECT-MANUAL.md（仓库副本 ~/LilaSGal，L68/132/170-171/220-221）与 docs/QK-REVIEW.md:72 均写 ~/LilaSGal，脚本的 ~/LilaSGal_build 与手册不一致，以手册为准统一
 )
 
 $ErrorActionPreference = 'Stop'
@@ -43,7 +45,9 @@ try {
     Write-Host "[2/4] 打包源码到临时归档（跳过 build/target/out）..." -ForegroundColor Cyan
     Push-Location $ProjectRoot
     try {
-        & tar --exclude='rust/target' --exclude='ios/build' --exclude='ios/Vendor' --exclude='ios/LilaSGal.xcodeproj' --exclude='out' --exclude='.git' -czf $tarLocal .
+        # [Muse 2026-12-11] 原文：& tar --exclude='rust/target' --exclude='ios/build' --exclude='ios/Vendor' --exclude='ios/LilaSGal.xcodeproj' --exclude='out' --exclude='.git' -czf $tarLocal .
+        # 原因：排除 ios/Vendor 会使打出的 device IPA 不含引擎 framework，成了无引擎的壳还以成功退出；去掉该排除项，引擎随源码一起传到 VM
+        & tar --exclude='rust/target' --exclude='ios/build' --exclude='ios/LilaSGal.xcodeproj' --exclude='out' --exclude='.git' -czf $tarLocal .
         if ($LASTEXITCODE -ne 0) { throw "tar 打包失败。" }
     } finally {
         Pop-Location

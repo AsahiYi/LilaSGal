@@ -303,10 +303,20 @@ final class LilaSAppDelegate: NSObject, UIApplicationDelegate {
 struct LilaSGalApp: App {
     @UIApplicationDelegateAdaptor(LilaSAppDelegate.self) private var appDelegate
     @StateObject private var store = GameLibraryStore()
+    // [Muse 2026-12-11] 新增：监听 scenePhase；原因：App 进后台时要释放 GameSessionKeeper 保活的会话，否则引擎常驻内存。
+    @Environment(\.scenePhase) private var scenePhase
 
     init() {
         LaunchDiagnostics.installCrashHandlersIfNeeded()
         configureAudioSession()
+        // [Muse 2026-12-11] 新增：内存警告时释放保活会话；原因：保活会话占着引擎内存，收到警告先放它。注意取舍：drop() 只影响 keeper 里保活的会话，正在玩的会话不在 keeper 里，不会被误杀；唯一窄窗口是 LibraryView peek 后、PlayerContainerView onAppear take 前进后台/内存警告，会误杀一次将 adopt 的会话（玩家会看到“游戏已结束”，重进即可），已接受。
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            GameSessionKeeper.shared.drop()
+        }
     }
 
     var body: some Scene {
@@ -322,6 +332,12 @@ struct LilaSGalApp: App {
                     if ProcessInfo.processInfo.environment["LILAS_SIM_RESCAN"] == "1" {
                         store.refreshManagedDocumentsGames()
                         LaunchDiagnostics.log("[DSH-SIM-RESCAN] forced library rescan")
+                    }
+                }
+                // [Muse 2026-12-11] 新增：App 真正进后台时释放保活会话；原因：同内存警告注释；keeper 为空时 drop() 是空操作，正在玩的会话不受影响。
+                .onChange(of: scenePhase) { _, newPhase in
+                    if newPhase == .background {
+                        GameSessionKeeper.shared.drop()
                     }
                 }
         }

@@ -408,4 +408,88 @@ DSH 在 D53–D56 一度认定「会话 2 的失败对象带陈旧 `debugWindowE
 
 ---
 
+## 15. Muse 修复记录 2026-12-11
+
+> 分支：`muse/fixes-20261211`（基于 main HEAD `6b2b862`，未合入 main，未 push 到 GitHub main；本地分支可 `git checkout main` 回滚，0.2.2 已发布包 sha256 `91528bc2…` 不变）。修复报告：`~/workspace/your_files/LilaSGal-Muse修复报告.md`。用户 2026-12-11 00:21 授权全部修复、自己工作、明天亲自测试；Codemagic 也全权交由 Muse 决定。
+
+### 15.0 本节之前本文件的数字更正（[Muse 2026-12-11]，原文保留在 §2，仅在此更正）
+
+- Swift：§2 写“18 文件 / 6,736 行”，实测 18 文件 / 7,454 行（Swift+Metal 约 7,544 行）。
+- lilas-core：§2 写“5 文件 / 830 行”，实测 src 4 文件 883 行（含测试 900 行）。
+- detector：§1/§3 写“22 个引擎 id”，实测 23 个。
+- scripts：§2 写“6 个”但只列 5 个名字，漏了 `build_ipa_local_vm.ps1`；探针清单漏了 `#65/#66`。
+- §11.9 称项目内文件统一 CRLF，但本文件自身是 LF。
+
+### 15.1 Swift（ios/LilaSGal/，9 个文件）
+
+- `Engine/ShinkiEngineSession.swift`：`nextEpochCounter` 改静态锁分配（`epochLock` + `nextEpoch()`）；`deinit` 不再调 `stop()`，只置 `isClosing` + `markCancelled()`（代价：不经 stop 就释放时 native 会话/framework 引用会漏放，属 fail-safe 取舍）；`stop()` 不再无条件 `evictAll()`，改为按 framework 定向 `release()`/引用计数，归零才 evict，`LILAS_NO_EVICT=1` 出口收进 `release()`；boot 线程用 DispatchGroup 在 engineQueue 上排空（5s 超时记日志继续）+ 静态 `bootGate` 锁走完 load+open，`stop()` 收尾按 `sessionEpoch == stopEpoch` 校验才改 phase，三个 main 回调都加 epoch 校验；`load()` 的 dlsym/query/initialize 失败三处抛错前补 `dlclose(handle)`；`evictLocked` 里先调 `moduleOwner.destroy` 再 `dlclose`（全仓此前无 destroy 调用）。
+- `Engine/GameSessionKeeper.swift`：加 NSLock 保护 `current/currentKey`（未用 @MainActor，因 Linux 上无法验证 actor 隔离）。
+- `Player/PlayerContainerView.swift`：`@StateObject` 去掉声明处默认值，只在 `init` 里 `StateObject(wrappedValue:)` 赋值；`sessionKeepKey` 由 `game.id|game.title` 改为只用 `game.id`；游玩菜单新增“渲染管线”一行显示 `lastPipelineError`；native_view 处只加注释，未删代码（已安装引擎走 cpu_rgba8，`NativeMetalHostView` 只在未安装占位分支）。
+- `UI/LibraryView.swift`：peek key 同步改为只用 `item.id`（否则 adopt 永远 miss）。
+- `App/LilaSGalApp.swift`：`scenePhase` 变 `.background` 或收到内存警告时调 `GameSessionKeeper.shared.drop()`（窄窗口：peek 后、take 前进后台会误杀一次将 adopt 的会话，重进即可）。
+- `Services/ZipExtractor.swift`：总解压上限 2GB、单文件 1GB、文件数 10 万，膨胀前用 central directory 声明大小算账；新增 CRC32 校验（central directory +16 的 crc32 字段，查表法 IEEE）。Zip-Slip 防护与解压算法未改。
+- `Services/LaunchDiagnostics.swift`：超大日志截断由“只留头 8KB”改为“头 4KB + 尾 56KB”，截断处留说明行。`log()` 逐行 fsync 未改。
+- `Player/MetalFrameCanvasView.swift`：`MetalFrameRenderer` 新增 `lastPipelineError`，`buildPipeline` 分步记错并写 LaunchDiagnostics，`makeRenderPipelineState` 的 `try?` 改 `do/catch`；`draw` 本身不动。
+- `UI/DesignSystem.swift`：`CoverArtworkCache` 加上限 100 项 + 插入顺序数组，超限淘汰最久未用，命中移到队尾。
+- 未改：`log()` 逐行 fsync；换游戏时旧保活会话仍常驻、引用计数不归零（需另定方案）；`destroy` 的“module owner thread”未定义，本次与 close 同跑 engineQueue。
+
+### 15.2 Rust（rust/lilas-core/src/detector.rs、tools.rs）
+
+- detector：`.pdt` 改循环后补偿（只置标志，循环后 `has_gameexe_ini && has_pdt` 才 +70）；`read_header` 改循环读满；繁体提示（cht/繁體/big5）建议 `big5` 而不是 gbk（简体仍 gbk，`lilas_core.h` 已有 BIG5=3）。
+- tools：`copy_dir_safe` 禁止 dst 在 src 内部（返 -1）、src==dst 改规范化比较（canonicalize，失败回退原比较）、超限返 -5 `BUDGET_EXCEEDED` 而不是 -3（真实 I/O 错误仍 -3）；`ensure_krkr_startup_tjs` 创建前用 `symlink_metadata` 检查，symlink 返 -1，已存在普通文件仍 -6。
+- 测试：新增 13 个单测（krkr XP3 魔数、siglus 组合、Siglus/RealLive 冲突、预算耗尽、.pdt 顺序、繁体/简体编码、copy 限制、symlink 拒绝等），用唯一临时目录（pid+原子计数），不再用固定名。`cargo test` 16/16 通过（含旧测试），`cargo check` 通过（仅 1 条既有 workspace license 警告）。
+- 未改：`ensure_krkr_startup_tjs` 的 TOCTOU 竞态（需 O_EXCL，会改变 -6 语义路径）；`lilas_core.h` 里 `recommended_encoding` 注释仍写 `"gbk" | "sjis" | "utf8"`，实际可返回 `"big5"`，需另起任务同步注释；旧固定名测试未动。
+
+### 15.3 构建脚本与 CI（scripts/，不含 krkr 主脚本）
+
+- `build_shinki_rust_engine_ios.sh`：E2/E5/E8/E9/E10 锚点不匹配由 `skipping + SystemExit(0)` 改为 `::error:: + SystemExit(1)`；E2–E10 移出 E1 的 `if` 嵌套，各自独立判断 core-ci.py 是否存在，缺失时报错退出；入口加 df 检查（<20GB 拒绝并提示清理）。
+- `build_ipa_macos.sh`：入口加同款 df 检查。
+- `build_ipa_local_vm.ps1`：去掉 tar 的 `--exclude='ios/Vendor'`（曾导致 device IPA 是无引擎壳还成功退出）；`RemoteDir` 由 `~/LilaSGal_build` 改为 `~/LilaSGal`（以 PROJECT-MANUAL.md 为准）。
+- `build_ons_ios.sh`：未实现分支 `exit 0` 改 `exit 2`（与源缺失时一致），并加明示未实现的待办行。
+- 未改：`.github/workflows/`（只读核对；CI 侧磁盘检查建议未实施）；`build_rust_ios.sh`（磁盘检查已由调用方覆盖）。
+
+### 15.4 krkr2（scripts/build_krkr2_ios.sh，仅此文件；基于转录证据的尽力修复，不是已证明的根治）
+
+- 证据：CafeStella，模拟器 x86_64，REOPEN_LOOP=1；会话 2 `startup.tjs` 抛 `Accessing to nullptr object`，trace 为 `override.tjs KAGWindow_createMyMenus <- createMenus <- mainwindow.tjs KAGWindow <- initiallze.tjs <- startup.tjs`；readfail `hr=-1001 member=ShortCutInitialPadKeyMap ip=2 ty=1`，#69 后变 `member=count ip=741`；nullread 读 MenuItem 时 code2=20（%20）tvtNull；menuread 两会话各 696 行、ip 分布相同；disasm 片段有 `gpd %-7.*22 // count`、`calld getWindowResMenuItem`、`calld add`、`gpd %-2.*6 // MenuItem`。原始 dumped 日志、完整反汇编、ra[code[2]] 两会话对照、VM 都还没有。
+- 方案 A 落不下去：TJS Dictionary 自带 `count` 属性，若 `%-7` 就是 #70 种的 Dictionary，`.count` 应返回 0 而不是报 -1001，说明 `%-7` 另有其物，名字和 count 初值都编不出来；猜初值可能让菜单循环跳过，是改游戏逻辑，禁止。退到方案 B：#70 改为白名单循环，当前只有 1 项 `ShortCutInitialPadKeyMap`，缺失/为 null 时才种空 Dictionary，日志改为 `seeded <名字>`；只在 startup 期、只对白名单名字生效，不 blanket 回退。写清这是兜底、不是根治。
+- #69/#70/#55/#58 全部保留（逐个理由已写进脚本注释）：#69 删掉则 ip=2 又读不到；#55 删掉则无 objthis 的自由调用直接崩；#58 删掉可能让目前成功的 `%-2` MenuItem 读回归 null。
+- 新增诊断 #71（`LILAS_PROBE_RA=1`，默认关）：在 VM_GPD 里，当 `(ip==741 && member=="count") || (member=="MenuItem" && ra 类型为 null)` 时，把 `ra[code[2]]` 的类型与对象指针写一行到 `dumped/radump.txt`（带 pid/ctx/hit 序号），不改控制流、除命中行外零写盘。局限：该 TU 内无会话计数器，会话区分靠 pid + ctx；若 ctx 跨会话复用，靠 hit 序号 + `startup_error.txt` 对照。
+- 探针门控（默认全关，诊断能力本身保留）：#46 `LILAS_PROBE_SETFAIL`、#50/#51 `LILAS_PROBE_EXEC`、#53/#68 `LILAS_PROBE_NULLREAD`、#56 `LILAS_PROBE_NEW`、#65 `LILAS_PROBE_MENUIP`、#66 `LILAS_PROBE_NULLCALL`、#67 `LILAS_PROBE_NULLTHROW`；#52 startup_error 保留不门控；#59/#47 已有门控未重复加。#45 的 8 次 PropSet 写改为只读 PropGet（flag 映射见脚本注释，刻意避开 MEMBERENSURE）。
+- 假 Verified 清理：19 处“标记已存在即跳过”全部改为“已存在则校验锚点仍被替换，否则 exit 1”；L4471/L4473 两行无检查的重复 Verified echo 已删除（原文保留注释）。
+- 打包校验：`otool -D` 只打印改为捕获输出 + `grep -Fq "@rpath/krkr2.framework/krkr2"` 断言，并加 `install_name_tool -id`（与 shinki 脚本同款）；入口加 df 检查（<20GB 拒绝）。
+- dumped/ 说明：所有文件都是 `fopen(...,"a")` 追加、启动时从不清空、跨会话累积——这是有意为之，两会话对照需要同一份文件里的两份记录，不要加自动清空；测试前手动清空 `Documents/dumped/*.txt` 再跑。
+- 本次分支构建带的补丁与失败点预期：#69、#70（白名单版）、#55、#58、#57 ACTIVE；#45 ACTIVE 只读化；#46/#50/#51/#53/#56/#65/#66/#67/#68 ACTIVE 但默认关闭；#52 不门控；#71 新增默认关；#62/#64 REMOVED。**失败点预期仍停在 `.count` ip=741**（白名单对该名字行为等价、探针门控只减写盘噪声、#45 本就默认关），与 HEAD 相同；0.2.2 停在 `ShortCutInitialPadKeyMap` ip=2。不要把“HEAD 与二进制不一致”再重演：本次分支构建带哪些补丁以本节为准。
+
+### 15.5 Codemagic（codemagic.yaml，仓库根目录新增）
+
+- 仅一个 workflow `ios-simulator`：M2（`mac_mini_m2`）、`xcode: latest`、模拟器构建（`build_ipa_macos.sh simulator`），不签名、不发布、不连 Apple Developer Portal；手动触发（无 `triggering:`，不烧分钟）；超时 60 分钟；artifact 只保留模拟器 .app（`ios/build/simulator/DerivedData/Build/Products/Debug-iphonesimulator/LilaSGal.app`）+ `out/xcodebuild.log`。
+- 诚实声明：默认产物是无引擎壳（能启动、空游戏库、打不开游戏），因为 Codemagic 上没有预编的 `ios/Vendor/SimFrameworks/`，且引擎脚本目前不支持 arm64 模拟器目标；模拟器 .app 不能装真机。`LILAS_SIM_ARCH=arm64` 显式写死（M2 是 arm64，不是现有脚本在 Intel 机上默认的 x86_64）。
+- TODO（yaml 里已标）：`xcode: latest` 实际解析到哪个版本；artifact 保留期；镜像是否预装 rustup / Metal Toolchain / python3 版本；Rust 工具链版本未 pin。
+- 缺口：`build_shinki_rust_engine_ios.sh` 的 case 只接受 `aarch64-apple-ios` / `x86_64-apple-ios`，`aarch64-apple-ios-sim` 直接报 unsupported；krkr2 模拟器构建在 Codemagic 上很可能超 120 分钟上限（GitHub Actions 真机版超时 180 分钟）；E4/E6 的 `$HOME/tools/jdk` / `$HOME/tools/py312` 是本地 VM 路径，Codemagic 上没有。
+- 预计耗时（估算）：首次冷缓存 25–45 分钟，命中缓存 10–20 分钟；Free 计划 500 分钟/月。
+
+### 15.6 文档过时标注（docs/，只加标注，未重写）
+
+- `docs/PROJECT-BRIEF.md` §10.4、`docs/PROJECT-MANUAL.md` §10.4：加“已推翻 / 已过时”标注（DeleteMember 方案与预处理器守卫残留结论已被 QK-REVIEW 推翻）。
+- `README.md` Phase 2：ONS“洁净室纯 Rust”一句加“已过时”标注，实际决策是 fork GPL 上游路线 A。
+- `docs/OPEN-ISSUE-KRKR2-REENTRY.md` 头部：数字更正，“已排除 8 类”应为 13 条。
+- `engines/README.md` 顶部：加 render_mode / krkr 许可证 / 引擎 ID 三处不一致标注，以 manifest 与 Swift 实测为准。
+
+### 15.7 自检结果（静态，未做真机/模拟器测试）
+
+- `cargo test -p lilas-core`：16/16 通过（15 单测 + 1 集成测试，跑 3 遍稳定）；`cargo check` 通过（仅 1 条既有 workspace license 警告）。
+- `bash -n`：全部 5 个 .sh 通过；`python3 -m py_compile tools/xp3dump4.py` 通过；`codemagic.yaml` 经 Python yaml 校验通过（1 个 workflow）。
+- `git diff --stat`：16 个文件改动 + `codemagic.yaml` 新增，1,033 增 / 102 删；`[Muse 2026-12-11]` 标注全仓 100+ 处（krkr 脚本 57 处、Swift 33 处以上、Rust 15 处、其他脚本 12 处以上、codemagic.yaml 21 处）。
+- Swift 未编译验证（Linux 上没有 Xcode），等明天真机/模拟器测试。
+- PowerShell 语法未用 PowerShell 验证（只人工核对），Windows 上首次跑 `build_ipa_local_vm.ps1` 时留意。
+
+### 15.8 待明天测试项
+
+- REOPEN_LOOP=1/5：看 `startup_error.txt` 是否仍在 createMyMenus 抛错、`readfail.txt` 是否仍是 `member=count ip=741`、`radump.txt` 是否有命中行；探针默认全关，诊断跑必须显式开 `LILAS_PROBE_RA=1 LILAS_PROBE_NULLREAD=1 LILAS_PROBE_GPD=1`，否则 readfail/radump 为空是预期的。
+- 正常进出游戏、保活 adopt（改名后仍能 adopt）、App 进后台/内存警告后保活释放、快速“退出→立刻重进”（不应被旧 boot 回调置 .failed/.finished）、`LILAS_SIM_KEEPALIVE_TEST=1`。
+- 导入正常 zip（CRC 通过）、>2GB 包（应明确报超限失败）、诊断日志超 256KB 后保留头 4KB + 尾 56KB。
+- 若 `open()` 返回 OK：不要只看返回值，确认 `padmap_shim.txt` 有 `seeded ShortCutInitialPadKeyMap`、游戏进到标题/菜单且菜单项真实可用（排除循环跳过导致静默缺菜单的假通过）。
+- 若还崩：读 `radump.txt` 两会话的 ty/obj/ctx 对照；拿完整 tjs2dec 反汇编确认 `%-7` 由哪条指令赋值，再决定是给它供真对象、还是修 VM 槽位生命周期；若 `%-7` 是某个全局/类名，把它逐项追加进 #70 白名单，不要 blanket。
+- Codemagic：先把本分支 commit + push（本分支未 push），在控制台选分支 `muse/fixes-20261211`、workflow `ios-simulator` 手动触发；看 Preflight 日志核对 Xcode / rustup / Metal Toolchain / 磁盘；变绿后在 Artifacts 区下载 .app，用 `xcrun simctl install booted` 装模拟器。
+
 *本文件随项目演进。最新状态以 `docs/DSH-CHANGELOG.md` 末尾条目与 `docs/OPEN-ISSUE-KRKR2-REENTRY.md` 为准。*

@@ -259,6 +259,8 @@ initialize.tjs(1)[(top level script) global]
 
 ### 10.4 当前结论与下一步
 
+> [Muse 2026-12-11] 已推翻 / 已过时：本节结论已被 QK-REVIEW.md §3、PLAN-KRKR2-SESSION2.md §1、DSH-CHANGELOG.md D57/D60/D72 推翻。真错是 startup.tjs 里读 ShortCutInitialPadKeyMap 等缺失插件全局（见 LilaSGalmemory.md §10 与 docs/evidence/2026-12-11-reentry/），`debugWindowEnabled` 只是兜底脚本写只读属性时的次生现象；不要按本节的 DeleteMember 方案重走老路。原文保留在下方，仅供追溯。
+
 **结论**：会话 2 写的是一个 **KAG 每会话的上下文对象**，它在会话 1 创建后没有随会话销毁，身上带着旧的 `debugWindowEnabled`（closure 形态），于是 `spde` 走 setter 路径 → ACCESSDENIED。
 
 **下一步（明确，一次只动一个变量）**：

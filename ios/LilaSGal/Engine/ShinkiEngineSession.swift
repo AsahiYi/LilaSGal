@@ -74,6 +74,10 @@ private final class LoadedShinkiCore {
     let dlHandle: UnsafeMutableRawPointer
     let api: UnsafePointer<ShinkiEmuCoreApi>
     var moduleOwner: ShinkiEmuModuleOwner?
+    // [Muse 2026-12-11] 新增：保留 module_owner 扩展表，才能在 evict 时调 destroy；原因：原先只存了 owner 句柄，扩展表是 load 里的局部变量，evict 时拿不到 destroy 入口。
+    var moduleOwnerApi: ShinkiEmuModuleOwnerApi?
+    // [Muse 2026-12-11] 新增：引用计数，多少个会话正在用这个 framework；原因：stop() 无条件 evictAll 会 dlclose 别的会话仍在用的 framework，改为归零才 evict。
+    var refCount: Int = 0
     var configFields: [DeclaredConfigField] = []
     var menuItems: [EngineSessionMenuItem] = []
 
@@ -159,12 +163,53 @@ private enum ShinkiCoreLoader {
         lock.lock(); defer { lock.unlock() }
         guard !loaded.isEmpty else { return }
         for (name, core) in loaded {
-            let rc = dlclose(core.dlHandle)
-            // [DSH-PATCH-25c] rc==0 表示引用计数归零、镜像已卸载（framework 内 static 会重置）；
-            // rc!=0 说明仍有引用，镜像还在内存里，runtime_poisoned 之类 static 不会被清掉。
-            LaunchDiagnostics.log("[DSH-PATCH-25c] evict resident core: \(name) dlclose_rc=\(rc)")
+            evictLocked(name: name, core: core)
         }
         loaded.removeAll()
+    }
+
+    // [Muse 2026-12-11] 新增：按名释放一个引用，归零才真正 evict；原因：stop() 原先无条件 evictAll 会 dlclose 别的会话仍在用的 framework。
+    static func release(frameworkName: String) {
+        lock.lock(); defer { lock.unlock() }
+        guard let core = loaded[frameworkName] else { return }
+        core.refCount = max(0, core.refCount - 1)
+        if core.refCount > 0 {
+            LaunchDiagnostics.log("[Muse] release resident core: \(frameworkName) refCount=\(core.refCount) (still in use)")
+            return
+        }
+        // [DSH-PATCH-25d 20261209] experiment switch: LILAS_NO_EVICT=1 keeps the resident core
+        // mapped so the next session reuses the still-initialized engine (no re-init at all).
+        // [Muse 2026-12-11] NO_EVICT 检查从 stop() 移到这里；原因：release 是唯一的归零 evict 点，出口必须收敛到此处，否则旁路会绕过开关。
+        if ProcessInfo.processInfo.environment["LILAS_NO_EVICT"] == "1" {
+            LaunchDiagnostics.log("[DSH-PATCH-25d] keep resident core (LILAS_NO_EVICT=1)")
+            return
+        }
+        evictLocked(name: frameworkName, core: core)
+        loaded.removeValue(forKey: frameworkName)
+    }
+
+    // [Muse 2026-12-11] 新增：按名强制 evict 单个 framework（仅显式调用，调用方保证无会话在用）；原因：任务要求 loader 提供按名 evict 的方法，与 evictAll 对应。
+    static func evict(frameworkName: String) {
+        lock.lock(); defer { lock.unlock() }
+        guard let core = loaded[frameworkName] else { return }
+        evictLocked(name: frameworkName, core: core)
+        loaded.removeValue(forKey: frameworkName)
+    }
+
+    /// 调用方必须已持有 lock；先 destroy moduleOwner 再 dlclose（ABI 约定：destroy 仅在会话关闭且回调结束后调用，
+    /// 而走到这里时 close 已在 stop() 的 engineQueue 块里先完成，引用计数也已归零）。
+    private static func evictLocked(name: String, core: LoadedShinkiCore) {
+        if let owner = core.moduleOwner, let ownerApi = core.moduleOwnerApi {
+            var err = ShinkiEmuError()
+            let destroyStatus = ownerApi.destroy?(owner, &err) ?? ShinkiEmuOK
+            LaunchDiagnostics.log("[Muse] destroy moduleOwner: \(name) status=\(destroyStatus) msg=\(formatShinkiError(err, status: destroyStatus))")
+            core.moduleOwner = nil
+            core.moduleOwnerApi = nil
+        }
+        let rc = dlclose(core.dlHandle)
+        // [DSH-PATCH-25c] rc==0 表示引用计数归零、镜像已卸载（framework 内 static 会重置）；
+        // rc!=0 说明仍有引用，镜像还在内存里，runtime_poisoned 之类 static 不会被清掉。
+        LaunchDiagnostics.log("[DSH-PATCH-25c] evict resident core: \(name) dlclose_rc=\(rc)")
     }
 
     static func load(frameworkName: String, binaryURL: URL) throws -> LoadedShinkiCore {
@@ -175,7 +220,9 @@ private enum ShinkiCoreLoader {
         logLock.unlock()
 
         if let existing = loaded[frameworkName] {
-            LaunchDiagnostics.log("Reuse resident core: \(frameworkName)")
+            // [Muse 2026-12-11] 新增：复用时引用计数 +1；原因：之前复用不计数，stop() 的 evict 无法判断是否还有别的会话在用。
+            existing.refCount += 1
+            LaunchDiagnostics.log("Reuse resident core: \(frameworkName) refCount=\(existing.refCount)")
             return existing
         }
 
@@ -207,6 +254,8 @@ private enum ShinkiCoreLoader {
         guard let sym = dlsym(handle, "shinki_emu_query") else {
             let reason = dlerror().map { String(cString: $0) } ?? "missing shinki_emu_query"
             LaunchDiagnostics.log("dlsym FAILED: \(reason)")
+            // [Muse 2026-12-11] 新增：抛错前 dlclose(handle)；原因：原先直接 throw，dlopen 的句柄泄漏，framework 常驻且无法再被加载/卸载。
+            dlclose(handle)
             throw NSError(
                 domain: "LilaSGal.Engine",
                 code: -101,
@@ -221,6 +270,8 @@ private enum ShinkiCoreLoader {
         let status = queryFn(UInt32(ShinkiEmuABI_VERSION), &apiPtr)
         guard status == ShinkiEmuOK, let api = apiPtr else {
             LaunchDiagnostics.log("shinki_emu_query FAILED status=\(status)")
+            // [Muse 2026-12-11] 新增：抛错前 dlclose(handle)；原因：同 dlsym 失败路径，避免句柄泄漏。
+            dlclose(handle)
             throw NSError(
                 domain: "LilaSGal.Engine",
                 code: Int(status),
@@ -236,6 +287,8 @@ private enum ShinkiCoreLoader {
             if initStatus != ShinkiEmuOK && initStatus != ShinkiEmuINVALID_STATE {
                 let errText = formatShinkiError(err, status: initStatus)
                 LaunchDiagnostics.log("initialize FAILED: \(errText)")
+                // [Muse 2026-12-11] 新增：抛错前 dlclose(handle)；原因：同 dlsym 失败路径，避免句柄泄漏。
+                dlclose(handle)
                 throw NSError(
                     domain: "LilaSGal.Engine",
                     code: Int(initStatus),
@@ -293,6 +346,8 @@ private enum ShinkiCoreLoader {
                     var ownerErr = ShinkiEmuError()
                     if createOwner(&ownerHandle, &ownerErr) == ShinkiEmuOK, let validOwner = ownerHandle {
                         core.moduleOwner = validOwner
+                        // [Muse 2026-12-11] 新增：同时保留扩展表；原因：evict 时调 destroy 需要这张表，原先只存了 owner 句柄。
+                        core.moduleOwnerApi = ownerApi
                     }
                 }
             }
@@ -324,6 +379,8 @@ private enum ShinkiCoreLoader {
             }
         }
 
+        // [Muse 2026-12-11] 新增：新加载的 framework 引用计数记为 1（本次 load 的会话持有）；原因：与复用路径的 +1 对称，release 时归零才 evict。
+        core.refCount = 1
         loaded[frameworkName] = core
         return core
     }
@@ -567,6 +624,12 @@ final class ShinkiEngineSession: ObservableObject {
     private var api: UnsafePointer<ShinkiEmuCoreApi>?
     private var sessionHandle: ShinkiEmuSession?
     private var sessionEpoch: UInt64 = 1
+    // [Muse 2026-12-11] 新增：正在跑 boot 线程的那一代 epoch（nil 表示无 boot 在途）；原因：stop 的 engineQueue 块要靠它判断 framework 引用该由谁释放——本代 boot 未完成时由 boot 线程自己在取消路径释放，否则由 stop 释放，二者恰好一次。
+    private var bootEpoch: UInt64? = nil
+    // [Muse 2026-12-11] 新增：本会话持有的 framework 引用名（load 成功后才有）；原因：stop() 只 evict 本会话加载的那个 framework，且只在引用计数归零时 dlclose。
+    private var loadedFrameworkName: String? = nil
+    // [Muse 2026-12-11] 新增：跨会话的 boot 串行门，load+open 全程持有；原因：两个会话的 boot 线程可能同时 open 同一个 framework（krkr2 不支持进程内第二次 open），用静态锁串行化；open 回调不拿这把锁，不会死锁。
+    private static let bootGate = NSLock()
     private var lastFrameIdentity = ShinkiEmuFrameIdentity(session_epoch: 0, output_epoch: 0, generation: 0)
     private var currentWindowState = ShinkiEmuWindowState(
         drawable_width: 1280,
@@ -583,7 +646,16 @@ final class ShinkiEngineSession: ObservableObject {
     private var inputErrorLogCount: Int = 0
     private var lastReportedTerminalState: UInt32 = 0
 
+    private static let epochLock = NSLock()
     private static var nextEpochCounter: UInt64 = 1
+
+    /// [Muse 2026-12-11] 新增：用静态锁保护的 epoch 分配（项目里已有 NSLock 风格，见 ShinkiCoreLoader.lock）；原因：原先 nextEpochCounter 只在实例 stateLock 下 +1，两个会话并发 start() 可分到同一 epoch。
+    private static func nextEpoch() -> UInt64 {
+        epochLock.lock()
+        defer { epochLock.unlock() }
+        nextEpochCounter += 1
+        return nextEpochCounter
+    }
 
     func start(
         gameTitle: String = "",
@@ -630,9 +702,13 @@ final class ShinkiEngineSession: ObservableObject {
         }
 
         stateLock.lock()
-        ShinkiEngineSession.nextEpochCounter += 1
-        let epoch = ShinkiEngineSession.nextEpochCounter
+        // [Muse 2026-12-11] 原文：ShinkiEngineSession.nextEpochCounter += 1 / let epoch = ShinkiEngineSession.nextEpochCounter；原因：实例锁保护不了跨会话的静态计数器，改走静态锁分配。
+        // ShinkiEngineSession.nextEpochCounter += 1
+        // let epoch = ShinkiEngineSession.nextEpochCounter
+        let epoch = ShinkiEngineSession.nextEpoch()
         self.sessionEpoch = epoch
+        // [Muse 2026-12-11] 新增：登记本代 boot 在途；原因：stop 的释放决策和 stale 判断都要它。注意：这里不碰 loadedFrameworkName，上一代 boot 线程可能还没走完取消路径，引用所有权由它和 stop 的 engineQueue 块按 epoch 交接。
+        self.bootEpoch = epoch
         self.isClosing = false
         self.uploadedFrameCount = 0
         self.hasLoggedNonBlackFrame = false
@@ -653,8 +729,33 @@ final class ShinkiEngineSession: ObservableObject {
         // Run core loading & open() on a dedicated 8 MB stack thread rather than GCD's 512 KB stack.
         let bootThread = Thread { [weak self] in
             guard let self else { return }
+            // [Muse 2026-12-11] 新增：等旧 stop() 的 engineQueue 块跑完再 load（串行队列排空点）；原因：stop() 是异步排队的，不等它完成就 open 会与旧会话的 close 交错。boot 线程上等，不阻塞主线程；5s 超时则继续并记日志，引用计数仍能防止提前 dlclose。
+            let drainGroup = DispatchGroup()
+            drainGroup.enter()
+            self.engineQueue.async { drainGroup.leave() }
+            if drainGroup.wait(timeout: .now() + 5) == .timedOut {
+                LaunchDiagnostics.log("[Muse] start() barrier timed out after 5s: previous stop() may still be closing; proceeding")
+            }
+            // [Muse 2026-12-11] 新增：boot 串行门，load+open 全程持有（defer 释放）；原因：见 bootGate 声明。
+            ShinkiEngineSession.bootGate.lock()
+            defer { ShinkiEngineSession.bootGate.unlock() }
             do {
                 let loadedCore = try ShinkiCoreLoader.load(frameworkName: frameworkName, binaryURL: binaryURL)
+                // [Muse 2026-12-11] 新增：load 成功后登记引用归属；若本代已过期（stop 后又 start 了一代新的）或已要求 stop，直接释放引用、不 open；原因：否则 stale 的 boot 线程会在新会话之后 open 同一个 framework。
+                self.stateLock.lock()
+                let bootStaleBeforeOpen = (self.sessionEpoch != epoch) || self.isClosing
+                if !bootStaleBeforeOpen {
+                    self.loadedFrameworkName = frameworkName
+                }
+                self.stateLock.unlock()
+                if bootStaleBeforeOpen {
+                    ShinkiCoreLoader.release(frameworkName: frameworkName)
+                    self.releaseRetainedBoxIfUnopened()
+                    self.stateLock.lock()
+                    if self.bootEpoch == epoch { self.bootEpoch = nil }
+                    self.stateLock.unlock()
+                    return
+                }
                 let loadedApi = loadedCore.api
                 guard let openFn = loadedApi.pointee.open else {
                     throw NSError(domain: "LilaSGal.Engine", code: -102, userInfo: [NSLocalizedDescriptionKey: "引擎未实现 open 接口"])
@@ -713,7 +814,19 @@ final class ShinkiEngineSession: ObservableObject {
                     let msg = formatShinkiError(err, status: status)
                     LaunchDiagnostics.log("open() FAILED status=\(status) msg=\(msg)")
                     self.releaseRetainedBoxIfUnopened()
+                    // [Muse 2026-12-11] 新增：open 失败时本线程释放 load 取得的引用并清 boot 标记；原因：没有会话接手这个引用，不释放就永远占着计数，framework 再也 evict 不掉。
+                    self.stateLock.lock()
+                    let ownedName = self.loadedFrameworkName
+                    self.loadedFrameworkName = nil
+                    if self.bootEpoch == epoch { self.bootEpoch = nil }
+                    self.stateLock.unlock()
+                    if let ownedName { ShinkiCoreLoader.release(frameworkName: ownedName) }
                     DispatchQueue.main.async {
+                        // [Muse 2026-12-11] 新增：epoch 校验；原因：旧 boot 线程的失败回调不能把新一代会话的 phase 置 .failed。
+                        self.stateLock.lock()
+                        let stale = (self.sessionEpoch != epoch)
+                        self.stateLock.unlock()
+                        guard !stale else { return }
                         if box.isCancelled {
                             self.phase = .finished
                         } else {
@@ -726,7 +839,10 @@ final class ShinkiEngineSession: ObservableObject {
                 LaunchDiagnostics.log("open() OK raster=\(openResult.surface.raster.width)x\(openResult.surface.raster.height) stride=\(openResult.surface.stride) fmt=\(openResult.surface.pixel_format)")
 
                 self.stateLock.lock()
-                let cancelledDuringOpen = self.isClosing || box.isCancelled
+                // [Muse 2026-12-11] 原文：let cancelledDuringOpen = self.isClosing || box.isCancelled；原因：还要拦住过期代（stop 后又 start 了一代新的），否则 stale boot 会把刚 open 的会话安到新会话身上。
+                // let cancelledDuringOpen = self.isClosing || box.isCancelled
+                let cancelledDuringOpen = self.isClosing || box.isCancelled || self.sessionEpoch != epoch
+                var ownedName: String? = nil
                 if !cancelledDuringOpen {
                     self.api = loadedApi
                     self.sessionHandle = openResult.session
@@ -735,13 +851,20 @@ final class ShinkiEngineSession: ObservableObject {
                         output_epoch: openResult.output_epoch,
                         generation: 0
                     )
+                } else {
+                    // [Muse 2026-12-11] 新增：在 boot 标记仍为本代时就把引用所有权拿过来；原因：stop 的 engineQueue 块看到本代 boot 在途会跳过释放，所以 dlclose 不可能与下面本线程的 cancel/close 交错；若晚拿，stop 块可能先 dlclose。
+                    ownedName = self.loadedFrameworkName
+                    self.loadedFrameworkName = nil
                 }
+                if self.bootEpoch == epoch { self.bootEpoch = nil }
                 self.stateLock.unlock()
 
                 if cancelledDuringOpen {
                     loadedApi.pointee.cancel?(openResult.session)
                     var closeErr = ShinkiEmuError()
                     _ = loadedApi.pointee.close?(openResult.session, &closeErr)
+                    // [Muse 2026-12-11] 新增：释放上面拿过来的引用；原因：会话刚 open 即关，没有别的接手方。
+                    if let ownedName { ShinkiCoreLoader.release(frameworkName: ownedName) }
                     self.releaseRetainedBoxIfUnopened()
                     return
                 }
@@ -752,6 +875,11 @@ final class ShinkiEngineSession: ObservableObject {
                 )
                 let menuItems = loadedCore.menuItems
                 DispatchQueue.main.async {
+                    // [Muse 2026-12-11] 新增：epoch 校验；原因：旧 boot 线程的成功回调不能把新一代会话的 phase 置 .running。
+                    self.stateLock.lock()
+                    let stale = (self.sessionEpoch != epoch)
+                    self.stateLock.unlock()
+                    guard !stale else { return }
                     self.rasterSize = initialRaster
                     self.coreMenuItems = menuItems
                     self.phase = .running
@@ -759,7 +887,19 @@ final class ShinkiEngineSession: ObservableObject {
             } catch {
                 LaunchDiagnostics.log("Boot exception: \(error.localizedDescription)")
                 self.releaseRetainedBoxIfUnopened()
+                // [Muse 2026-12-11] 新增：load 成功后才抛错（如 open 接口缺失）时释放引用并清 boot 标记；原因：同 open 失败路径，不释放就永远占着计数。
+                self.stateLock.lock()
+                let ownedName = self.loadedFrameworkName
+                self.loadedFrameworkName = nil
+                if self.bootEpoch == epoch { self.bootEpoch = nil }
+                self.stateLock.unlock()
+                if let ownedName { ShinkiCoreLoader.release(frameworkName: ownedName) }
                 DispatchQueue.main.async {
+                    // [Muse 2026-12-11] 新增：epoch 校验；原因：旧 boot 线程的失败回调不能把新一代会话的 phase 置 .failed。
+                    self.stateLock.lock()
+                    let stale = (self.sessionEpoch != epoch)
+                    self.stateLock.unlock()
+                    guard !stale else { return }
                     self.phase = .failed(error.localizedDescription)
                 }
             }
@@ -1084,6 +1224,8 @@ final class ShinkiEngineSession: ObservableObject {
         let handle = self.sessionHandle
         let box = self.callbackBox
         let rawPtr = self.retainedBoxPtr
+        // [Muse 2026-12-11] 新增：记下本次 stop 属于哪一代；原因：收尾改 phase 时只改属于本次 stop 的那一代，不把 stop 后又 start 的新会话置 .finished。
+        let stopEpoch = self.sessionEpoch
         self.sessionHandle = nil
         self.api = nil
         self.retainedBoxPtr = nil
@@ -1116,20 +1258,40 @@ final class ShinkiEngineSession: ObservableObject {
             // 代价约百毫秒，换来每局都是干净 dlopen。
             // [DSH-PATCH-25d 20261209] experiment switch: LILAS_NO_EVICT=1 keeps the resident core
             // mapped so the next session reuses the still-initialized engine (no re-init at all).
-            let dshNoEvict = ProcessInfo.processInfo.environment["LILAS_NO_EVICT"] == "1"
-            if dshNoEvict {
-                LaunchDiagnostics.log("[DSH-PATCH-25d] keep resident core (LILAS_NO_EVICT=1)")
-            } else {
-                ShinkiCoreLoader.evictAll()
+            // [Muse 2026-12-11] 原文：let dshNoEvict = ... / if dshNoEvict { log keep } else { ShinkiCoreLoader.evictAll() }；原因：无条件 evictAll 会 dlclose 别的会话仍在用的 framework；改为只释放本会话的引用，归零才 evict，LILAS_NO_EVICT=1 的出口收进 release() 里。
+            // let dshNoEvict = ProcessInfo.processInfo.environment["LILAS_NO_EVICT"] == "1"
+            // if dshNoEvict {
+            //     LaunchDiagnostics.log("[DSH-PATCH-25d] keep resident core (LILAS_NO_EVICT=1)")
+            // } else {
+            //     ShinkiCoreLoader.evictAll()
+            // }
+            // [Muse 2026-12-11] 新增：定向释放本会话的 framework 引用；只有本代 boot 已不在途（或已是新一代）才由这里释放——本代 boot 还在跑时它会在取消路径自己释放，二者恰好一次；self 已释放时无法确认归属，宁可漏放一个引用（framework 常驻）也不冒险 dlclose。
+            var frameworkToRelease: String? = nil
+            if let self {
+                self.stateLock.lock()
+                if self.bootEpoch != stopEpoch, let owned = self.loadedFrameworkName {
+                    self.loadedFrameworkName = nil
+                    frameworkToRelease = owned
+                }
+                self.stateLock.unlock()
+            }
+            if let frameworkToRelease {
+                ShinkiCoreLoader.release(frameworkName: frameworkToRelease)
             }
             if let rawPtr {
                 Unmanaged<SessionCallbackBox>.fromOpaque(rawPtr).release()
             }
             DispatchQueue.main.async {
                 onClosed?()
-                self?.activeModal = nil
-                self?.coreMenuItems = []
-                self?.phase = .finished
+                guard let self else { return }
+                // [Muse 2026-12-11] 新增：epoch 校验；原因：只改属于本次 stop 的那一代的 phase，不把 stop 后又 start 的新会话置 .finished。
+                self.stateLock.lock()
+                let stale = (self.sessionEpoch != stopEpoch)
+                self.stateLock.unlock()
+                guard !stale else { return }
+                self.activeModal = nil
+                self.coreMenuItems = []
+                self.phase = .finished
             }
         }
     }
@@ -1256,7 +1418,13 @@ final class ShinkiEngineSession: ObservableObject {
     }
 
     deinit {
-        stop()
+        // [Muse 2026-12-11] 原文：stop()；原因：deinit 里调 stop() 会把 close/evict 排进 engineQueue，与新会话竞态，且 deinit 不应做异步清理；改为只做最轻的同步清理，真正的 close 仍由调用方显式 stop()（PlayerContainerView.onDisappear / GameSessionKeeper.drop）负责。
+        // stop()
+        stateLock.lock()
+        isClosing = true
+        let box = callbackBox
+        stateLock.unlock()
+        box?.markCancelled()
     }
 }
 

@@ -14,6 +14,16 @@ BUILD_DIR="${IOS_DIR}/build/${MODE}"
 
 mkdir -p "${OUT_DIR}" "${BUILD_DIR}"
 
+# [Muse 2026-12-11] 构建前磁盘余量检查：IPA 构建吃磁盘（DerivedData、Rust target、framework 动辄数 GB），
+# 磁盘满会在构建中途以奇怪错误失败；<20GB 直接拒绝并提示清理路径。
+# df -k 在 macOS 与 Linux 下可用空间均为第 4 列（macOS 表头 Available、Linux 表头 Available），用 awk NR==2 取 $4，不假设其他格式。
+_DISK_AVAIL_KB="$(df -k "${BUILD_DIR}" | awk 'NR==2 {print $4}')"
+if [[ -n "${_DISK_AVAIL_KB}" ]] && [[ "${_DISK_AVAIL_KB}" -lt 20971520 ]]; then
+  echo "::error::磁盘可用空间不足 20GB（当前约 $(( _DISK_AVAIL_KB / 1048576 ))GB），拒绝构建；请先清理 ios/build、build/engines/*/cargo-target、~/.cache/vcpkg 后再试。" >&2
+  exit 1
+fi
+unset _DISK_AVAIL_KB
+
 run_xcodebuild() {
   local log_file="${OUT_DIR}/xcodebuild.log"
   rm -f "${log_file}"

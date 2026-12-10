@@ -1,0 +1,191 @@
+# [Muse 2026-12-11] LilaSGal Codemagic 配置：仅 iOS 模拟器构建（unsigned .app）。
+#   - 目标：模拟器 .app，不是真机、不要签名、不要 App Store 发布、不连 Apple Developer Portal。
+#   - 触发：只手动触发（见下方 triggering 注释）。不要自动 push 触发，避免每次 push 都烧分钟。
+#   - 费用：Free 计划 500 分钟/月（Mac mini M2）。本 workflow 只编 lilas-core + 应用壳，
+#     不编引擎（见下方“引擎缺口”注释），一次构建预计远低于 500 分钟额度。
+#   - 引擎缺口（重要，不要误解产物）：模拟器 .app 是否带引擎，取决于构建时
+#     ios/Vendor/SimFrameworks/ 里有没有已编好的模拟器 .framework。Codemagic 上
+#     默认没有，build_shinki_rust_engine_ios.sh 又明确拒绝 aarch64-apple-ios-sim
+#     目标（见本文件末尾缺口清单），所以本 workflow 默认产出的是“无引擎壳”——
+#     能启动、能进空游戏库，但打不开任何游戏。引擎要等脚本修好后再单独接。
+#   - 架构（重要）：Codemagic 是 Apple Silicon（M2），模拟器架构是 arm64，不是
+#     现有脚本在 Intel 机上默认的 x86_64。本文件显式设 LILAS_SIM_ARCH=arm64；
+#     不要在 M2 runner 上把 LILAS_SIM_ARCH 改回 x86_64。
+#   - 版本依据：ios/project.yml（MARKETING_VERSION 0.2.2、部署目标 iOS 17.0、
+#     xcodeVersion 16.0）、scripts/build_ipa_macos.sh、scripts/build_rust_ios.sh、
+#     .github/workflows/build-ios-ipa.yml（runner macos-26、超时 45 分钟）。
+#   - Codemagic 语法依据：docs.codemagic.io（iOS simulator builds、
+#     starting-builds-automatically、codemagic.yaml cheatsheet）。
+#
+# 使用前必做（本文件只写文件、不提交、不 push、不触发构建）：
+#   1. 把本文件 commit + push 到要构建的分支（例如 muse/fixes-20261211）。
+#   2. 在 Codemagic 控制台核对 TODO 项（主要是 xcode: latest 实际解析到的版本）。
+#   3. 控制台点 Start new build，选分支 + 本 workflow（ios-simulator），见本文件末尾注释。
+
+workflows:
+  ios-simulator:
+    # [Muse 2026-12-11] 唯一 workflow。不要再加真机 workflow（真机要签名/发布，不在本任务内）。
+    name: iOS Simulator (unsigned .app)
+    # [Muse 2026-12-11] 机器：Free 计划送的是 M2 分钟，M4 要额外付费，所以固定 mac_mini_m2。
+    instance_type: mac_mini_m2
+    # [Muse 2026-12-11] 超时 60 分钟：依据是现有 IPA CI（.github/workflows/build-ios-ipa.yml）
+    # 超时 45 分钟，只编 lilas-core + 应用壳；引擎构建另算（krkr2 在 GitHub Actions 上
+    # 超时 180 分钟，Rust 单引擎 90 分钟）。Codemagic 的 max_build_duration 上限是 120，
+    # 以后接引擎时 60 一定不够，要拆 workflow 或提到 120。
+    max_build_duration: 60
+    environment:
+      # [Muse 2026-12-11] Xcode 版本：Codemagic 官方文档建议用 latest，只在项目有要求时
+      # 才 pin 具体 major.minor。仓库依据：ios/project.yml 写 xcodeVersion "16.0"（最低要求），
+      # 本地 VM 已验证 Xcode 26.x，GitHub Actions 用 macos-26 runner。
+      # TODO [Muse 2026-12-11]：明天在 Codemagic 控制台核对 latest 实际解析到哪个版本
+      # （期望 26.x）；如果 latest 不是 26.x，或 XcodeGen 报 xcodeVersion 不匹配，
+      # 再把这里改成控制台上列出的具体版本（例如 xcode: 26.2），不要凭空编一个版本号。
+      xcode: latest
+      vars:
+        # [Muse 2026-12-11] 模拟器架构：Codemagic M2 是 arm64。build_ipa_macos.sh 默认
+        # LILAS_SIM_ARCH=${LILAS_SIM_ARCH:-$(uname -m)}，在 M2 上 uname -m 本就是 arm64，
+        # 这里显式写死是为防止有人误改成 x86_64。build_rust_ios.sh 会据此选
+        # aarch64-apple-ios-sim 目标编 lilas-core。
+        LILAS_SIM_ARCH: arm64
+        # [Muse 2026-12-11] 部署目标：与 ios/project.yml 和 build_rust_ios.sh 里的
+        # IPHONEOS_DEPLOYMENT_TARGET=17.0 一致。
+        IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    # [Muse 2026-12-11] 触发：故意不写 triggering 小节。Codemagic 官方文档：
+    # “If no events are defined, you can start builds only manually.”
+    # 手动触发方法：Codemagic 控制台 → 打开 LilaSGal 应用 → Start new build →
+    # 在 Specify build configuration 弹窗里选分支 + workflow ios-simulator → 开始构建。
+    # 不要加 push/pull_request/tag 触发——每次 push 自动构建会烧 Free 计划的 500 分钟。
+    # 注意：Codemagic 读的是“所选分支上”的 codemagic.yaml，所以必须先把本文件 push 到该分支。
+    cache:
+      # [Muse 2026-12-11] 缓存：照抄 .github/workflows/build-ios-ipa.yml 的 Cargo 缓存
+      # 路径（registry/git + rust/target）。build_rust_ios.sh 用默认 CARGO_TARGET_DIR，
+      # 即 rust/target，所以缓存它有效。ccache 目前用不到（不编 C++ 引擎），先留着无害，
+      # 接 krkr2 时再按 build-engine-krkr2.yml 的做法补 vcpkg 缓存。
+      cache_paths:
+        - ~/.cargo/registry
+        - ~/.cargo/git
+        - rust/target
+        - ~/.cache/ccache
+    scripts:
+      - name: Preflight environment check
+        # [Muse 2026-12-11] 先打印环境，失败时日志里一眼能看到版本/架构/磁盘。
+        # 磁盘依据：build_ipa_macos.sh 要求可用空间 >= 20GB，否则直接拒绝构建；
+        # Codemagic M2 的可用磁盘未核实，先看这一步的 df 输出。
+        script: |
+          xcodebuild -version
+          uname -m
+          df -h .
+          echo "LILAS_SIM_ARCH=${LILAS_SIM_ARCH}"
+          echo "IPHONEOS_DEPLOYMENT_TARGET=${IPHONEOS_DEPLOYMENT_TARGET}"
+          command -v xcodegen || echo "xcodegen: not installed yet (installed in next step)"
+          command -v rustup || echo "rustup: not installed yet (installed in next step)"
+          command -v cargo || echo "cargo: not installed yet (installed in next step)"
+          ls ios/Vendor/ 2>/dev/null || echo "ios/Vendor: does not exist yet (expected on a fresh checkout; build_rust_ios.sh recreates it)"
+      - name: Ensure Metal Toolchain component
+        # [Muse 2026-12-11] 来源：docs/ENGINE-BRINGUP.md 与 LilaSGalmemory.md——本地 VM
+        # 曾因 Metal Toolchain 组件丢失报 `cannot execute tool 'metal'`，用
+        # `xcodebuild -downloadComponent MetalToolchain` 补回。Codemagic 镜像里是否
+        # 预装该组件未核实；已装时这条命令应直接成功/无操作，失败也不应阻断构建
+        # （|| true），让后面的 xcodebuild 自己报错，日志里看得见。
+        script: |
+          xcodebuild -downloadComponent MetalToolchain || echo "WARNING: Metal Toolchain download step did not succeed; continuing and letting xcodebuild report the real error if metal is missing."
+      - name: Install XcodeGen
+        # [Muse 2026-12-11] 来源：build_ipa_macos.sh（xcodegen 不存在则报错退出，
+        # 提示 brew install xcodegen）与 .github/workflows/build-ios-ipa.yml
+        #（Install XcodeGen 步骤，brew install xcodegen）。
+        script: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+      - name: Install Rust toolchain and iOS simulator target
+        # [Muse 2026-12-11] 来源：build_rust_ios.sh（rustup target add aarch64-apple-ios-sim
+        # 与 cargo build -p lilas-core）与 .github/workflows/build-ios-ipa.yml
+        #（dtolnay/rust-toolchain@stable，targets 含 aarch64-apple-ios-sim）。
+        # 注意：Codemagic 镜像是否预装 rustup 未核实，所以先检测、缺了再装；
+        # 每个 script 步骤是独立 shell，cargo 路径要每步都 source 一遍，不能只靠上一步 export。
+        script: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+          fi
+          # TODO [Muse 2026-12-11]：如果 Codemagic 镜像预装的 Rust 工具链版本与
+          # rust/Cargo.toml（edition 2021）不兼容，再按控制台实际版本 pin 工具链，
+          # 不要凭空编一个 toolchain 版本号。
+          [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustc --version
+          cargo --version
+          rustup target add aarch64-apple-ios-sim
+      - name: Check simulator engine frameworks (expected empty on first build)
+        # [Muse 2026-12-11] 来源：build_ipa_macos.sh simulator 分支——只有
+        # ios/Vendor/SimFrameworks/*.framework 存在时才会被嵌进 .app/Frameworks。
+        # 这一步只做提示，不失败：第一次构建这里大概率是空的，产物就是无引擎壳，
+        # 这是预期的（见文件头“引擎缺口”），不要误以为构建失败。
+        script: |
+          if ls ios/Vendor/SimFrameworks/*.framework >/dev/null 2>&1; then
+            echo "Simulator engine frameworks found:"
+            ls -la ios/Vendor/SimFrameworks/
+          else
+            echo "NOTE: ios/Vendor/SimFrameworks is empty or missing, so the .app built below will be the ENGINE-LESS shell (launches, empty library, no game can open). This is expected until the engine scripts support aarch64-apple-ios-sim; see the gap list at the end of codemagic.yaml."
+          fi
+      - name: Build simulator .app (lilas-core + XcodeGen + xcodebuild)
+        # [Muse 2026-12-11] 来源：scripts/build_ipa_macos.sh simulator 分支（[1/4] 调
+        # build_rust_ios.sh 编 lilas-core → [2/4] xcodegen generate → [3/4] xcodebuild
+        # -sdk iphonesimulator -configuration Debug ARCHS=arm64 ONLY_ACTIVE_ARCH=YES
+        # CODE_SIGNING_ALLOWED=NO → [4/4] 嵌 SimFrameworks（如有）+ ad-hoc codesign）。
+        # 不跑测试：仓库里没有测试游戏文件，跑起来也是空库，留到用户明天决定。
+        # 不做真机签名、不发布、不连 Apple Developer Portal。
+        script: |
+          [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          chmod +x scripts/build_rust_ios.sh scripts/build_ipa_macos.sh
+          ./scripts/build_ipa_macos.sh simulator
+      - name: Verify simulator .app exists
+        # [Muse 2026-12-11] 产物路径照抄 build_ipa_macos.sh simulator 分支的 APP_PATH：
+        # ios/build/simulator/DerivedData/Build/Products/Debug-iphonesimulator/LilaSGal.app。
+        # 注意 ios/build/ 是 gitignored 的构建输出，不是仓库内容。
+        script: |
+          APP_PATH="ios/build/simulator/DerivedData/Build/Products/Debug-iphonesimulator/LilaSGal.app"
+          ls -la "${APP_PATH}"
+          echo "Embedded frameworks inside the .app (empty means engine-less shell):"
+          ls -la "${APP_PATH}/Frameworks/" 2>/dev/null || echo "(no Frameworks directory inside .app)"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "${APP_PATH}/Info.plist" || true
+    artifacts:
+      # [Muse 2026-12-11] 只保留模拟器 .app + 构建日志。路径照抄 build_ipa_macos.sh：
+      # .app 在 ios/build/simulator/DerivedData/...（见上一步），日志在 out/xcodebuild.log
+      #（run_xcodebuild() 写出）。不要 .ipa——模拟器构建不产 IPA，IPA 是 device 分支的产物。
+      # 保留期：codemagic.yaml 里没有 retention 设置项，保留期由 Codemagic 账号默认决定；
+      # TODO [Muse 2026-12-11]：在控制台核对个人账号的 artifact 保留期（第三方资料称
+      # 个人账号为 30 天，未经官方文档核实，不要当作定论）。构建产物下载链接另有有效期，
+      # 过期后去控制台 Artifacts 区重新生成/下载，不要以为链接永久有效。
+      - ios/build/simulator/DerivedData/Build/Products/Debug-iphonesimulator/LilaSGal.app
+      - out/xcodebuild.log
+
+# [Muse 2026-12-11] 缺口清单（本 yaml 是诚实的最小版，以下问题不解决就不要指望一次构建全通）：
+#   1. 引擎编不了（最大缺口）：build_shinki_rust_engine_ios.sh 开头 case 只接受
+#      aarch64-apple-ios（真机）和 x86_64-apple-ios（Intel 模拟器），aarch64-apple-ios-sim
+#      会直接报 unsupported 退出；其内部 core-ci.py 调用处的目标白名单也要同步改。
+#      要修：该脚本 L17-23 的 case + TARGET_KIND 映射，并核对上游 core-ci.py 是否接受
+#      aarch64-apple-ios-sim。修好之前不要在 yaml 里加引擎构建步骤。
+#   2. krkr2 模拟器构建理论上可行（build_krkr2_ios.sh 接受 aarch64-apple-ios-sim），
+#      但它要 vcpkg + cmake + ninja + ccache + 从 GitHub 克隆上游仓库全量构建，
+#      GitHub Actions 上真机版超时 180 分钟；Codemagic max_build_duration 上限 120，
+#      单次构建很可能超时，要拆步骤/拆 workflow 或改用 M4（付费分钟），且要补
+#      vcpkg 缓存。不要直接把 build_krkr2_ios.sh 加进本 workflow。
+#   3. 本地专属工具链路径在 Codemagic 上不存在：build_shinki_rust_engine_ios.sh 的
+#      E6（$HOME/tools/py312 的 CPython 3.12，vcpkg 的 meson 要求 python >= 3.10）
+#      与 E4（$HOME/tools/jdk 的 Temurin JDK 17，ethornell 的 ruffle build.rs 要 javac）
+#      都是本地 VM 路径；接引擎时要改成 brew 安装（python@3.12 / temurin），
+#      具体包名与版本以当时 brew / Codemagic 镜像为准，不要编。
+#   4. Metal Toolchain 组件：本地 VM 曾丢失过，yaml 里已加 best-effort 下载步骤；
+#      若首次构建仍报 `cannot execute tool 'metal'`，看该步骤日志再处理。
+#   5. Xcode 版本：ios/project.yml 写 xcodeVersion "16.0"，Codemagic 这里用 xcode: latest
+#     （期望 26.x）；若 XcodeGen 报版本不匹配，参考 GitHub Actions macos-26 的组合处理，
+#      可能要把 project.yml 的 xcodeVersion 提到 26.0（改 project.yml 不在本任务内）。
+#   6. 磁盘：脚本要求 >= 20GB 可用，否则拒绝构建；Codemagic M2 可用磁盘未核实，
+#      看 Preflight 步骤的 df 输出；若不够要清缓存或换更大机型。
+#   7. 已核实“没有”的问题（不用再查）：scripts/ 里没有硬编码 /Users/asahi/... 本地路径；
+#      Codemagic 直连互联网，不需要本地 VM 那套宿主机代理出网；ios/Vendor/ 在全新
+#      checkout 里不存在是正常的，build_rust_ios.sh 会重建 LilaSCore.xcframework。
+#   8. 产物用途：模拟器 .app 不能装真机，只能在 Mac 的模拟器里跑（xcrun simctl install
+#      booted <LilaSGal.app>），或等以后接 Codemagic App Preview；不要把它当 IPA 分发。

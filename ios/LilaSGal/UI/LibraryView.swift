@@ -172,7 +172,9 @@ struct LibraryView: View {
                 }
             }
             .orientationLockedFullScreenCover(item: $activeGameForPlay) { item in
-                PlayerContainerView(game: item, store: store, adoptedSession: GameSessionKeeper.shared.peek(key: "\(item.id)|\(item.title)"))
+                // [Muse 2026-12-11] 原文：peek(key: "\(item.id)|\(item.title)")；原因：keep 的 key 已去掉 title、只用 game.id，这里不改就永远 peek 不到。
+                // PlayerContainerView(game: item, store: store, adoptedSession: GameSessionKeeper.shared.peek(key: "\(item.id)|\(item.title)"))
+                PlayerContainerView(game: item, store: store, adoptedSession: GameSessionKeeper.shared.peek(key: "\(item.id)"))
             }
             .onAppear {
                 if heroSelectionID == nil {

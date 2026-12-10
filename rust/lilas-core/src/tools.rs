@@ -1,11 +1,13 @@
 use std::fs::{self, File};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const STATUS_OK: i32 = 0;
 pub const STATUS_ERR_INVALID_ARG: i32 = -1;
 pub const STATUS_ERR_NOT_FOUND: i32 = -2;
 pub const STATUS_ERR_IO: i32 = -3;
+// [Muse 2026-12-11] 新增：与 lilas_core.h 的 LILAS_ERR_BUDGET_EXCEEDED (-5) 对应，文件数/字节数超限用 -5。
+pub const STATUS_ERR_BUDGET_EXCEEDED: i32 = -5;
 pub const STATUS_ERR_ALREADY_EXISTS: i32 = -6;
 
 const MAX_COPY_FILES: usize = 4096;
@@ -19,6 +21,15 @@ pub fn ensure_krkr_startup_tjs(game_root: &Path) -> i32 {
     }
 
     let target = game_root.join("startup.tjs");
+    // [Muse 2026-12-11] 新增：创建前用 symlink_metadata 检查 target；
+    // 原因：原代码只做 exists() 检查，不检查 symlink，File::create 会跟随链接写到目标之外；
+    // symlink 时返回 -1 INVALID_ARG（lilas_core.h 状态码表已有，无新编状态码）。
+    // 注意：检查与创建之间仍有 TOCTOU 竞态（彻底修复需 O_EXCL），见未改清单。
+    if let Ok(md) = fs::symlink_metadata(&target) {
+        if md.file_type().is_symlink() {
+            return STATUS_ERR_INVALID_ARG;
+        }
+    }
     if target.exists() {
         return STATUS_ERR_ALREADY_EXISTS;
     }
@@ -38,13 +49,58 @@ pub fn ensure_krkr_startup_tjs(game_root: &Path) -> i32 {
     }
 }
 
+/// Canonicalize `p`; if `p` itself does not exist yet, canonicalize the
+/// nearest existing ancestor and re-append the remaining components.
+/// Returns None if no ancestor can be canonicalized.
+fn canonicalize_best_effort(p: &Path) -> Option<PathBuf> {
+    if let Ok(c) = fs::canonicalize(p) {
+        return Some(c);
+    }
+    let mut cur = p;
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    while let Some(parent) = cur.parent() {
+        if let Some(name) = cur.file_name() {
+            suffix.push(name.to_os_string());
+        }
+        cur = parent;
+        if let Ok(c) = fs::canonicalize(cur) {
+            let mut out = c;
+            for comp in suffix.iter().rev() {
+                out.push(comp);
+            }
+            return Some(out);
+        }
+        if cur.as_os_str().is_empty() {
+            break;
+        }
+    }
+    None
+}
+
 /// Recursively copies a directory without following symlinks and within strict size limits.
 pub fn copy_dir_safe(src: &Path, dst: &Path) -> i32 {
     if !src.exists() || !src.is_dir() {
         return STATUS_ERR_NOT_FOUND;
     }
-    if src == dst {
-        return STATUS_ERR_INVALID_ARG;
+    // [Muse 2026-12-11] 原文：if src == dst { return STATUS_ERR_INVALID_ARG; }
+    // 原因：Path 相等性会被 /a/b 与 /a/b/、.. 或 symlink 等价路径绕过；改用规范化路径比较，
+    // 失败时回退到原比较；同时禁止 dst 在 src 内部（否则复制会自我递归/膨胀），未开始复制即返回。
+    let src_canon = fs::canonicalize(src).ok();
+    let dst_canon = canonicalize_best_effort(dst);
+    match (&src_canon, &dst_canon) {
+        (Some(s), Some(d)) => {
+            if s == d {
+                return STATUS_ERR_INVALID_ARG;
+            }
+            if d.starts_with(s) {
+                return STATUS_ERR_INVALID_ARG;
+            }
+        }
+        _ => {
+            if src == dst || dst.starts_with(src) {
+                return STATUS_ERR_INVALID_ARG;
+            }
+        }
     }
     if fs::create_dir_all(dst).is_err() {
         return STATUS_ERR_IO;
@@ -80,11 +136,15 @@ fn copy_recursive(src: &Path, dst: &Path, files: &mut usize, bytes: &mut u64) ->
             }
         } else if ft.is_file() {
             if *files >= MAX_COPY_FILES {
-                return STATUS_ERR_IO;
+                // [Muse 2026-12-11] 原文：return STATUS_ERR_IO;
+                // 原因：文件数超限是预算超限（lilas_core.h 已定义 -5 BUDGET_EXCEEDED），真实 I/O 错误仍返回 -3。
+                return STATUS_ERR_BUDGET_EXCEEDED;
             }
             let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
             if bytes.saturating_add(len) > MAX_COPY_BYTES {
-                return STATUS_ERR_IO;
+                // [Muse 2026-12-11] 原文：return STATUS_ERR_IO;
+                // 原因：字节数超限是预算超限（lilas_core.h 已定义 -5 BUDGET_EXCEEDED），真实 I/O 错误仍返回 -3。
+                return STATUS_ERR_BUDGET_EXCEEDED;
             }
             if fs::copy(&src_path, &dst_path).is_err() {
                 return STATUS_ERR_IO;
@@ -95,4 +155,79 @@ fn copy_recursive(src: &Path, dst: &Path, files: &mut usize, bytes: &mut u64) ->
     }
 
     STATUS_OK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    // [Muse 2026-12-11] 新增：唯一临时目录，避免并行干扰。
+    fn unique_tmp_dir(tag: &str) -> PathBuf {
+        static COUNTER: std::sync::atomic::AtomicUsize =
+            std::sync::atomic::AtomicUsize::new(0);
+        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        std::env::temp_dir().join(format!("lilas_tools_{}_{}_{}", tag, std::process::id(), n))
+    }
+
+    fn write_file(path: &Path, bytes: &[u8]) {
+        let mut f = File::create(path).unwrap();
+        f.write_all(bytes).unwrap();
+    }
+
+    #[test]
+    fn copy_rejects_dst_inside_src() {
+        let dir = unique_tmp_dir("dst_inside");
+        fs::create_dir_all(dir.join("src")).unwrap();
+        write_file(&dir.join("src").join("a.txt"), b"hi");
+        let rc = copy_dir_safe(&dir.join("src"), &dir.join("src").join("sub"));
+        assert_eq!(rc, STATUS_ERR_INVALID_ARG);
+        assert!(!dir.join("src").join("sub").exists(), "must not start copying");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copy_rejects_same_dir_via_symlink() {
+        let dir = unique_tmp_dir("same_symlink");
+        fs::create_dir_all(dir.join("real")).unwrap();
+        write_file(&dir.join("real").join("a.txt"), b"hi");
+        std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
+        let rc = copy_dir_safe(&dir.join("real"), &dir.join("link"));
+        assert_eq!(rc, STATUS_ERR_INVALID_ARG);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copy_file_count_limit_returns_budget_exceeded() {
+        let dir = unique_tmp_dir("budget_files");
+        fs::create_dir_all(dir.join("src")).unwrap();
+        for i in 0..(MAX_COPY_FILES + 1) {
+            write_file(&dir.join("src").join(format!("f{i:05}.txt")), b"");
+        }
+        let rc = copy_dir_safe(&dir.join("src"), &dir.join("dst"));
+        assert_eq!(rc, STATUS_ERR_BUDGET_EXCEEDED);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_startup_tjs_rejects_symlink() {
+        let dir = unique_tmp_dir("startup_symlink");
+        fs::create_dir_all(&dir).unwrap();
+        write_file(&dir.join("victim.tjs"), b"// victim");
+        std::os::unix::fs::symlink(dir.join("victim.tjs"), dir.join("startup.tjs")).unwrap();
+        let rc = ensure_krkr_startup_tjs(&dir);
+        assert_eq!(rc, STATUS_ERR_INVALID_ARG);
+        assert_eq!(fs::read_to_string(dir.join("victim.tjs")).unwrap(), "// victim");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_startup_tjs_creates_then_already_exists() {
+        let dir = unique_tmp_dir("startup_ok");
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(ensure_krkr_startup_tjs(&dir), STATUS_OK);
+        assert!(dir.join("startup.tjs").is_file());
+        assert_eq!(ensure_krkr_startup_tjs(&dir), STATUS_ERR_ALREADY_EXISTS);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

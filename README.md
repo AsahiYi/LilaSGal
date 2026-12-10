@@ -32,6 +32,7 @@
 - **Phase 0（当前）**：完成 `krkr2` 真机渲染、音频、存读档与退出重进全流程闭环。
 - **Phase 1**：对已内置的 4 个纯 Rust 引擎（`siglus_rs` / `ethornell_rs` / `rfvp` / `sena_rs`）逐个完成真机冒烟与体验加固。
 - **Phase 2（快速扩容）**：依次接入现成零 GPL 引擎 `Musica`（minori）、`CMVS / CVNS`、`TyranoScript`（原生 `WKWebView`）、**洁净室纯 Rust `NScripter / ONS` 核心**、`Ruffle`（Flash / `.swf`）、`ADV32`、`Lucifen`。
+  > [Muse 2026-12-11] 已过时：其中 ONS 一句与 2026-12-09/12-10 的实际决策冲突——实际定的是路线 A：fork GPL 的 ONScripter-Yuri/Jh + 写 Shinki ABI shim，并履行独立 framework + 源码公开 + 随包 GPL 文本三条件（见 docs/ONS-PLAN.md §2、docs/QK-ROADMAP.md §0、engines/manifest.json 的 ons 条目 license_exception:true）。“洁净室纯 Rust”与“fork GPL 上游”是两条不同的路，以 ONS-PLAN 为准。原文保留，仅加此标注。
 - **Phase 3（进阶适配）**：攻克 iOS 静态依赖，接入 `Artemis`（`art3m1s-core` + FFmpeg）、`MAGES.`（`impacto`）、`N2System`、`Leaf / WA2`。
 - **Phase 4（长期进阶）**：按公开规格推进洁净室 `Majiro`、`AliceSoft System3 / 3.5 / 4` 及评估 `Ren'Py`。
 
