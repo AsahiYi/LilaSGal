@@ -763,4 +763,79 @@ mod tests {
         assert_eq!(rep.entry_file, "index.html");
         let _ = fs::remove_dir_all(&dir);
     }
+
+    // [Muse 2026-12-11] 新增：ONS 正例——0.txt（明文脚本）命中 onscripter 规则 80 分。
+    // 依据：docs/ONS-PLAN.md 步骤 5（正例 1 个、反例 1 个）。
+    #[test]
+    fn detects_onscripter_0_txt() {
+        let dir = unique_tmp_dir("ons_0txt");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        write_file(&dir.join("0.txt"), b";mode800,600,0\n*define\n");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.engine_id, "onscripter");
+        assert_eq!(rep.confidence, 80);
+        assert_eq!(rep.entry_file, "0.txt");
+        assert_eq!(rep.render_mode, RenderMode::CpuRgba8);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // [Muse 2026-12-11] 新增：ONS 正例——nscript.dat（编译脚本）命中 80 分。
+    #[test]
+    fn detects_onscripter_nscript_dat() {
+        let dir = unique_tmp_dir("ons_nscript");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        write_file(&dir.join("nscript.dat"), b"\x00\x01\x02\x03");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.engine_id, "onscripter");
+        assert_eq!(rep.confidence, 80);
+        assert_eq!(rep.entry_file, "nscript.dat");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // [Muse 2026-12-11] 新增：ONS 正例——nscr_sec.dat（加密脚本）命中 80 分。
+    #[test]
+    fn detects_onscripter_nscr_sec_dat() {
+        let dir = unique_tmp_dir("ons_nscrsec");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        write_file(&dir.join("nscr_sec.dat"), b"\x00\x01\x02\x03");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.engine_id, "onscripter");
+        assert_eq!(rep.confidence, 80);
+        assert_eq!(rep.entry_file, "nscr_sec.dat");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // [Muse 2026-12-11] 新增：ONS 双标记饱和——0.txt + nscript.dat 各 80 分，
+    // 合计 160 封顶 100（add_score 内 min(100)），仍为 onscripter。
+    #[test]
+    fn detects_onscripter_two_markers_saturate() {
+        let dir = unique_tmp_dir("ons_two");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        write_file(&dir.join("0.txt"), b";mode800,600,0\n*define\n");
+        write_file(&dir.join("nscript.dat"), b"\x00\x01\x02\x03");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.engine_id, "onscripter");
+        assert_eq!(rep.confidence, 100);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // [Muse 2026-12-11] 新增：ONS 反例——只有 readme.txt + cover.png 的目录
+    // 不得误判为 onscripter（无任何引擎信号，unknown / 0）。
+    #[test]
+    fn non_ons_dir_is_not_onscripter() {
+        let dir = unique_tmp_dir("ons_negative");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        write_file(&dir.join("readme.txt"), b"not a game");
+        write_file(&dir.join("cover.png"), b"\x89PNG\r\n\x1a\n");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.engine_id, "unknown");
+        assert_eq!(rep.confidence, 0);
+        assert!(rep.candidates.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

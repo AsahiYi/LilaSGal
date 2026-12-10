@@ -1,0 +1,62 @@
+<!-- [Muse 2026-12-11] 新建，依据：docs/ONS-PLAN.md §1 第 3 条（包里带 GPL 文本 + 上游版权声明）。
+     上游版权行逐字抄自上游 onscripter_main.cpp / ONScripter.h 的文件头（YuriSizuku/OnscripterYuri @ c8d053c1，2026-11-21）。
+     本文件只声明版权归属，不改变任何上游代码；LilaONS 自己的改动见 MODIFICATIONS.md。 -->
+
+LilaONS — Upstream Copyright Notices
+====================================
+
+LilaONS is a fork of Onscripter-Yuri, itself a fork of ONScripter-Jh,
+itself a fork of ONScripter. All three layers are licensed under the
+GNU General Public License version 2 or later (GPL-2.0-or-later).
+The full license text is shipped in this directory as
+LICENSES/GPL-2.0.txt and inside LilaONS.framework.
+
+Upstream projects and copyright holders
+----------------------------------------
+- ONScripter (original)
+  Copyright (c) 2001-2018 Ogapee. All rights reserved.
+  ogapee@aqua.dti2.ne.jp
+  Upstream: https://github.com/ogapee/onscripter
+  (last push observed 2024-01-22; GPL-2.0)
+
+- ONScripter-Jh
+  Copyright (c) 2014-2019 jh10001 <jh10001@live.cn>
+  Upstream: https://github.com/jh10001/ONScripter-Jh
+  (GitHub mirror: only 2 commits, last 2023-08-29; original Bitbucket
+  remote is gone (404); GPL-2.0)
+
+- Onscripter-Yuri (the fork LilaONS is based on)
+  Copyright (c) 2022-2023 yurisizuku <https://github.com/YuriSizuku>
+  Upstream: https://github.com/YuriSizuku/OnscripterYuri
+  Upstream commit pinned for LilaONS: c8d053c1af1e80900974ee184d645b1bdf03bc74
+  (2026-11-21, "Add unpack and use UTF8-FILESYSTEM for web (#83)")
+  Version: ONS_YURI_VERSION 0.7.7, ONS_JH_VERSION 0.8.0, ONS_VERSION 20181218
+  License: GPL-2.0 (SPDX GPL-2.0, per GitHub API 2026-12-11)
+
+Project-Shinkirou fork (not created yet)
+----------------------------------------
+- Intended fork: https://github.com/Project-Shinkirou/LilaONS
+- Status 2026-12-11: NOT created (no org write access confirmed in this
+  session). The skeleton lives in this repo under engines/ons/ until the
+  fork exists; engines/manifest.json `ons.commit` stays "PENDING".
+- Once the fork exists, this NOTICE, LICENSES/GPL-2.0.txt and
+  MODIFICATIONS.md move with it, and the manifest `commit` is pinned to
+  the fork's commit (never to an invented value).
+
+Upstream build dependencies (their own licenses apply)
+------------------------------------------------------
+The upstream build pulls (see upstream vcpkg.json, 2026-12-11):
+SDL2, SDL2_image, SDL2_ttf, SDL2_mixer, Lua 5.4, libjpeg-turbo, bzip2,
+libogg. LilaONS step 2 replaces the SDL2 runtime with a host-callback
+stub; the remaining dependencies' license notices must be carried in
+the fork when the real build lands. Do not strip a dependency's LICENSE
+when vendoring it.
+
+LilaSGal host side
+------------------
+The LilaSGal app and its non-ONS engines contain no GPL code
+(zero-GPL policy, engines/manifest.json). LilaONS is the single
+documented GPL exception and ships only as a standalone dynamic
+framework (LilaONS.framework), never statically linked into the app
+binary or any other engine. Removing LilaONS.framework must not affect
+any other engine.

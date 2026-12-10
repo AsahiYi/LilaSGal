@@ -45,6 +45,15 @@ ONS 是本项目**唯一有记录的 GPL 例外**（`docs/QK-ROADMAP.md` §1.1�
 | 6 | 用 1 款真 ONS 游戏填 8 项验收（`docs/ENGINE-ACCEPTANCE.md`） | A1/A2 先过 |
 | 7 | 「关于」页加 GPL 声明与源码链接；IPA 内附 GPL 全文 | 审阅 IPA 内容可见 |
 
+> [Muse 2026-12-11] 步骤状态更新（原文表格保留，详述见 §7）：步骤 1 完成一半——
+> 上游已选定并 pin（Yuri @ c8d053c1），`LICENSES/GPL-2.0.txt` + `NOTICE` +
+> `MODIFICATIONS.md` 已落地在仓库内 `engines/ons/`；fork 本身未建，
+> manifest `commit` 仍为 `PENDING`。步骤 2 只完成了接口设计
+> （`engines/ons/shim/lilaons_host.h`），SDL 桩层实现待 fork 后在 macOS 上做。
+> 步骤 3 完成骨架（`shinki_ons_shim.{h,cpp}`，Linux 语法检查通过），
+> 未链接上游、未在 iOS 上编译。步骤 5 已完成（5 个 detector 测试，见 §7）。
+> 步骤 4、6、7 未开始。
+
 ---
 
 ## 4. 与现有架构的接点
@@ -71,3 +80,131 @@ ONS 是本项目**唯一有记录的 GPL 例外**（`docs/QK-ROADMAP.md` §1.1�
 1. 决定 fork 哪个上游（Yuri / Jh / 原版），pin commit；
 2. 建 `LilaONS` 仓库骨架，放 `LICENSES/GPL-2.0.txt`、`NOTICE`、`MODIFICATIONS.md`；
 3. 跑通「编译出 `.a` 且无 SDL 符号」——这是第 2 步的验收。
+
+> [Muse 2026-12-11] 上述三项的状态：(1) 已完成——选 Yuri，见 §7；
+> (2) 完成一半——骨架文件已在仓库内 `engines/ons/`，fork 未建；
+> (3) 未开始——需 macOS + fork，见 §7 下一步清单。
+
+---
+
+## 7. 2026-12-11 进展（Muse）：步骤 1 选型 + 步骤 2/3/5 骨架
+
+### 7.1 步骤 1：上游选型（三方比选，均以 2026-12-11 的 GitHub API + 浅 clone 核实，不凭记忆）
+
+| 上游 | 仓库 | 最后提交 | 状态 | 许可证 | 结论 |
+|---|---|---|---|---|---|
+| **Onscripter-Yuri（选定）** | `YuriSizuku/OnscripterYuri` | 2026-11-21（`c8d053c1`，v0.7.7） | 活跃（875 stars，71 forks） | GPL-2.0 | ✅ 选这个 |
+| ONScripter-Jh | `jh10001/ONScripter-Jh` | GitHub 镜像只有 2 个提交（2022-07-18、2023-08-29）；原 Bitbucket 已 404 | 停滞的镜像 | GPL-2.0 | ❌ 不要 |
+| ONScripter 原版 | `ogapee/onscripter` | 2024-01-22 | 低活跃（60 stars） | GPL-2.0 | ❌ 不要 |
+
+选 Yuri 的理由（许可证三方相同，不影响选型）：
+- 唯一仍在维护的分叉（2026-11-21 仍有提交）。
+- 单一根 `CMakeLists.txt`（C++11），Android shared-lib 配置是 iOS framework
+  的最近模板；`config_platform` 覆盖 Linux / Windows / Emscripten /
+  Android / Darwin（macOS 桌面），**无 iOS 目标**——iOS 需新增 `config_ios()`。
+- `src/onsyuri_libretro/`（`SDL_libretro.c`）已证明 SDL 可以被桩层替换。
+- 默认 GBK 编码（无 `-enc` 时 `coding2utf16 = new GBK2UTF16()`），对中文游戏友好。
+- 依赖（`vcpkg.json`）：SDL2 2.26.3、SDL2_ttf、SDL2_image、SDL2_mixer、
+  Lua 5.4.4、libjpeg-turbo、bzip2、libogg。
+
+真实布局（浅 clone 核实，检查用临时目录 `~/workspace/ons-upstream-check/yuri`，
+不提交进仓库）：
+- 入口 `src/onsyuri/onscripter_main.cpp`：全局 `ONScripter ons;`，
+  `main()` 依次调 `ons.openScript() → ons.init() → ons.executeLabel()`
+  （阻塞主循环）。fork 需把这段改成库入口 `lilaons_run_engine()`，跑在引擎线程。
+- 画面：SDL_Window + SDL_Texture，经 `GlesRenderer`（USE_GLES）走 GLES2。
+- `#if defined(IOS)` 代码引用了仓库里不存在的 ObjC 辅助文件
+  （DataCopier / DataDownloader / ScriptSelector / MoviePlayer），
+  上游 iOS 目前不可直接编译——不要以为上游已有 iOS 支持。
+- pin：`upstream_commit = c8d053c1af1e80900974ee184d645b1bdf03bc74`
+  （已写入 manifest ons 条目与 `engines/ons/NOTICE`）。
+
+### 7.2 步骤 2/3：骨架文件清单
+
+| 文件 | 内容 | 状态 |
+|---|---|---|
+| `engines/ons/LICENSES/GPL-2.0.txt` | GPL-2.0 官方文本（gnu.org，17984 字节） | ✅ |
+| `engines/ons/NOTICE` | Ogapee / jh10001 / YuriSizuku 版权声明 | ✅ |
+| `engines/ons/MODIFICATIONS.md` | 改动记录（选型记录 + 骨架记录，含记录格式模板） | ✅ |
+| `engines/ons/README.md` | 骨架说明、shim 设计摘要、构建入口 | ✅ |
+| `engines/ons/shim/shinki_ons_shim.h` | `shinki_emu_query` 声明 + 插件身份宏 | ✅ 语法检查通过 |
+| `engines/ons/shim/shinki_ons_shim.cpp` | ABI v3 全表实现（见 7.3） | ✅ 语法检查通过 |
+| `engines/ons/shim/lilaons_host.h` | SDL 桩层 ↔ shim 接口定义 + 最小渲染路径设计 | ✅ 语法检查通过 |
+| `scripts/build_ons_ios.sh` | 改写：phase 0-2 真实，phase 3 TODO 退出码 2，phase 4 打包代码已写好待 phase 3 | ✅ `bash -n` 通过 |
+
+### 7.3 步骤 3：shim 设计要点
+
+- 全表实现 `ShinkiEmuCoreApi`（initialize / describe / probe / open /
+  input / control / state / frame / cancel / close / extension），
+  接口逐字对照 `shinki_emu_abi_v3.h`；宿主接线与其它引擎同构
+  （`dlopen → query(3) → initialize → describe → open → … → close`）。
+- `describe`：`family_id=onscripter`、`plugin_id=lilaons`、
+  `version=0.1.0-shinki+onsyuri-c8d053c`、能力仅 `CAP_CPU_SURFACE`、
+  formats 为 `0.txt / 00.txt / nscript.dat / nscr_sec.dat`、
+  configuration 为空（`ons.encoding` 枚举字段是 TODO，见 shim 注释——
+  主机的枚举值约定需先对一个已发版 Rust 引擎的 describe 确认，不猜）。
+- `probe`：扫描游戏目录的 ONS 脚本文件名（与 detector.rs 同款），
+  命中返回 `confidence_permyriad=8000`，否则 `NO_MATCH`。
+- `open`：引擎线程跑阻塞主循环；单实例（上游全局 `ons`），二次 `open`
+  在 `close()` 前返回 `INVALID_STATE`；未定义 `LILAONS_HAVE_ONS` 时
+  `open()` 返回 `CORE_ERROR`（`lilaons.not_linked`），不假装成功。
+- `frame`：双缓冲 + generation；有新帧报 `FRAME_READY`（CPU lease，
+  release 为 no-op，buffer 归会话所有），否则 `FRAME_UNCHANGED`。
+  阶段 1 无生产者，恒报 `UNCHANGED`（诚实，未伪造帧）。
+- `input`：key / pointer / wheel 事件进 256 上限队列（溢出丢最旧），
+  由桩层的 `SDL_PollEvent` 侧经 `lilaons_shim_poll_input()` 拉取。
+- `control`：`PAUSE/RESUME` 置标志（上游 `GlesRenderer` 已有
+  `pause()/resume()`）；`RETRY` 返回 `INVALID_STATE`（重入未验证，
+  与 krkr2 会话 2 失败同类风险，不承诺）。
+- `extension`：全部 `UNSUPPORTED`（module_owner 与 session_menu 待真实实现，
+  绝不造假表）。
+
+### 7.4 步骤 2：SDL 剥离设计（接口已定，实现待 fork）
+
+见 `engines/ons/shim/lilaons_host.h` 全文注释。摘要：
+- 桩层提供假的 SDL_Window / SDL_Renderer / SDL_Texture，背后是离屏 GLES
+  FBO；每帧结束 `glReadPixels`（RGBA8 top-down）进 shim 双缓冲。
+- 阶段 1：**无音频（空汇，`SDL_mixer` 调入桩层后丢弃）、无输入（队列已备好，
+  待桩层拉取）、无视频（`setVideoOff()`）**——先跑通最小渲染路径。
+- 待解决、不猜答案的问题（Q1–Q4 在 `lilaons_host.h` 末尾列出）：
+  SDL 精确调用清单以首次链接时的未定义符号表为准；`glReadPixels`
+  每帧成本需在真机上测；`SDL_Delay` 必须真 sleep；字体文件来源待定。
+
+### 7.5 步骤 5：detector 测试（已完成）
+
+`rust/lilas-core/src/detector.rs` 新增 5 个测试（`cargo test` 通过，见提交自检）：
+正例 `0.txt` / `nscript.dat` / `nscr_sec.dat` 各 80 分；
+双标记 `0.txt + nscript.dat` 封顶 100；反例（仅 readme.txt + cover.png）
+为 unknown / 0。规则本身未改（80 分规则早已有）。
+
+### 7.6 步骤 7：「关于」页 GPL 声明（未做，位置先定死）
+
+- App「关于」页需加：LilaONS（NScripter / ONScripter）条目，注明
+  GPL-2.0-or-later，附源码链接 `https://github.com/Project-Shinkirou/LilaONS`
+  （fork 建好后该链接才有效；建好前不要写一个打不开的链接进 UI）。
+- IPA 内附：`LilaONS.framework/LICENSE-GPL-2.0.txt` + `NOTICE` +
+  `MODIFICATIONS.md`（构建脚本 phase 4 已写好这三步的拷贝）。
+- 宿主代码不接 framework，直到真编出产物（本次未改任何宿主代码）。
+
+### 7.7 未做清单（本次明确没做的）
+
+- 未建 `Project-Shinkirou/LilaONS` fork（无组织权限确认，任务要求不硬建）；
+  manifest `commit` 仍为 `PENDING`，`enabled=false`。
+- 未实现 SDL 桩层、未写 `config_ios()`、未在 macOS/iOS 上编译、
+  未编出 `LilaONS.framework`（Linux 无 Xcode，脚本 phase 3 诚实退出码 2）。
+- 未做步骤 4（打包）、6（真游戏 8 项验收）、7（关于页）。
+- 未用 clang 检查 shim（Linux 无 clang++；g++ 13.3 语法检查通过，macOS
+  clang 检查待补）。
+
+### 7.8 下一步清单（按顺序，下一位执行者照做）
+
+1. 有组织权限的人在 GitHub 建 `Project-Shinkirou/LilaONS`，fork
+   YuriSizuku/OnscripterYuri @ `c8d053c1`；建好后把 `engines/ons/` 内容
+   移入 fork（LICENSES / NOTICE / MODIFICATIONS.md / shim/），manifest
+   `ons.commit` pin 到 fork 的提交（绝不编造），`enabled` 仍保持 `false`。
+2. 在 macOS 上跑 `scripts/build_ons_ios.sh`，实现 phase 3：
+   fork 内加 `config_ios()` + SDL 桩层（按 `lilaons_host.h` 的 Q1–Q4），
+   以 `nm` 无 SDL 符号 + `nm -gU` 见 `_shinki_emu_query` 为验收。
+3. 产物进 `out/engines/LilaONS-ios-arm64.tar.gz` 后再做步骤 6：
+   拿 1 款真 ONS 游戏填 `docs/ENGINE-ACCEPTANCE.md`（A1/A2 先过）。
+4. 步骤 7：关于页 GPL 声明 + IPA 内附 GPL 全文，审阅 IPA 内容验证。

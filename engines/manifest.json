@@ -104,10 +104,12 @@
       "license_notes": "Standalone framework (LilaONS.framework); source and modifications published; GPL-2.0 text + upstream notices shipped inside the IPA. Removal of this module must not affect any other engine.",
       "repo": "https://github.com/Project-Shinkirou/LilaONS",
       "commit": "PENDING",
+      "upstream_repo": "https://github.com/YuriSizuku/OnscripterYuri",
+      "upstream_commit": "c8d053c1af1e80900974ee184d645b1bdf03bc74",
       "asset_name": "LilaONS-ios-arm64.tar.gz",
       "enabled": false,
       "reentrant": false,
-      "notes": "Kick-off only: no upstream fork/commit pinned yet. See docs/ONS-PLAN.md."
+      "notes": "Upstream selected 2026-12-11: Onscripter-Yuri @ c8d053c1 (2026-11-21). Fork Project-Shinkirou/LilaONS not created yet, so commit stays PENDING. Skeleton (GPL text, NOTICE, MODIFICATIONS.md, ABI v3 shim) lives in engines/ons/; see docs/ONS-PLAN.md §7."
     }
   ]
 }
