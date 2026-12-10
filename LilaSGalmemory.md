@@ -1,0 +1,411 @@
+# LilaSGal 项目记忆（三方协作全记录）
+
+> 版本：2026-12-10 · 整理：DSH（苏苏）· 定位：**这个项目的完整记忆**——谁做了什么、为什么这么做、踩过什么坑、现在卡在哪、下一步该往哪走。
+> 读者：本项目的人类维护者，以及任何接手的 AI / 工程师。
+> 本文件已脱敏：不含密钥、内网 IP、端口、设备标识、绝对路径中的用户名与本机目录结构。构建机的连接参数请查维护者的私有凭据，不进仓库。
+
+---
+
+## 0. 一句话概括
+
+**LilaSGal 是一个 iOS / iPadOS 上的 galgame（视觉小说）启动器**：把多个日式 AVG 引擎各自编成动态 framework 嵌进 App，用统一的 C ABI（**Shinki ABI v3**）按需 `dlopen`，跑游戏并把画面交给宿主渲染。
+
+- **做**：引擎兼容层 + 原生外壳（SwiftUI + Metal 上屏）+ 引擎识别 + 游戏库管理。
+- **不做**：游戏分发、汉化翻译、DRM 绕过、Android / 桌面端、重写上游引擎。
+- **合规红线**：主线零 GPL / AGPL / FMOD / JIT；唯一有记录的例外是 ONS 引擎（详见第 5 节）。
+
+---
+
+## 1. 三方分工：这个项目是谁做出来的
+
+项目由三个不同的 AI 助手 + 维护者本人交替推进，各自留下明确的痕迹。仓库共 **101 次提交**（80+ 次来自 DSH，20 次来自维护者账号下的 Antigravity / Neon 侧）。
+
+### 1.1 Neon（Antigravity，2026-12-06 ～ 12-08，约 20 次提交）
+
+**定位：骨架建造者。** 项目从 0 到「能跑起来」这段全是 Neon 的。
+
+- 初始化 Stage 0 脚手架（Rust core + SwiftUI/Metal 外壳 + iOS CI）。
+- **Shinki ABI v3 宿主**：`dlopen` + `dlsym("shinki_emu_query")` + 生命周期 + 帧轮询。
+- **krkr2 首次真机上屏**：NEON 软渲染 → Metal 纹理上传；FBO / readback cache / 静态帧发布 / teardown 一系列图形修复。
+- CHANGELOG 式的图形层修复：`WaitVSync` / `PassThrough` / `vomOverlay` / `UpdateContent` 强制发帧 / 共享 `_postUpdate` 修 FBO 覆盖 / iOS 26 上 `CCDirectorCaller` SIGTRAP 中和。
+- **UI**：iOS 26 Liquid Glass 游戏架（Hero CTA、封面墙、动画）、沉浸式阅读体验。
+- **数据侧**：VNDB / Bangumi 封面抓取、ZIP 导入、嵌套目录扫描、实时调试导出。
+- **CI / 发布**：三个 GitHub Actions 工作流（krkr2 构建、Rust 引擎矩阵、IPA 组装 + Releases 归档，`latest-dev` 滚动 + 版本归档），ccache 加速，Bash 3.2 兼容修复。
+- 四个 Rust 引擎的构建器接入（Stage 1），Host 2.0（config / menu / 自适应 60↔15Hz 调频）。
+- 版本号 `0.1.1 (2)` → `0.1.2 (3)`。
+
+**Neon 的边界**：**UI / 视觉 / 设计归 Neon**。仓库里 `SettingsView.swift` 等处留有 `TODO(Neon)` 标记，意思是那块等 Neon 来收；DSH 不擅自改 UI 结构。
+
+### 1.2 Claude（`[QK]`，2026-12-09，文档产出）
+
+**定位：外部审查者。** Claude 没有大规模改代码，产出两份高价值文档 + 一次对前人工作的纠错：
+
+- `docs/QK-ROADMAP.md`：目标 / 不做的事 / 架构终态 / **M0–M8 里程碑**（止血可观测 → krkr2 二次进入 → 会话生命周期重构 → krkr2 补满 8 项 → Rust 内核扩容 → 其余引擎补测 → 构建工程化 → 长尾引擎 → 发版稳定性）/ 引擎全表 / 会话模型（`reentrant:false` 契约、framework 常驻不 `dlclose`）/ 可观测性规范（探针必须环境变量门控、只读）。
+- `docs/QK-REVIEW.md`：对 36 个项目自有源码文件的检查。**结论直指 DSH 的问题**：
+  - `#47` 探针无门控、每会话对 `debugWindowEnabled` 写 4 次再 `DeleteMember` —— **诊断动作本身改写了要查的状态**；
+  - `stop()` 无条件 `evictAll()`，`deinit` 又调 `stop()` —— 临时 Session 释放会卸掉在用的 core；
+  - `@StateObject` 双重初始化；
+  - `dumped/` 诊断文件只追加不清空；
+  - 构建脚本里「假 Verified」（`Verified DSH-PATCH-24/26` 后面没有实际检查）、Rust 脚本补丁锚点不匹配只打印 skipping；
+  - 并**推翻**了 DSH 当时的主结论：「会话 2 执行两次 `Initialize.tjs` 因预处理器守卫残留」——实际会话 1 执行的是游戏自己的 `system/Initiallze.tjs`（两个 l），`system/Initialize.tjs` 是引擎兜底；`exec2` 序号 #1→#284 连续，证明 `dlclose` 并未真卸载。
+- Claude 还给出了「阶段 0 止血 → 阶段 1 查清二次进入 → 阶段 2 会话生命周期重构 → 阶段 3 数据迁 Rust → 阶段 4 工程卫生」的执行顺序，与 QK-ROADMAP 的 M0–M2 对应。
+
+**Claude 的纠错被采纳了**（`#47` 后来被 DSH 改成只读 + 环境变量门控；`reentrant:false` 契约写进 manifest；spdlog 打点问题被证实）。
+
+### 1.3 DSH / 苏苏（2026-12-08 ～ 12-10，约 81 次提交）
+
+**定位：引擎侧与运行时。** 五引擎构建接线、真机/模拟器验证、诊断、出包、文档，以及那条至今未修完的 krkr2 二次进入 bug。
+
+主要产出：
+
+1. **构建接线**：`scripts/build_krkr2_ios.sh`（约 200 KB，全部 krkr2 补丁以 python heredoc 形式写在里面，每段带 `grep` 门控 + `Verified` 输出）、Rust 引擎脚本的 E1–E10 修（py3.10 语法降级、iOS 交叉白名单、target 切换、`JAVA_HOME`、架构感知校验、py312 + `VCPKG_PYTHON3`、离线安全 fetch、放宽 host 检查、**siglus wgpu `required_limits: adapter.limits()`** 修 iOS 上 `max_inter_stage_shader_variables 16>15` 建不到设备）。
+2. **引擎产物矩阵**：5 引擎 ×（设备 arm64 + 模拟器 x86_64）全部编成，`nm` 验 `shinki_emu_query` 导出。
+3. **端到端验证**：siglus_rs 合成工程 `open() OK 1280×720`（并纠正自己「字体要额外打包」的误判——字体内嵌）；krkr2 真游戏首次进入 `open() OK 1920×1080`。
+4. **会话保活**：`GameSessionKeeper`（keep / peek / take / drop）+ `PlayerContainerView` 的 `keepSessionForLater()` / `adoptKeptSessionIfAvailable()`，作为 krkr2 二次进入的**兜底**（不是根治）。
+5. **诊断工具链**：`tools/xp3dump4.py`（照 `XP3Archive.cpp` 的 `Init()` / `FindChunk()` 实现，46,976 个文件可导出）；接入 `tjs2dec` 反汇编（`xmoezzz/tjs2Decompiler`），把 `system/Initialize.tjs` 的真实逻辑读出来。
+6. **诊断探针**（全部写进构建脚本、多数环境变量门控）：`#46` 属性写入失败现场 `setfail.txt`、`#47` 每会话 global 指纹 `dbgwin.txt`（后改只读）、`#51` 脚本执行追踪 `exec2.txt`、`#52` startup 异常落盘 `startup_error.txt`、`#53` null 读 `nullread.txt`、`#56` `new`/class 上下文追踪 `newtrace.txt`、`#59` 属性读指令 IP `gpdnil.txt`、`#67` 抛出点符号 `nullthrow.txt`、`#68` 失败读 `readfail.txt`。
+7. **验证钩子**：`LILAS_SIM_ENGINE_SELFTEST` / `AUTO_GAME` / `AUTO_MODAL` / `RESCAN` / `REOPEN_LOOP` / `KEEPALIVE_TEST`，以及引擎侧 `LILAS_PROBE_GLOBAL` / `DUMP_ONCE` / `SKIP_UNINIT` / `NO_EVICT` / `UNINIT_VM_ONLY`。
+8. **发版**：0.1.3 (4) → 0.1.4 (5) → 0.1.5 → 0.1.8 (9) → 0.1.9 (10) → 0.2.0 (11) → 0.2.1 (12) → **0.2.2 (13)**，每版都带体积与 sha256。
+9. **文档**：`PROJECT-BRIEF.md`（给接手者）、`PROJECT-MANUAL.md`（详细操作手册）、`ENGINE-BRINGUP.md`、`ENGINE-ACCEPTANCE.md`（8 项验收矩阵）、`RUST-REPORT.md`（语言选层评估）、`PLAN-KRKR2-SESSION2.md`、`DSH-HANDOVER.md`、`DSH-CHANGELOG.md`（**D1–D75**，含每次失败尝试与回滚原因）、`OPEN-ISSUE-KRKR2-REENTRY.md`、`ONS-PLAN.md`。
+
+### 1.4 维护者本人的决定（需求侧，都影响过实现）
+
+- 「ipa 包只是做出来放到 GitHub 就好了，验证用虚拟机的这个帮我安装上去」——所以仓库里同时有「出包」与「自动装进模拟器验证」两条链。
+- 「下次先这样子测试，同时构建 ipa」——**测试与出包并行**，不再二选一。
+- 「这个开关为什么要做成这样，这个标记一下到时候让 neon 来，设置 → 游戏体验 → 打开「自动确认游戏提示」」——UI 归 Neon，代码留 `TODO(Neon)`。
+- 「你下次不要测试，我来测试，给我需要的详细测试流程就行，测试完你读日志就行（除非我睡觉了不能测试否则优先我来测试）」——用户亲自测试优先。
+- 「bbb，我要根治，你直接看看现在的 logs 对照源码一次改好不行吗，然后 ipa 先给我，我实际在手机上试试」——优先「先给包」。
+- 「先别修了」+ 本文要求——暂停 bug 攻关，转入记忆沉淀。
+
+---
+
+## 2. 代码地图与规模（实测）
+
+```
+LilaSGal/
+├─ engines/manifest.json        6 条引擎 pin（5 启用 + ONS 待接）：repo / commit / license / abi / render_mode / reentrant
+├─ rust/lilas-core/             5 文件 / 830 行：detector.rs（22 个引擎 id 规则打分）+ ffi.rs + tools.rs + tests
+├─ ios/LilaSGal/                18 文件 / 6,736 行（SwiftUI + Metal）
+│   ├─ App/LilaSGalApp.swift          入口 + 模拟器钩子
+│   ├─ Engine/ShinkiEngineSession.swift  ABI 调用核心：load / open / control / stop / evictAll / 帧轮询
+│   ├─ Engine/EngineRegistry.swift      Frameworks/ 内引擎发现
+│   ├─ Engine/GameSessionKeeper.swift   会话保活
+│   ├─ Player/PlayerContainerView.swift 渲染容器 + start / keep / adopt + 模拟器 loop
+│   ├─ UI/LibraryView.swift             游戏库（封面墙、导入、扫描）
+│   ├─ UI/SettingsView.swift            设置（含「自动确认游戏提示」开关，TODO(Neon)）
+│   └─ Bridge/*                        Shinki ABI 的 C 结构体
+├─ scripts/                     6 个：build_krkr2_ios.sh（约 200 KB，补丁全在里面）、
+│                               build_shinki_rust_engine_ios.sh、build_rust_ios.sh、
+│                               build_ipa_macos.sh、build_ons_ios.sh（骨架）
+├─ tools/                       xp3dump4.py（XP3 解包）、emit_siglus_probe.rs（造最小 Siglus 工程）
+├─ .github/workflows/           3 个：build-engine-krkr2.yml / build-engines-rust.yml / build-ios-ipa.yml
+├─ docs/                        13 份文档（索引见第 12 节）
+└─ out/                         交付物（IPA + sha256）
+```
+
+---
+
+## 3. 关键概念（读代码前必须知道）
+
+| 概念 | 含义 |
+|---|---|
+| **Shinki ABI v3** | 引擎 dylib 导出的 C 接口：`shinki_emu_query(&info)` 拿能力描述，`open(...)` 起会话，`control(...)` 传控制，宿主轮询帧。结构体定义在 `ios/LilaSGal/Bridge/`。 |
+| **render mode** | `cpu_rgba8`：引擎把帧放进内存，宿主上传纹理（krkr2 / siglus 实测走这条）。`native_view`：引擎自己画到 CAMetalLayer。 |
+| **会话保活** | 返回游戏库时**不销毁**引擎会话，只 `setPaused(true)` 并把会话与 security-scope 交接给 `GameSessionKeeper`；再进同一游戏用 `init(adoptedSession:)` 直接 resume。是 krkr2 二次进入 bug 的**兜底**，代价是退出后仍占内存。 |
+| **`reentrant`** | manifest 里的引擎契约：能否同进程 `stop()`+`start()` 反复。做不到的标 `false`，宿主必须走保活或提示重启 App。**krkr 目前是 `false`**。 |
+| **detector 规则** | `rust/lilas-core/src/detector.rs`：「文件名 + 魔数 + 组合」打分取最高。例：`XP3` 魔数 → krkr 85；`startup.tjs` → krkr 45；`Gameexe.ini + Scene/*.x` → siglus 60；`Seen.txt` → reallive 65。 |
+| **引擎 tarball** | 构建产物 `<fw>-ios-arm64.tar.gz`（设备）与 `<fw>-ios-sim-x86_64.tar.gz`（模拟器），解包后进 `ios/Vendor/` 或设备构建。 |
+
+---
+
+## 4. 许可证红线（不要破坏）
+
+`engines/manifest.json` 的 `policy`：
+
+```json
+{ "zero_gpl": true,
+  "allowed_licenses": ["MIT","Apache-2.0","BSD-2-Clause","BSD-3-Clause","ISC","MPL-2.0","LicenseRef-KiriKiri2"],
+  "ios_isolation": "embedded_dynamic_framework_dlopen" }
+```
+
+已内置 5 个引擎全部落在这个白名单里：
+
+| id | framework | 覆盖生态 | 语言 | 许可 |
+|---|---|---|---|---|
+| `krkr` | `krkr2` | KiriKiri2 / Z | C++ | `(MIT OR Apache-2.0) AND LicenseRef-KiriKiri2` |
+| `siglus` | `siglus_rs` | SiglusEngine / RealLive / AVG32 / UK2 | Rust | MPL-2.0 |
+| `ethornell` | `ethornell_rs` | BGI / Ethornell | Rust | MPL-2.0 |
+| `fvp` | `rfvp` | FVP / Favorite | Rust | MPL-2.0 |
+| `softpal` | `sena_rs` | SoftPAL | Rust | MPL-2.0 |
+
+---
+
+## 5. ONS 引擎：唯一的 GPL 例外（三个条件必须同时满足）
+
+见 `docs/ONS-PLAN.md` 与 `QK-ROADMAP.md §0`。决策日期 2026-12-09。
+
+1. **独立 framework**：`LilaONS.framework`，不与其他引擎或 App 主体共享 GPL 代码；出事时只需拿掉这一个模块。
+2. **源码公开**：ONS 部分源码与我们的修改完整公开，仓库地址写进 App「关于」页。
+3. **许可与声明随包**：IPA 内带 GPL-2.0 全文 + Ogapee / jh10001 / YuriSizuku 的版权声明。
+
+现状（截至 2026-12-10）：**只做了开工三件套**——manifest 里 `ons` 条目（`enabled:false`、`commit:"PENDING"`、`license_exception:true`）、`scripts/build_ons_ios.sh` 骨架（源缺失时 `exit 2` 并打印 TODO）、`docs/ONS-PLAN.md`（三条硬条件、三条技术路线，推荐路线 A：fork ONScripter-Yuri/Jh + 写 Shinki ABI shim）。**没有 fork、没有 pin commit、现在不可构建。**
+
+---
+
+## 6. 构建环境（脱敏版）
+
+- **只在 macOS 上构建**（iOS 必需）。开发环境是一台 macOS 虚拟机（QEMU），Xcode 26.x，模拟器 iPhone 17 / iOS 26.5。
+- 连接方式与凭据由维护者私下保管，**不进仓库**。
+- VM 内必需工具链（缺一就编不过）：
+  | 依赖 | 用途 |
+  |---|---|
+  | cmake / ninja / pkg-config / ccache | 全部引擎 |
+  | Temurin JDK 17 | ethornell（ruffle 的 `build.rs` 要 `javac`） |
+  | CPython 3.12 | vcpkg 的 meson 要求 ≥3.10 |
+  | rustup（含 iOS target） | Rust 引擎 |
+  | Metal Toolchain | App 编译（缺失报 `cannot execute tool 'metal'`，用 `xcodebuild -downloadComponent MetalToolchain` 补） |
+- **网络**：VM 需经宿主机代理出网（宿主机跑代理客户端，VM 侧通过反向 SSH 隧道指向它）。**代理客户端会自己退出**，构建前先探活（`curl -x <proxy> https://github.com/ --max-time 8`，要 200）。
+
+### 命令速查
+
+```bash
+# 进 VM 后
+export PATH=$HOME/tools/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+export http_proxy=<proxy> https_proxy=$http_proxy ALL_PROXY=$http_proxy
+
+# krkr2 引擎（模拟器 / 设备）
+LILAS_ENGINE_WORK_DIR=$HOME/.cache/shinki-krkr2-work \
+VCPKG_BINARY_SOURCES=files,$HOME/.cache/shinki-krkr2-work/vcpkg-binary-cache,readwrite \
+  bash scripts/build_krkr2_ios.sh x86_64-apple-ios     # 设备换成 aarch64-apple-ios
+
+# Rust 引擎
+LILAS_ENGINE_TARGET=x86_64-apple-ios bash scripts/build_shinki_rust_engine_ios.sh siglus
+
+# App / IPA
+bash scripts/build_ipa_macos.sh simulator    # → ios/build/simulator/...
+bash scripts/build_ipa_macos.sh device       # → out/LilaSGal-unsigned.ipa
+
+# 装进模拟器
+xcrun simctl install booted <LilaSGal.app>
+```
+
+---
+
+## 7. 测试与诊断
+
+### 7.1 环境变量钩子
+
+| 变量 | 作用 |
+|---|---|
+| `LILAS_SIM_ENGINE_SELFTEST=1` | 逐个 `dlopen` 所有 framework + `dlsym("shinki_emu_query")`，验证「打包 / 签名 / 嵌入 / ABI」四层 |
+| `LILAS_SIM_AUTO_GAME=<标题>` | 启动后自动打开该游戏 |
+| `LILAS_SIM_AUTO_MODAL=1` | 自动确认「提示类」弹窗（对应设置里「自动确认游戏提示」开关） |
+| `LILAS_SIM_RESCAN=1` | 强制重扫游戏库 |
+| `LILAS_SIM_REOPEN_LOOP=<n>` | 自动「进 → 退 → 再进」n 次，复现二次进入问题 |
+| `LILAS_SIM_KEEPALIVE_TEST=1` | 跑一次 keep → adopt 会话交接 |
+| `LILAS_PROBE_GLOBAL=1` / `LILAS_PROBE_GPD=1` | 引擎侧探针（global 指纹 / 属性读指令 IP），默认关闭 |
+| `LILAS_DUMP_ONCE=1` | 一次性 dump 指定 storage |
+| `LILAS_SKIP_UNINIT` / `LILAS_NO_EVICT` / `LILAS_UNINIT_VM_ONLY` | krkr2 teardown 诊断三开关 |
+
+### 7.2 诊断文件（App 容器 `Documents/` 下）
+
+| 文件 | 内容 | 由谁写 |
+|---|---|---|
+| `Logs/last_launch.log` | 启动诊断：AppVersion、引擎、`open()` 结果、TJS 异常堆栈、寄存器 dump | App + 引擎 spdlog |
+| `dumped/startup_error.txt` | `startup.tjs` 抛出的异常原文（被上游吞掉的那条） | `#52` |
+| `dumped/setfail.txt` | 属性写入失败现场：`hr / name / obj / objthis / flags` | `#46` |
+| `dumped/dbgwin.txt` | 每会话 global 指纹（**只读**版本） | `#47` |
+| `dumped/exec2.txt` | 每次脚本执行的名称 + 解析到的归档路径 | `#51` |
+| `dumped/nullread.txt` / `readfail.txt` | 空对象读 / 属性读失败现场 | `#53` / `#68` |
+| `dumped/newtrace.txt` | `CreateNew` 类实例化 + 以 null objthis 进入的函数 | `#56` |
+| `dumped/gpdnil.txt` | 属性读的精确指令 IP（门控） | `#59` |
+| `dumped/nullthrow.txt` | `TJSThrowNullAccess` 的调用者符号 | `#67` |
+
+> **纪律**：高频探针必须**只在命中时写一行**并默认关闭；一旦每秒写几百行，会改变时序、掩盖 bug（这条是用两轮时间换来的）。
+
+---
+
+## 8. 引擎验收矩阵（`docs/ENGINE-ACCEPTANCE.md` 的 8 项）
+
+A1 启动 / A2 二次进入 / A3 存档读档 / A4 菜单右键 / A5 视频 / A6 字体 / A7 分辨率 / A8 崩溃恢复。
+
+| 引擎 | 打包 + ABI | 当前得分 | 说明 |
+|---|---|---|---|
+| krkr2 | ✅ | **1.5 / 8** | A1 ✅（真游戏 1920×1080）、A2 ⚠️（保活兜底，非根治）、A6 ⚠️ |
+| siglus_rs | ✅ | **2 / 8** | A1 ✅（合成工程 1280×720）、A6 ✅ |
+| ethornell_rs | ✅ | 0 / 8 | 无真游戏验证 |
+| rfvp | ✅ | 0 / 8 | 无真游戏验证 |
+| sena_rs | ✅ | 0 / 8 | 无真游戏验证 |
+
+**纪律**：打包 / `dlopen` / ABI 导出**不算**这 8 项；没有实测截图或日志，只能写「已集成，未验证」。
+
+---
+
+## 9. 交付物与版本历史
+
+| 版本 | 主要变化 |
+|---|---|
+| 0.1.1 (2) | Neon：krkr2 上游零 GPL 同步 + 7 插件 |
+| 0.1.2 (3) | Neon：PSB v4、30s 启动超时、`KAGParserEx` AddRef UAF、自动横屏 |
+| 0.1.3 (4) → 0.1.4 (5) | DSH：iOS 图形缓存 512→192 MB、teardown 失败不再永久锁死 |
+| 0.1.5 | DSH：自动确认提示类弹窗（`[DSH-AUTO-MODAL]`） |
+| 0.1.8 (9) | DSH：**会话保活上线**（绕开 krkr2 二次进入） |
+| 0.1.9 (10) | DSH：siglus 设备版带 wgpu 限额修复 + 探测规则进主线 |
+| 0.2.0 (11) | DSH：整夜成果打包（五引擎矩阵、自检钩子、保活验证） |
+| 0.2.1 (12) | DSH：`#47` 只读化、`#52/#53/#54` 诊断、ONS 开工 |
+| **0.2.2 (13)** | DSH：干净包（移除海量写盘探针）、双架构 + 设备 IPA 重建、用户路径实测零报错 |
+
+**当前交付（唯一有效包）**
+
+| 项 | 值 |
+|---|---|
+| 文件 | `out/LilaSGal-unsigned.ipa` |
+| 大小 | **88,078,022 B** |
+| sha256 | `91528bc26d4a44149e96f4668c0beb6e9c216d8241451a8b9b9ac07e8b4807a0` |
+| 版本 | 0.2.2 (13)，严格 TJS 语义 |
+
+**用户可见路径（实测零报错）**
+
+```
+open() OK raster=1920x1080 stride=7680 fmt=1
+[DSH-KEEPALIVE] keep session key=<uuid>|<游戏标题>
+[DSH-KEEPALIVE-TEST] adopt() → resumed phase=paused
+startup_error=none
+```
+
+即「进游戏 → 返回库 → 再进」走保活 resume 全程正常；只有强制 `stop()`+`start()` 才会撞第 10 节那个问题。
+
+---
+
+## 10. 主线未解问题：krkr2「返回库后再进」（截至 2026-12-10）
+
+### 10.1 现象
+
+| 场景 | 结果 |
+|---|---|
+| 首次进入游戏 | ✅ `open() OK raster=1920x1080` |
+| 返回库 → 再进（走保活 resume） | ✅ 正常（绕过重新初始化） |
+| 强制 `stop()` → `start()`（`REOPEN_LOOP`） | ❌ `open() FAILED status=7` → App 弹 `KRKR_NATIVE_EXCEPTION` |
+
+严格语义下的错误：
+
+```
+Accessing to nullptr object
+@line(1) initialize.tjs
+trace: override.tjs[KAGWindow_createMyMenus]
+   <-- override.tjs[KAGWindow_createMenus]
+   <-- mainwindow.tjs[KAGWindow]
+   <-- initiallze.tjs
+   <-- startup.tjs
+```
+
+### 10.2 已确认的证据链（按时间）
+
+1. `startup.tjs` 在会话 2 抛异常，被上游**吞掉**（只进 spdlog，不进 App 日志），随后走兜底 `system/Initialize.tjs`（1,300 B）；兜底脚本写 `debugWindowEnabled` 时才暴露「只读属性」错误 → **`debugWindowEnabled` 是次生现象**。
+2. 归档里同时存在 `system/Initiallze.tjs`（26 KB，游戏真初始化）与 `system/Initialize.tjs`（1,300 B，引擎兜底）；会话 1 走前者，会话 2 因 startup 失败走后者。
+3. 崩溃精确到指令：`VM_GPD` 读 `%20.MenuItem`，`%20` 是**本地寄存器且值为 `tvtNull`**（`#53`/`#59` 实测 `code2=20 tgt_ty=1`）。
+4. `global.MenuItem` 在**会话 1 也是 null**（`#61` 实测 `rc=0 ty=1`）→ 与「类/全局是否注册」无关。
+5. 会话 2 的脚本执行序列与归档解析路径与会话 1 **完全一致**（`Menus.tjs` ← `data.xp3`、`MainWindow.tjs` ← `patch.xp3`、`Override.tjs` ← `data.xp3`）。
+6. 「class 上下文以 null objthis 进入」是**常态**（单会话 700+ 次），不是异常特征。
+7. `TJSThrowNullAccess` 的抛出者经 `dladdr` 确认是 `tTJSInterCodeContext::GetPropertyDirect`（属性读取，不是调用）。
+8. 失败读取的成员最终定位为 **`ShortCutInitialPadKeyMap`**（游戏的手柄快捷键盘映射表），同时插件加载日志明确有 `Loading Plugin: gamepad.dll Failed`（还有 `kztouch.dll` / `wfBasicEffect.dll` / `proxyfs.dll` 等失败）。
+9. 加 `#69`（空帧槽读全局 → 回退 global 对象）后实测触发 **94 次**，`ShortCutInitialPadKeyMap` 那关通过，失败点前移到 **`.count`**；
+10. 加 `#70`（startup 前把 `ShortCutInitialPadKeyMap` 塞成空 `Dictionary`）确认执行（`dumped/padmap_shim.txt`），失败点仍停在 `.count`。
+
+### 10.3 已排除的假设（13 条，别再重走）
+
+| # | 假设 | 实验 | 结果 |
+|---|---|---|---|
+| 1 | framework 卸不掉导致状态残留 | `dlclose` 对比 / `LILAS_NO_EVICT` | ❌ 无关 |
+| 2 | 跳过 uninit 就能过 | `LILAS_SKIP_UNINIT` / `LILAS_UNINIT_VM_ONLY` | ❌ 无关 |
+| 3 | 脚本 global 只读 | 四路 `PropSet` + `PropGet` | ❌ 可写 |
+| 4 | `System` 对象只读 | 同上 | ❌ 可写 |
+| 5 | 失败时「删成员 + 重试」 | `#48` | ❌ 触发脚本 305 次自递归 |
+| 6 | 失败时用 `TJS_IGNOREPROP` 覆盖 | `#49` | ❌ 同上 |
+| 7 | objthis 为 null 时回退 global | `#55`（入口） / `#58`（读取点） | ❌ 无效（判定寄存器也选错过一次） |
+| 8 | 宿主停机/启动太快（竞态） | `stop→start` 间隔 2.5s → **8s** | ❌ 照样崩 |
+| 9 | 探针太"重"才不崩 | 加大落盘（`#59` 16 万行） | ⚠️ 会掩盖崩溃，属**时序干扰**，不是修复 |
+| 10 | 引擎 `new` 丢 objthis | `#56` 记录 `NEW class=KAGWindow dsp=非空` | ❌ `new` 正常 |
+| 11 | `MenuItem` 未注册 | `#61` 单行探针 | ❌ 两会话都存在但为 null |
+| 12 | 容忍 null 读即可 | `#62`（null 读→void） | ❌ 只是把错误推到 `Cannot convert (() to Object)` |
+| 13 | startup 一次性重试 | `#64` | ❌ 重跑整套初始化（18 个插件重载）仍失败 |
+
+### 10.4 当前判断与下一步
+
+**判断**：该游戏 `startup.tjs` 依赖 `gamepad.dll` 等**本引擎未实现插件**提供的全局；每补一个桩只能把失败前移一格，`#69`/`#70` 都改变 TJS 语义或注入游戏全局，**不进正式包**。
+
+**根治法（性价比排序）**
+
+1. 补 `gamepad.dll` / `kztouch.dll` / `wfBasicEffect.dll` / `proxyfs.dll` 的**最小实现**（让游戏初始化拿到的全局都是真对象）；
+2. 引擎侧做「startup 期缺失全局 → 白名单自动供给空对象」机制（比逐点补丁可控，但要逐项列名）；
+3. 固定 `reentrant:false`，宿主永久走保活（**当前策略**，用户侧体验已是零报错）。
+
+**另一条更快的路**：拿到 `initiallze.tjs` / `override.tjs` 的**源码级文本** + 一份参考 KiriKiri2 实现对照该段菜单构建逻辑——目前手上只有字节码 + `tjs2dec` 反汇编，缺这一层。
+
+### 10.5 一条被推翻但值得记的旧判断
+
+DSH 在 D53–D56 一度认定「会话 2 的失败对象带陈旧 `debugWindowEnabled`」；Claude 在 QK-REVIEW 里指出这是 `#47` 探针自己改写状态造成的假象。**采纳 Claude 的结论**：该方向已废弃。
+
+---
+
+## 11. 已知坑（按踩到频率）
+
+1. **磁盘满**（最常见）：每个引擎 `cargo-target` 2–3 GB，VM 只有 80 GiB。满盘报错会伪装成 `git index.lock 损坏` / `vcpkg crash` / `rustc rmeta` 失败。编完立刻 `rm -rf build/engines/<id>/cargo-target`；一次性回收用 `rm -rf ~/LilaSGal/build/engines`。**删了文件 df 不一定立刻回血**（APFS 回收慢）。
+2. **代理客户端自己退出** → VM 里 `Failed to connect to 127.0.0.1 port <proxy>` → vcpkg 拉不下来 → 引擎编译失败。构建前先探活。删掉 `vcpkg-downloads` 会逼它重新下载，代理不稳时直接构建失败。
+3. **Metal Toolchain 丢失**（VM 重装/回滚后）→ `cannot execute tool 'metal'`。
+4. **`spdlog` 在 `tTVPApplication::Run()` 与 `tjsInterCodeExec.cpp` 里不进 App 日志** → 那些位置必须用 `FILE* + fprintf`。这条曾把「日志丢失」误判成「函数没被调用」。
+5. **补丁脚本的引号与锚点**：`build_krkr2_ios.sh` 全是 python heredoc，改一次错一次；锚点会因重复出现变成 `anchor count=2/3`；`tvtNull` 这类枚举在部分 TU 不可见；`tString().AsStdString()` 要套 `ttstr(...)`。**一次性诊断优先直接改 VM 缓存源码**，跑完 `git checkout --` 还原，不要写进构建脚本。
+6. **回滚必须 `grep -c` 归零**：`#60`（大括号写坏）与 `#62`（语义补丁）都出现过「以为回滚了、其实还在包里」，导致拿被改坏的引擎去验证，白跑两轮，并且**因此重出过一次包**。
+7. **`dlclose` 不真卸载**含 ObjC 类的 framework → 别指望「重载即重置状态」。
+8. **模拟器每次 install 新建容器** → savedata 路径变、游戏会重新弹首次提示（那是游戏自己的提示，不是 bug）。
+9. **编码**：项目内 Markdown / 记忆文件统一 **UTF-8 无 BOM + CRLF**；PowerShell 追加时正文必须用单引号 here-string（反引号会被转义成控制字节）。
+
+---
+
+## 12. 文档索引
+
+| 文件 | 用途 |
+|---|---|
+| `docs/PROJECT-BRIEF.md` | **给接手者的完整说明书**：边界、现状、架构、目录地图、构建、诊断、验收、已知问题、纪律、路线 |
+| `docs/PROJECT-MANUAL.md` | 详细操作手册（15 节，绝对路径级） |
+| `docs/ARCHITECTURE.md` | 原架构说明（较早，仍有效） |
+| `docs/ENGINE-BRINGUP.md` | 引擎构建 / 接线手册：矩阵、VM 依赖、补丁清单、自检、坑 |
+| `docs/ENGINE-ACCEPTANCE.md` | **8 项验收矩阵**（把「能跑」与「完全适配」分开量化） |
+| `docs/DSH-CHANGELOG.md` | **D1–D75 逐条变更**，含每次失败尝试与回滚原因（排查历史全在这） |
+| `docs/DSH-HANDOVER.md` | 夜间交接：补丁号、钩子、VM 环境、下一步 |
+| `docs/PLAN-KRKR2-SESSION2.md` | krkr2 二次进入的根因计划 + 执行进度 |
+| `docs/OPEN-ISSUE-KRKR2-REENTRY.md` | 该 bug 的**交接文档**：现象 / 证据链 / 13 条已排除 / 下一步那一枪 |
+| `docs/ONS-PLAN.md` | ONS 开工方案（GPL 三条件、三路线、7 步） |
+| `docs/RUST-REPORT.md` | 语言选层评估（Swift / Rust / C++ 各该待在哪层） |
+| `docs/QK-ROADMAP.md` | Claude 的项目计划书（M0–M8 里程碑、引擎全表、会话模型） |
+| `docs/QK-REVIEW.md` | Claude 的代码检查报告（P0 问题、二次进入重新梳理、分模块清单） |
+
+---
+
+## 13. 术语表
+
+| 词 | 意思 |
+|---|---|
+| KAG / TJS2 | KiriKiri 的脚本语言与运行时；`startup.tjs` / `initiallze.tjs` / `override.tjs` 是游戏侧初始化脚本 |
+| XP3 | KiriKiri 的归档格式；本项目用 `tools/xp3dump4.py` 解包 |
+| `tjs2dec` | TJS2 反汇编 / 反编译工具（`tjs2dec disasm <file.tjs>`），用于读字节码 |
+| `tvtNull` / `tvtVoid` | TJS 变体类型：Null（有值但为空）与 Void（未定义） |
+| objthis / proxy | 脚本函数调用时的 `this` 与 `%-2` 代理槽 |
+| `dlopen` / `dlsym` | 运行时加载动态库 / 取符号；本项目引擎靠这个隔离 |
+| IPA | iOS 安装包；本项目产出 unsigned，由用户自签（SideStore / AltStore / LiveContainer） |
+
+---
+
+## 14. 给下一位接手者的话
+
+1. **先读 `PROJECT-BRIEF.md`，再读 `DSH-CHANGELOG.md` 末尾 20 条**，然后才动手。这个项目的坑几乎都写在文档里，重走一遍很贵。
+2. **一次只动一个变量**。这条 bug 拖了三个夜晚，一半原因是多点开花改探针，把自己证据链搞乱。
+3. **诊断代码不能改被查状态**（`#47` 的教训），探针必须默认关闭、只在命中时写一行。
+4. **回滚要验证**（`grep -c` 归零），不要相信注释。
+5. **UI 归 Neon**，`TODO(Neon)` 不要擅自实现；引擎/运行时归 DSH 侧。
+6. **出包与测试并行**，用户优先自己测，要给可直接照做的测试步骤。
+7. 说「修好了」之前，贴 `open() OK` 与截图；说「支持某引擎」之前，对照 8 项验收表。
+
+---
+
+*本文件随项目演进。最新状态以 `docs/DSH-CHANGELOG.md` 末尾条目与 `docs/OPEN-ISSUE-KRKR2-REENTRY.md` 为准。*
