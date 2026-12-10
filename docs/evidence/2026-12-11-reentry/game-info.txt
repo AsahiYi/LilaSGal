@@ -1,0 +1,37 @@
+# game-info.txt — 采集环境与复现口径
+
+date=2026-12-11
+collector=DSH (苏苏)
+game_title=星光咖啡馆与死神之蝶（CafeStella，KR 官中）
+game_path_hint=E:\Galgame\星光咖啡馆与死神之蝶\KR_官中_星光咖啡馆与死神之蝶   （仅本机路径，供确认用）
+engine=krkr2 (KiriKiri2 / KAG)，framework=krkr2.framework，ABI=shinki_v3
+arch_under_test=x86_64-apple-ios（模拟器 iPhone 17 / iOS 26.5）
+arch_not_tested=aarch64-apple-ios（真机）
+ipa_version=0.2.2 (13)
+ipa_sha256=91528bc26d4a44149e96f4668c0beb6e9c216d8241451a8b9b9ac07e8b4807a0
+ipa_size_bytes=88078022
+reopen_mode=LILAS_SIM_REOPEN_LOOP=1（会话1 正常 → 强制 stop()+start() → 会话2 失败）
+sessions_in_scope=2
+
+repro_steps:
+  1. xcrun simctl install booted <LilaSGal.app>            # 0.2.2
+  2. C=$(xcrun simctl get_app_container booted com.lilasgal.app data)
+     rm -rf "$C/Documents/dumped" "$C/Documents/Logs/last_launch.log"
+  3. SIMCTL_CHILD_LILAS_SIM_AUTO_GAME=星光 \
+     SIMCTL_CHILD_LILAS_SIM_AUTO_MODAL=1 \
+     SIMCTL_CHILD_LILAS_SIM_REOPEN_LOOP=1 \
+       xcrun simctl launch --terminate-running-process booted com.lilasgal.app
+  4. 等 30~40s，收集 Documents/Logs/last_launch.log 与 Documents/dumped/*
+
+expected_session1=open() OK raster=1920x1080 stride=7680 fmt=1
+expected_session2=open() FAILED status=7 msg=[KRKR_NATIVE] KRKR_NATIVE_EXCEPTION
+expected_error=Accessing to nullptr object（严格语义） / Member "count" does not exist（#69+#70 生效时）
+
+env_probes_used:
+  LILAS_SIM_AUTO_GAME / LILAS_SIM_AUTO_MODAL / LILAS_SIM_REOPEN_LOOP   （宿主侧）
+  LILAS_PROBE_GPD=1                                                    （引擎侧，#59，默认关）
+  （#65/#66/#67/#68/#69 为无条件只读/最小写，见 patch-inventory.md）
+
+notes:
+  - 保活路径（返回库 → 再进，走 resume）**不复现**本问题；必须强制 stop+start 才能复现。
+  - 沙盒每次 install 会新建容器，savedata 路径随之变化，属正常现象。

@@ -1,0 +1,7 @@
+# target scripts: which archive, exact name, uncompressed size
+mainwindow.tjs             patch.xp3   431024 B  name=MainWindow.tjs
+startup.tjs                data.xp3      2684 B  name=startup.tjs
+sysscn/override.tjs        data.xp3    130544 B  name=sysscn\Override.tjs
+system/initialize.tjs      data.xp3      1300 B  name=system\Initialize.tjs
+system/initiallze.tjs      data.xp3     26592 B  name=system\Initiallze.tjs
+system/menus.tjs           data.xp3     33752 B  name=system\Menus.tjs
