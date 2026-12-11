@@ -523,3 +523,9 @@ DSH 在 D53–D56 一度认定「会话 2 的失败对象带陈旧 `debugWindowE
 - 修复 #75（`scripts/build_krkr2_ios.sh` 约 3324 行起）：撤销 #31 的 `TVPAtExitInfos->clear()`，保留注册表让 teardown 每局正常跑，带锚点校验和 Verified 输出（`Verified DSH-PATCH-31 (at-exit registry reset -- clear() REVERTED by DSH-PATCH-75, registry kept)`）。重编日志 `/Volumes/Build/krkr2-rebuild-20261211-8.log` 含 `[krkr2] SUCCESS`；Vendor framework MD5 2a67a6ad，tarball SHA-256 8bdd913a；.app 内嵌 krkr2 MD5 5b85d746（codesign 后不同属正常）。
 - 验证（2026-12-11 15:23–15:35 CST，iPhone 17 模拟器，证据本地 `~/workspace/fulltest-krkr75/`）：SELFTEST 五引擎 5/5 `dlopen=ok abi=true`；A1 `open() OK`、ip741 命中 26；LOOP5（6 会话）ip741 命中 156=6×26，`open() FAILED` 0、UnhandledExc 0、KRKR_FINISHED 0、无 startup_error，末局截图为标题画面（菜单完整、无“游戏已结束”弹窗），进程保持运行；LOOP1 ip741 命中 52、无异常；lifecycle 逐局 `atexit=23(prep=9 shut=6 rel=5 clean=3)` 非空、timers 恒为 list=31 不再累积、STOP 时 evq=0/top={}。TEXT：AUTO_SCRIPT 整体加引号后 5 次点击全执行（此前分号未引号只跑 1 次），点按进标题画面、菜单文字清晰；点 はじめから 坐标 (0.845,0.43) 后内存 307→514MB，但最终截图仍是标题画面，对话文本框未拍到，如实记未达成。残留复查：`LILAS_PROBE_NULLREAD=1` 下 readfail 仍 1 行 `hr=-1001 member=ShortCutInitialPadKeyMap ip=2 ty=1`，不阻断 open，本轮不修。
 - 仍待：真机测试（reentrant 保持 false 直到真机通过）、A3 存档/A4 菜单/A5 视频/A7 分辨率手动项、#58 收窄候选、对话文本框截图。
+
+### 15.12 真机 IPA 0.2.3 (14)（2026-12-11 下午，Muse 在 VM 上构建）
+
+- 版本 bump：`ios/project.yml` 的 MARKETING_VERSION 0.2.2→0.2.3、CURRENT_PROJECT_VERSION 13→14；包内 CFBundleShortVersionString=0.2.3、CFBundleVersion=14 已核实。
+- krkr2 真机 arm64 用当前脚本（含 #72/#73/#74/#75）重编：日志 `/Volumes/Build/krkr2-device-20261211.log` 含 Verified #72/#73/#74 与 #31 clear REVERTED by #75、SUCCESS；Vendor framework MD5 18b4df50，tarball `krkr2-ios-arm64.tar.gz` SHA-256 d56a84df。其余四引擎（siglus/ethornell/rfvp/sena）用 ds 主工作树现成的 arm64 真机框架只读复制，未改主工作树。
+- IPA：`LilaSGal-0.2.3-unsigned.ipa`，88,107,905 字节，SHA-256 85acaf05ba9d4e483baa9cddf58bcb615046fe1fffc9183ef51c3e13f9708753；Payload 内主二进制与五引擎均为 arm64，codesign --verify --strict --deep 通过（ad-hoc 签名，未签名包需侧载重签）。内嵌 krkr2 MD5 5595a1b8（codesign 后与 Vendor 版不同属正常）。旧 0.2.2 IPA 未动。真机测试待 Yi 进行。
