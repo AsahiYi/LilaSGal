@@ -5,11 +5,13 @@
 > 没有真机/模拟器实测证据的项一律写「未验证」，不编任何已测试的游戏。
 > detector 识别测试（见 docs/ENGINE-ACCEPTANCE.md §2b）只证明“给定目录特征能识别出引擎”，**不证明 A1–A8**。
 
-## 已有真游戏（1 款）
+## 已有真游戏（3 款，游戏文件均不在仓库）
 
 | 游戏 | 引擎 | 版本 / 来源渠道 | 状态 | 证据 |
 |---|---|---|---|---|
-| CafeStella（星光咖啡馆与死神之蝶） | krkr2 | KR 官中 | A1–A8 全未验证 | krkr2 二次进入证据包：`docs/evidence/2026-12-11-reentry/`（分支 `evidence/krkr2-reentry-20261211`，commit `08d3b0a`；含 transcripts、RAW xp3-list、patch-inventory，**无 dumped/ 原始日志**——VM 当时关机，见证据包说明） |
+| CafeStella（星光咖啡馆与死神之蝶） | krkr2 | KR 官中 | 模拟器 A1/A2/A6（标题画面）/A8 已验证（2026-12-11 LOOP5 6/6、kill -9 重进）；A3/A4/A5/A7 未测 | LilaSGalmemory.md §15.10–§15.11、§15.15；早期证据包 `docs/evidence/2026-12-11-reentry/`（分支 `evidence/krkr2-reentry-20261211`，commit `08d3b0a`） |
+| 天使纷扰 | krkr2 | Yi 真机持有 | 真机 A1/A2/A3/A6 已验证（0.2.4 重进/存档/对话正常，2026-12-11 Yi 确认）；A4/A5/A7/A8 未测 | LilaSGalmemory.md §15.13–§15.14；真机日志定位 #76 |
+| 妹调教日记 | ONS（LilaONS） | Yi 电脑持有（0.txt + arc.nsa，约 710MB） | 模拟器冒烟 A1/A2（标题画面、START、对话推进、同进程重进，2026-12-11）；真机、存读档未测；ONS 无声音（已知缺口） | LilaSGalmemory.md §15.15；detector 识别 `onscripter` |
 
 ## 还缺的真游戏（待填项，全部未验证）
 
@@ -22,7 +24,8 @@
 | BGI（ethornell_rs） | 1 款真 BGI 游戏（带 `.arc` 归档的目录） | 未验证：无游戏，A1–A8 全未验证 |
 | FVP（rfvp） | 1 款真 FVP 游戏（带 `.hcb` / `.bch` 的目录） | 未验证：无游戏，A1–A8 全未验证 |
 | SoftPAL（sena_rs） | 1 款真 SoftPAL 游戏（带 `PAC ` 魔数 `.pac` 或 `script.src` 的目录） | 未验证：无游戏，A1–A8 全未验证 |
-| krkr2（补充回归） | M3 要求 2–3 款不同年代的 krkr 游戏做回归（KAG3 老游戏、krkrz 新游戏；CafeStella 已有，见上表） | 未验证：KAG3 老游戏、krkrz 新游戏均无，A3–A8 全未验证 |
+| krkr2（补充回归） | M3 要求 2–3 款不同年代的 krkr 游戏做回归（KAG3 老游戏、krkrz 新游戏；已有 CafeStella + 天使纷扰，见上表） | 未验证：其他年代 krkr 游戏仍缺，插件重/视频重游戏未测 |
+| ONS（补充回归） | 更多 NScripter 游戏（nscript.dat 加密脚本、movie 视频等变体） | 未验证：仅 1 款冒烟，真机与存读档待测 |
 | TyranoScript（WKWebView） | 1 款真 TyranoScript 游戏（容器已有，未测） | 未验证：无游戏，A1–A8 全未验证 |
 
 ## 填表规则

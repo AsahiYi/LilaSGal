@@ -1,8 +1,8 @@
 # krkr2「返回库后再进」未决问题 · 交接说明（OPEN-ISSUE）
 
-> 2026-12-10 · 作者：DSH（苏苏）· 状态：**未修复**，已排除 8 类假设，剩 1 个决定性实验
+> 2026-12-10 · 作者：DSH（苏苏）· 状态：**已解决（2026-12-11，见 §7）**
 > [Muse 2026-12-11] 数字更正：头部写的“8 类”与正文 §3 列出的 13 条已排除假设不一致，应为 13 条（见 LilaSGalmemory.md §10.3）。原文保留，仅加此标注。
-> 读法：先看第 1 节现象，再看第 3 节「已排除」避免重走，最后看第 4 节「下一步那一枪」。
+> 读法：先看 §7 解决结论；§1–§6 为历史记录，其中 §2 第 3 条（`%20`/`tvtNull`）与 §3 假设 1（framework 卸不掉无关）已被后续实测推翻，见 §7 更正。
 
 ---
 
@@ -101,3 +101,17 @@ trace: override.tjs[KAGWindow_createMyMenus]
 3. 或固定 `reentrant:false`，宿主永久走保活（当前策略，用户可见路径零报错）。
 
 **正式交付**：0.2.2 (13)，88,078,022 B，sha256 `91528bc26d4a44149e96f4668c0beb6e9c216d8241451a8b9b9ac07e8b4807a0`。
+
+---
+
+## 7. 解决结论（2026-12-11，Muse）
+
+三层根因叠加，逐层修复（补丁都在 `scripts/build_krkr2_ios.sh`，删块即回滚）：
+
+1. **冷启动 `.count ip=741`**：元凶是 #69 本身——回退 global 的条件太宽，把装 25 个归档名的真 Array 换成没有 `count` 的 global。#72 收窄为「槽位真的没有对象（`clo.Object == nullptr`）才回退」。证据：#71 探针 `code2=-80 ty=1`（code2 是字节偏移，-80 = %-4；ty=1 是 tvtObject 不是 null——§2 第 3 条的 `%20`/`tvtNull` 解读错误），反汇编定位 `system/Initiallze.tjs` 顶层循环。
+2. **多局后事件空指针自退**：dlclose 从不真卸载 framework（含 ObjC 类，§3 假设 1 的「无关」结论错误），而 #31 每局清空 at-exit 注册表——约 30 个 handler 全是 load 时静态构造、不会重新注册，从第 2 局起 teardown 不跑，孤儿逐局累积（#74 诊断：atexit=0、timers 31→62→93→124）。#75 撤销 #31 的 clear()，teardown 恢复；修复后 timers 恒 31、atexit=23、STOP evq=0。
+3. **真机重进 SIGSEGV**（《天使纷扰》，模拟器 CafeStella 不复现）：死会话孤儿的脚本 finalize 抛错时，`TJSGetExceptionObject` 无空检查解引用已释放的 Global，崩在构造异常对象里，#73 的 catch 来不及。#76 双保险：死会话 finalizer 直接跳过 + `TJSGetExceptionObject` 空守卫；#73 catch 保留。finalize 异常转储 80→0。
+
+验证证据：模拟器 CafeStella LOOP5（6 会话）6/6、UnhandledExc/FINISHED 0；Yi 真机 0.2.4 (15)《天使纷扰》两种退出后重进不再闪退，存档/对话正常。宿主干净退出直接回游戏库、弹窗闪现已修（0.2.5）；manifest krkr `reentrant=true`。
+
+残留（非致命）：`ShortCutInitialPadKeyMap ip=2` readfail 仍在；#58 有与 #69 修复前同款过宽条件，列为收窄候选；#69/#70 好处未证实，待 A/B。

@@ -1,12 +1,14 @@
-<!-- [Muse 2026-12-11] 新建，依据：docs/ONS-PLAN.md 步骤 1-3（fork 骨架 + SDL 剥离设计 + shim）。
-     状态：骨架，未编译出产物；manifest ons.enabled=false，不要把本目录当成已可用的引擎。 -->
+<!-- [Muse 2026-12-11] 新建时为骨架说明；同日傍晚 ONS 接通可玩后更新状态（见 docs/ONS-PLAN.md §8）。 -->
 
-# LilaONS — NScripter / ONScripter engine skeleton
+# LilaONS — NScripter / ONScripter engine
 
-> 状态（2026-12-11）：**骨架，未编译**。上游已选定并 pin，但
-> `Project-Shinkirou/LilaONS` fork 尚未建立，`engines/manifest.json` 的
-> `ons.commit` 仍为 `PENDING`，`enabled=false`。本目录是待移入 fork 的骨架，
-> 不是已可用的引擎；宿主代码未做任何接线（也不应接，直到真编出产物）。
+> 状态（2026-12-11 傍晚）：**已接通可玩**。shim 作 libretro 前端
+> （上游 libretro 端口 + SDL 桩驱动 + deps 静态链接），模拟器合成游戏与
+> 真游戏冒烟通过（渲染/点击/文字/重进），0.2.5 (16) 已内置。
+> `engines/manifest.json` ons `enabled=true`、`reentrant=true`；
+> `Project-Shinkirou/LilaONS` fork 尚未建立，`ons.commit` 仍为 `PENDING`
+> （源码 = pin 上游 + 构建脚本补丁，见 MODIFICATIONS.md）。
+> 已知缺口：音频 null sink 无声音；真机横屏待验证。
 
 ## 上游
 
@@ -28,9 +30,10 @@
 |---|---|
 | `LICENSES/GPL-2.0.txt` | GPL-2.0 官方文本（gnu.org，17984 字节） |
 | `NOTICE` | Ogapee / jh10001 / YuriSizuku 上游版权声明 |
-| `MODIFICATIONS.md` | 对上游的全部改动记录（目前只有选型 + 骨架记录） |
+| `MODIFICATIONS.md` | 对上游的全部改动记录（选型 + 骨架 + 0.2.5 构建接通补丁） |
 | `shim/shinki_ons_shim.h` / `.cpp` | Shinki ABI v3 shim 骨架（query/describe/probe/open/input/control/state/frame/cancel/close/extension） |
-| `shim/lilaons_host.h` | SDL 桩层 ↔ shim 的宿主回调接口定义 + 最小渲染路径设计 |
+| `shim/lilaons_host.h` | SDL 桩层 ↔ shim 的宿主回调接口定义（早期设计，现行实现走 libretro 前端） |
+| `shim/lilaons_engine_entry.cpp` | 引擎入口（替代上游 main） |
 | `README.md` | 本文件 |
 
 ## Shim 设计要点（摘要，详见 `shim/lilaons_host.h` 注释）
@@ -38,25 +41,18 @@
 - 宿主接线与其它五引擎同构：`dlopen → shinki_emu_query(3) → initialize →
   describe → open → input/control/state/frame → cancel → close`，
   能力只声明 `CAP_CPU_SURFACE`（RGBA8 CPU 帧），不声明文本钩子与渲染尺寸。
-- `open()` 在引擎线程跑 ONScripter 阻塞主循环（`executeLabel()`）；
-  `frame()` 从双缓冲取最新 RGBA 帧（`FRAME_READY` / `FRAME_UNCHANGED`），
-  帧来自桩层对离屏 GLES FBO 的 `glReadPixels` 回读。
-- 输入：`CoreApi.input` 的 key / pointer 事件进 shim 队列，由桩层的
-  `SDL_PollEvent` 侧拉取；`CONTROL_PAUSE/RESUME` 置暂停标志
-  （上游 `GlesRenderer` 已有 `pause()/resume()`）。
-- 阶段 1（本骨架）：**无音频、无输入、无视频**——音频是空汇
-  （`SDL_mixer` 调入桩层后丢弃），视频用上游已有的 `setVideoOff()` 关闭，
-  待阶段 2 再接 AudioUnit 视频。`open()` 在未链接上游时返回 `CORE_ERROR`
-  （`lilaons.not_linked`），不假装成功。
-- 单实例：上游用全局 `ONScripter ons;`，同进程只允许一个会话；
-  `reentrant=false`，二次 `open()` 在 `close()` 前返回 `INVALID_STATE`。
+- 现行实现（2026-12-11 定版）：shim 作 libretro 前端，引擎线程跑
+  `executeLabel()`，前端 ~60fps `retro_run()`；XRGB8888=BGRA8 直传宿主；
+  Touch 绝对坐标输入。早期 GLES FBO 回读设计未采用。
+- 音频 phase 1 为 null sink（**无声音**，待接宿主音频）；视频未测。
+- 同进程 stop+restart 重进已在模拟器验证，`reentrant=true`（真机待测）。
 - GPL 合规：只出独立 `LilaONS.framework`，绝不静态链进主二进制；
   framework 内附 `LICENSES/GPL-2.0.txt` + `NOTICE` + `MODIFICATIONS.md`；
   App「关于」页的 GPL 声明位置见 `docs/ONS-PLAN.md §7`（步骤 7 未做）。
 
 ## 构建
 
-`scripts/build_ons_ios.sh [aarch64-apple-ios|x86_64-apple-ios|aarch64-apple-ios-sim]`
-——目前只做到 phase 2（读 manifest、取源码、拷 shim），phase 4
-（CMake iOS 配置 + 编译）是 TODO，脚本会在该处明确退出码 2，不伪装成功。
-iOS 构建需要 macOS + Xcode（Linux 上跑不了），见脚本内注释。
+`scripts/build_ons_ios.sh [aarch64-apple-ios|x86_64-apple-ios]`
+——phase 3 已是真实构建路径（上游 libretro 端口 + deps 静态链接 +
+shim 链接成 dylib，仅导出 `_shinki_emu_query`），依赖门槛不满足时
+exit 2 并列明缺项。iOS 构建需要 macOS + Xcode。

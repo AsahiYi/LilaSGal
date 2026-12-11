@@ -557,3 +557,11 @@ DSH 在 D53–D56 一度认定「会话 2 的失败对象带陈旧 `debugWindowE
 - 验证：模拟器合成 GBK 游戏画面/中文文字/3 次点击推进/end 干净回库、同进程 stop+restart 重进通过；真 NScripter 游戏（Yi 提供，710MB）detector 识别 onscripter、1024x768 标题画面、START 进对话、点击推进文字通过。模拟器竖屏下画面旋转 90°（宿主要求横屏、模拟器 VC 仅竖屏），真机横屏待 Yi 验证。
 - manifest ons enabled=true、reentrant=true（模拟器同进程重进验证；真机待测）；commit 仍 PENDING（fork 未建，源码=pin 上游+构建脚本补丁）。真机 arm64 LilaONS.framework 已编成（仅导出 _shinki_emu_query，含 GPL/NOTICE/MODIFICATIONS）。
 - IPA 0.2.5 (16)：LilaSGal-0.2.5-unsigned.ipa，89,412,607 字节，SHA-256 debe75c0d1b939df323579347757555cf135e687f9e31537864342c109f1db5b；含六引擎 arm64（krkr2 #76 版 + LilaONS 新内置，包内 GPL/NOTICE/MODIFICATIONS），ad-hoc 签名（侧载需重签）；旧包未动。待 Yi 真机测：ONS 横屏方向、真游戏对话/存读档、重进、弹窗闪现是否消失。
+
+### 15.16 今日总结（2026-12-11 收尾，Muse 自检+文档）
+
+- krkr2 重进全链已修复并验证：三层根因——#69 条件太宽误伤真 Array（#72 收窄）、#31 每局清空 at-exit 注册表致 teardown 不跑/孤儿累积（#75 撤销 clear，#74 诊断证 timers 31→124、修复后恒 31）、死会话 finalizer 在构造异常对象时踩空（#76 跳过死 finalizer + TJSGetExceptionObject 空守卫，#73 catch 保留）。宿主干净退出直接回库、弹窗闪现已修、krkr reentrant=true。证据：模拟器 LOOP5 6/6、Yi 真机 0.2.4《天使纷扰》重进/存档/对话正常。详见 docs/OPEN-ISSUE-KRKR2-REENTRY.md §7。
+- ONS 已接通可玩：libretro 前端 shim + Onscripter-Yuri @c8d053c1，合成 GBK 游戏与真游戏《妹调教日记》模拟器冒烟通过（渲染/点击/文字/重进）；manifest ons enabled=true、reentrant=true、commit 仍 PENDING（fork 未建）。缺口：ONS 无声音（null sink）、真机横屏待 Yi 验证、存读档未测。
+- 版本：0.2.3 (14) → 0.2.4 (15) → 0.2.5 (16) 三包已交付；0.2.5（含六引擎）待 Yi 一起测 ONS + 弹窗闪现。
+- 后续待办：ONS 音频接宿主、ONS 真机横屏/存读档确认、krkr A4 菜单/A5 视频/A7 分辨率、#58 收窄、ShortCutInitialPadKeyMap ip=2 残留、其他引擎（siglus/ethornell/fvp/softpal）真游戏验收、LilaONS fork 建立后 pin commit。
+- 收尾自检（本地）：与远程 47c583c diff 0；cargo test -p lilas-core 35+1 全过；scripts/*.sh bash -n 全过；manifest JSON 合法，krkr/ons 字段与实际一致；project.yml 0.2.5 (16)。文档同步：OPEN-ISSUE 标已解决、TEST-GAMES 补两款真游戏、ENGINE-ACCEPTANCE 更新 krkr 5/8 与 ONS 模拟器冒烟、ONS-PLAN 与 engines/ons/README 更新实施状态。
