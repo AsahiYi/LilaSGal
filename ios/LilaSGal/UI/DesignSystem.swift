@@ -344,7 +344,8 @@ final class CoverArtworkCache {
     }
 
     // [Muse 2026-12-11] 新增：统一入库 + 超限淘汰；原因：load() 里有 4 处 memory[game.id] = result，分散写容易漏淘汰。
-    private func store(_ result: LoadedArtwork, for id: UUID) {
+    // [Muse 2026-12-11 10:56] 修复：原名 store 与 load(for:store:) 的参数 store: GameLibraryStore 同名，调用 store(...) 会被解析成那个参数（非函数类型），Codemagic 构建 #1 报 cannot call value of non-function type 'GameLibraryStore'；改名为 storeResult。
+    private func storeResult(_ result: LoadedArtwork, for id: UUID) {
         if memory[id] == nil {
             order.append(id)
         } else {
@@ -389,7 +390,7 @@ final class CoverArtworkCache {
                 let result = LoadedArtwork(image: uiImage, dominantColor: extracted)
                 // [Muse 2026-12-11] 原文：memory[game.id] = result；原因：改走统一入库，超限淘汰。
                 // memory[game.id] = result
-                store(result, for: game.id)
+                storeResult(result, for: game.id)
                 return result
             }
         }
@@ -400,7 +401,7 @@ final class CoverArtworkCache {
             let result = LoadedArtwork(image: nil, dominantColor: fallback)
             // [Muse 2026-12-11] 原文：memory[game.id] = result；原因：改走统一入库，超限淘汰。
             // memory[game.id] = result
-            store(result, for: game.id)
+            storeResult(result, for: game.id)
             return result
         }
 
@@ -414,7 +415,7 @@ final class CoverArtworkCache {
             let result = LoadedArtwork(image: nil, dominantColor: fallback)
             // [Muse 2026-12-11] 原文：memory[game.id] = result；原因：改走统一入库，超限淘汰。
             // memory[game.id] = result
-            store(result, for: game.id)
+            storeResult(result, for: game.id)
             return result
         }
 
@@ -422,7 +423,7 @@ final class CoverArtworkCache {
         let result = LoadedArtwork(image: uiImage, dominantColor: extracted)
         // [Muse 2026-12-11] 原文：memory[game.id] = result；原因：改走统一入库，超限淘汰。
         // memory[game.id] = result
-        store(result, for: game.id)
+        storeResult(result, for: game.id)
         return result
     }
 
