@@ -530,7 +530,15 @@ struct LaunchDiagnosticsSheet: View {
                 }
             }
             .task {
+                // [Muse 2026-12-11] 0.2.7: live-refresh while the sheet is
+                // open so engine lines emitted after opening (ONS periodic
+                // audio stats, late startup lines) appear without reopening.
                 reloadLogAsync()
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    if Task.isCancelled { break }
+                    reloadLogAsync()
+                }
             }
         }
     }

@@ -152,6 +152,12 @@ struct Session {
     std::atomic<bool> audio_stopping{false};
     std::atomic<int> audio_callbacks_in_flight{0};
     std::atomic<bool> audio_queue_running{false};
+    std::atomic<bool> audio_primed{false};
+    std::atomic<uint64_t> audio_prime_silence_frames{0};
+    std::atomic<uint64_t> pump_runs{0};
+    std::atomic<uint64_t> pump_run_us_total{0};
+    std::atomic<uint64_t> pump_run_us_max{0};
+    std::atomic<uint64_t> pump_late_frames{0};
     std::atomic<uint64_t> audio_batches{0};
     std::atomic<uint64_t> audio_received_frames{0};
     std::atomic<uint64_t> audio_received_samples{0};
@@ -216,21 +222,34 @@ void ons_logf(uint32_t level, const char *event, const char *fmt, ...) {
 #ifdef LILAONS_HAVE_ONS
 constexpr uint32_t kAudioSampleRate = 44100;
 constexpr std::size_t kAudioRingFrames = 44100; // 1 second
-constexpr UInt32 kAudioBufferFrames = 2048;
-constexpr int kAudioBufferCount = 4;
+// [Muse 2026-12-11] 0.2.7 anti-stutter: smaller output chunks halve the
+// silence quantum on a partial buffer; priming keeps ~186 ms of headroom
+// before audible output starts (and after a drain) so producer jitter is
+// absorbed by the ring instead of becoming repeated audible gaps.
+constexpr UInt32 kAudioBufferFrames = 1024;
+constexpr int kAudioBufferCount = 6;
+constexpr std::size_t kAudioPrimeFrames = 8192;
+constexpr std::size_t kAudioReprimeFrames = 1024;
 
 std::string audio_stats_string(Session *s, const char *tag) {
     uint64_t samples = s->audio_received_samples.load();
     uint64_t nonzero = s->audio_nonzero_samples.load();
     double ratio = samples ? (100.0 * static_cast<double>(nonzero) /
                               static_cast<double>(samples)) : 0.0;
-    char buf[640];
+    std::size_t buffered = 0;
+    {
+        std::lock_guard<std::mutex> lk(s->audio_ring_mu);
+        buffered = s->audio_count;
+    }
+    char buf[900];
     std::snprintf(buf, sizeof(buf),
                   "SHINKI_EMU_ONS_AUDIO_STATS tag=%s batches=%llu "
                   "received_frames=%llu nonzero_ratio=%.2f%% peak=%llu "
                   "rendered_frames=%llu rendered_nonzero_samples=%llu "
                   "underrun_frames=%llu dropped_frames=%llu "
-                  "enqueue_errors=%llu queue_running=%d",
+                  "enqueue_errors=%llu queue_running=%d buffered_frames=%zu "
+                  "primed=%d prime_silence_frames=%llu pump_runs=%llu "
+                  "pump_avg_us=%llu pump_max_us=%llu pump_late_frames=%llu",
                   tag,
                   static_cast<unsigned long long>(s->audio_batches.load()),
                   static_cast<unsigned long long>(s->audio_received_frames.load()),
@@ -241,7 +260,17 @@ std::string audio_stats_string(Session *s, const char *tag) {
                   static_cast<unsigned long long>(s->audio_underrun_frames.load()),
                   static_cast<unsigned long long>(s->audio_dropped_frames.load()),
                   static_cast<unsigned long long>(s->audio_enqueue_errors.load()),
-                  s->audio_queue_running.load() ? 1 : 0);
+                  s->audio_queue_running.load() ? 1 : 0, buffered,
+                  s->audio_primed.load() ? 1 : 0,
+                  static_cast<unsigned long long>(
+                      s->audio_prime_silence_frames.load()),
+                  static_cast<unsigned long long>(s->pump_runs.load()),
+                  static_cast<unsigned long long>(
+                      s->pump_runs.load()
+                          ? s->pump_run_us_total.load() / s->pump_runs.load()
+                          : 0),
+                  static_cast<unsigned long long>(s->pump_run_us_max.load()),
+                  static_cast<unsigned long long>(s->pump_late_frames.load()));
     return buf;
 }
 
@@ -250,6 +279,7 @@ void audio_flush_ring(Session *s) {
     s->audio_read = 0;
     s->audio_write = 0;
     s->audio_count = 0;
+    s->audio_primed.store(false);
 }
 
 #if defined(__APPLE__)
@@ -272,9 +302,18 @@ void audio_queue_callback(void *user_data, AudioQueueRef queue,
     int16_t *out = static_cast<int16_t *>(buffer->mAudioData);
     std::size_t copied = 0;
     uint64_t rendered_nonzero = 0;
+    bool priming_silence = false;
     if (s && s->audio_accepting.load()) {
         std::lock_guard<std::mutex> lk(s->audio_ring_mu);
-        copied = std::min(frames, s->audio_count);
+        if (!s->audio_primed.load() &&
+            s->audio_count >= kAudioPrimeFrames) {
+            s->audio_primed.store(true);
+        }
+        if (!s->audio_primed.load()) {
+            priming_silence = true;
+        } else {
+            copied = std::min(frames, s->audio_count);
+        }
         for (std::size_t i = 0; i < copied; ++i) {
             std::size_t src = s->audio_read * 2;
             out[i * 2] = s->audio_ring[src];
@@ -284,10 +323,21 @@ void audio_queue_callback(void *user_data, AudioQueueRef queue,
             s->audio_read = (s->audio_read + 1) % kAudioRingFrames;
         }
         s->audio_count -= copied;
+        if (s->audio_primed.load() &&
+            s->audio_count < kAudioReprimeFrames) {
+            // Drain-to-reprime hysteresis: rebuild headroom in one
+            // deliberate silence stretch instead of stuttering through
+            // repeated partial buffers.
+            s->audio_primed.store(false);
+        }
     }
     if (copied < frames) {
         std::memset(out + copied * 2, 0, (frames - copied) * 2 * sizeof(int16_t));
-        if (s) s->audio_underrun_frames.fetch_add(frames - copied);
+        if (s && priming_silence) {
+            s->audio_prime_silence_frames.fetch_add(frames - copied);
+        } else if (s) {
+            s->audio_underrun_frames.fetch_add(frames - copied);
+        }
     }
     if (s) {
         s->audio_rendered_frames.fetch_add(frames);
@@ -324,6 +374,7 @@ bool audio_start(Session *s, const char *reason) {
         if (s->audio_ring.size() != kAudioRingFrames * 2)
             s->audio_ring.assign(kAudioRingFrames * 2, 0);
         s->audio_read = s->audio_write = s->audio_count = 0;
+        s->audio_primed.store(false);
     }
     AudioStreamBasicDescription fmt{};
     fmt.mSampleRate = kAudioSampleRate;
@@ -789,17 +840,45 @@ void run_engine(Session *s) {
         loaded = true;
         ons_logf(ShinkiEmuLOG_INFO, "load.ok",
                  "SHINKI_EMU_ONS_LOAD_OK engine_thread=started");
+        // [Muse 2026-12-11] 0.2.7 anti-stutter pacing. Each retro_run()
+        // yields exactly 735 audio frames, so audible output needs a true
+        // 60 calls/s. The old relative sleep_for(16ms-elapsed) accumulated
+        // timer overshoot: simulator stats showed ~56.7 batches/s and a
+        // continuously growing underrun counter (device: audible stutter).
+        // Sleep to an absolute 60 Hz deadline instead; one frame of
+        // overshoot is compensated by the next sleep. If we fall more
+        // than one period behind, drop the missed time rather than burst
+        // retro_run() calls (upstream would replay stale audio bytes).
+        constexpr auto kPumpPeriod = std::chrono::microseconds(16667);
+        auto next_deadline = std::chrono::steady_clock::now() + kPumpPeriod;
         while (!s->cancelled.load() && !s->engine_thread_done.load()) {
             if (s->paused.load()) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                next_deadline =
+                    std::chrono::steady_clock::now() + kPumpPeriod;
                 continue;
             }
             auto t0 = std::chrono::steady_clock::now();
             retro_run();
-            auto elapsed = std::chrono::steady_clock::now() - t0;
-            auto frame_budget = std::chrono::milliseconds(16);
-            if (elapsed < frame_budget)
-                std::this_thread::sleep_for(frame_budget - elapsed);
+            auto t1 = std::chrono::steady_clock::now();
+            uint64_t run_us = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0)
+                    .count());
+            s->pump_runs.fetch_add(1);
+            s->pump_run_us_total.fetch_add(run_us);
+            uint64_t old_max = s->pump_run_us_max.load();
+            while (run_us > old_max &&
+                   !s->pump_run_us_max.compare_exchange_weak(old_max,
+                                                             run_us)) {
+            }
+            if (t1 > next_deadline) s->pump_late_frames.fetch_add(1);
+            next_deadline += kPumpPeriod;
+            auto now = std::chrono::steady_clock::now();
+            if (next_deadline < now - kPumpPeriod) {
+                next_deadline = now + kPumpPeriod;
+            } else if (next_deadline > now) {
+                std::this_thread::sleep_until(next_deadline);
+            }
         }
     } catch (...) {
         // lilaons_exit() threw out of retro_load_game (error exit paths).

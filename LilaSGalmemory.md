@@ -576,3 +576,15 @@ DSH 在 D53–D56 一度认定「会话 2 的失败对象带陈旧 `debugWindowE
 - 回归（0.2.6 模拟器）：SELFTEST 六引擎 6/6 `dlopen=ok abi=true`（含 onscripter/LilaONS）；krkr A1 open OK、ip741=26；LOOP5 6 会话 ip741=156、FAILED/UnhandledExc/KRKR_FINISHED/startup_error/异常转储全 0、timers 恒 31、atexit=23、STOP evq=0。
 - IPA 0.2.6 (17)：`LilaSGal-0.2.6-unsigned.ipa`，89,423,165 字节，SHA-256 58e316080a89255606000aaf924212484ab500530d7855b54be1219ddf61c3ab；LilaONS 真机 arm64 带音频重编（仅导出 `_shinki_emu_query`，含 GPL/NOTICE/MODIFICATIONS），六引擎与主二进制均 arm64，包内版本 0.2.6/17、Bundle ID com.lilasgal.app，codesign --verify --strict --deep 通过（ad-hoc，侧载需重签）；旧包未动。
 - 仍待 Yi 真机确认：ONS 是否有声、横屏方向、存读档、重进、弹窗闪现是否消失。manifest ons commit 仍 PENDING（fork 未建）。
+
+### 15.18 ONS 音频卡顿修复 + 日志浮层可见 + IPA 0.2.7 (18)（2026-12-11 深夜，Muse 在 VM 上验证）
+
+- 起因：Yi 真机测 0.2.6，ONS 有声音但卡卡的，debug 日志界面上看不到。
+- 卡顿根因（量化）：生产节拍系统性低于 60Hz。0.2.6 证据每 300 批统计间隔约 5.28–5.40 秒，即约 56.7 批/秒；生产约 41,600 帧/秒 vs 消费 44,100 帧/秒，每秒缺约 2,500 帧，underrun 19,273→106,610 持续增长、dropped=0，环形缓冲反复抽干塞静音。旧节拍为相对睡眠 `sleep_for(16ms - elapsed)`，定时器过冲逐帧累积追不回来。
+- 音频修复（`engines/ons/shim/shinki_ons_shim.cpp`）：绝对 60Hz deadline（`sleep_until`，过冲由下一帧补偿）；落后超过一周期丢弃错过的时间、不突发补帧（上游 `SDL_libretro_ProduceAudio()` 忽略 `SDL_AudioStreamGet` 返回字节数恒送 735 帧，补帧会重播陈旧音频）；预缓冲攒满 8192 帧（约 186ms）才出声、跌破 1024 帧重新攒水位；AudioQueue 改 6×1024 帧。AUDIO_STATS 新增 buffered_frames/primed/prime_silence_frames/pump_runs/pump_avg_us/pump_max_us/pump_late_frames。
+- 日志可见修复：日志一直在 last_launch.log 与实时 feed，问题是 UI 日志卡片 phase 变 running 后立刻消失，ONS open() 立即返回、日志行还没到。改：running 后保留最近 6 行日志浮层 4 秒（不拦截触摸，krkr/ONS 同界面）；日志查看页打开期间每秒自动刷新。模拟器截图证据本地 `~/workspace/ons027-ev/shot-log3.png`（游戏运行中浮层日志行可见）。
+- 模拟器验证（真游戏《妹调教日记》约 2 分钟，证据 `~/workspace/ons027-ev/`）：每 300 批统计间隔恰 5.000 秒（60.0 批/秒）；batches=7200 时 nonzero_ratio=86.48%、peak=12800、underrun_frames=0（全程为 0，修复前同点约 106,610）、dropped=0、enqueue_errors=0、queue_running=1、buffered 约 8.2k–9.5k 帧。标题→对话→点击推进正常。模拟器听不到声音，真机听感待 Yi 确认。
+- 重进：同进程 stop+restart 第二会话 open OK、首帧 1024x768、音频队列新建统计 underrun=0，FAILED/CRASH 0。
+- 回归（0.2.7 模拟器）：SELFTEST 六引擎 6/6；krkr A1 open OK ip741=26；LOOP5 6 会话 ip741=156、FAILED/UnhandledExc/KRKR_FINISHED/startup_error/异常转储全 0、timers 恒 31、atexit=23、STOP evq=0。
+- IPA 0.2.7 (18)：`LilaSGal-0.2.7-unsigned.ipa`，89,430,540 字节，SHA-256 009ad16b6d5adbc731d88bd213c48e581c482f6ada08797677eaba8b705532de；六引擎与主二进制均 arm64，包内版本 0.2.7/18、Bundle ID com.lilasgal.app，codesign --verify --strict --deep 通过（ad-hoc，侧载需重签）；旧包未动。注：VM 重启后 Metal Toolchain 组件丢失，xcodebuild -downloadComponent MetalToolchain 重下后构建成功。
+- 仍待 Yi 真机确认：ONS 声音是否还卡、日志浮层是否可见、横屏/存读档/重进、krkr 弹窗闪现。manifest ons commit 仍 PENDING（fork 未建）。

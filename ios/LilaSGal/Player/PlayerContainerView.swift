@@ -243,6 +243,14 @@ struct PlayerContainerView: View {
     @State private var metalRenderer: MetalFrameRenderer?
     @State private var showInGameMenu = false
     @State private var showDiagnosticsLog = false
+    // [Muse 2026-12-11] 0.2.7: ONS open() returns immediately (engine
+    // loads on its own thread), so phase flips to .running before the
+    // [INFO][ons] lines arrive and the loading card (the only place the
+    // live log feed was shown) disappears -- Yi saw no debug logs for ONS
+    // while krkr's synchronous open kept the card up. Keep the recent-log
+    // overlay for a few seconds after .running so every engine's startup
+    // logs are visible the same way.
+    @State private var showStartupDiagnostics = false
     @State private var copiedDebugHint = false
     @State private var aspectFillMode = false
     @AppStorage("lilas.player.orientation") private var orientationPrefRaw: String = PlayerOrientationPreference.landscape.rawValue
@@ -382,6 +390,26 @@ struct PlayerContainerView: View {
                 liveEngineOverlay
                     .zIndex(50)
             }
+
+            if showStartupDiagnostics && !diagFeed.recentLines.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(diagFeed.recentLines.suffix(6).enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.system(size: 10, weight: .regular, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.88))
+                            .lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: 520, alignment: .leading)
+                .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.horizontal, 16)
+                .padding(.bottom, 54)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                .allowsHitTesting(false)
+                .zIndex(60)
+            }
         }
         .overlay(alignment: .topTrailing) {
             // Always-reachable Liquid Glass corner menu button (protected by TouchOverlayUIView.hitTest)
@@ -510,6 +538,13 @@ struct PlayerContainerView: View {
             #endif
             LaunchDiagnostics.log("[UI] session finished, returning to library")
             dismiss()
+        }
+        .onChange(of: shinkiSession.phase) { _, newPhase in
+            guard newPhase == .running else { return }
+            showStartupDiagnostics = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                showStartupDiagnostics = false
+            }
         }
         // [DSH-AUTO-MODAL 20261208] 提示类弹窗自动确认：真机与模拟器都生效，受「设置 → 游戏体验」开关控制；
         // 模拟器另可用 LILAS_SIM_AUTO_MODAL=1 强制打开（调试用）。
