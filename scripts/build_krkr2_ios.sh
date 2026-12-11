@@ -4246,6 +4246,122 @@ grep -q 'DSH-PATCH-73' "${SRC_DIR}/cpp/core/tjs2/tjsObject.cpp" || { echo "::err
 grep -q 'catch(const eTJS &)' "${SRC_DIR}/cpp/core/tjs2/tjsObject.cpp" || { echo "::error::[DSH-PATCH-73] eTJS catch missing" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-73 (finalizer exception guard)"
 
+# [DSH-PATCH-76 20261211] never run a dead session's script finalizer;
+#   TJSGetExceptionObject must not deref a null global
+# [Muse 2026-12-11] 真机闪退（Yi 2026-12-11 16:03，iPhone，《天使纷扰》0.2.3）：
+#   两种退出方式（宿主菜单 stop / 游戏内退出后返回游戏库）再进都 SIGSEGV。
+#   栈：TJSGetExceptionObject <- ExecuteCodeInTryBlock <- ... <-
+#   tTJSCustomObject::Finalize <- Invalidate <- tTJSNI_BaseMenuItem::Invalidate
+#   （嵌套）<- BeforeDestruction <- Release <- WindowMenuProperty::PropGet
+#   （新一局建菜单读 Window.menu 时释放旧菜单树）。
+# 机制（读源码确认）：
+#   1. 旧会话 KAGMenuItem 的脚本 finalize 属于已死的 TJS 实例，Global 已在
+#      stop 时释放，`global %1` 为 null，读 MenuItem 抛 eTJS。#73 的 catch
+#      只能接住抛出来的异常；但若抛错点在 try 块内且带异常变量
+#      （exobjreg != 0），ExecuteCodeInTryBlock 先调 TJSGetExceptionObject
+#      构造 Exception 对象——它 `global = tjs->GetGlobalNoAddRef()` 后无
+#      空检查直接 `global->PropGet(...)`，死会话 global==nullptr 直接段错误，
+#      catch 根本来不及。模拟器 CafeStella 的 finalize 帧没有带异常变量的
+#      try 块，所以 237~1185 次都只抛 C++ 异常被 #73 接住、LOOP5 通过；
+#      《天使纷扰》的 finalize 路径有 try 块，真机就崩在构造异常对象里。
+#   2. 对象本身没有 owner TJS 指针；finalize 成员是闭包，其 Object 是
+#      tTJSInterCodeContext，GetBlock()->GetTJS()->GetGlobalNoAddRef()
+#      为 null 即死会话。类实例化时 ExecuteAsFunction(dsp) 把方法赋为
+#      实例成员，所以 Find(finalize_name) 能定位该闭包。
+# 修复（两处，互为双保险）：
+#   A. tTJSCustomObject::Finalize()：finalize 闭包属于死会话时直接跳过脚本
+#      finalize，只跑原生 Invalidate/DeleteAllMembers。死会话 finalizer
+#      本来什么都做不了（global 为 null），跳过不丢语义，还消掉成百上千条
+#      异常转储。原生 finalize（闭包不是 InterCodeContext）不受影响。
+#   B. TJSGetExceptionObject：global 为 null 时抛可捕获的
+#      eTJSError(TJSExceptionNotFound)（与原有 PropGet 失败路径一致），
+#      不再解引用空指针。覆盖其他死会话脚本执行路径（如事件派发）。
+#   #73 的 catch 保留。
+# Rollback: delete this block (the build re-applies from a clean checkout) and rebuild.
+# Verification: simulator LOOP5 6/6 with finalize exception dumps gone or
+#   near-zero in session 2+ (was ~237+ per session); device re-test by Yi.
+python3 - "${SRC_DIR}/cpp/core/tjs2/tjsObject.cpp" "${SRC_DIR}/cpp/core/tjs2/tjsError.cpp" << 'PY_DSH76'
+import pathlib, sys
+p_obj = pathlib.Path(sys.argv[1])
+p_err = pathlib.Path(sys.argv[2])
+t = p_obj.read_text(encoding="utf-8")
+e = p_err.read_text(encoding="utf-8")
+if "DSH-PATCH-76" in t or "DSH-PATCH-76" in e:
+    if "dshDeadSessionFinalizer" not in t or "DSH-PATCH-76" not in e:
+        raise SystemExit("DSH-PATCH-76 present but incomplete (stale/partial patch?)")
+    print("dead-session finalizer guard already present (anchor verified)")
+    raise SystemExit(0)
+
+# --- A. tjsObject.cpp: include + Finalize guard ---
+inc_anchor = '#include "tjsDebug.h"'
+if t.count(inc_anchor) != 1:
+    raise SystemExit("include anchor count=%d" % t.count(inc_anchor))
+t = t.replace(inc_anchor, inc_anchor + '\n#include "tjsScriptBlock.h" // [DSH-PATCH-76] tTJSInterCodeContext/tTJSScriptBlock/tTJS for dead-session check', 1)
+
+anchor = """    void tTJSCustomObject::Finalize() {
+        // call this object's "finalize"
+        if(CallFinalize) {"""
+if t.count(anchor) != 1:
+    raise SystemExit("Finalize anchor count=%d" % t.count(anchor))
+new = """    void tTJSCustomObject::Finalize() {
+        // call this object's "finalize"
+        // [DSH-PATCH-76] Skip the script finalizer when it belongs to a dead
+        // session: its TJS instance's global was released at stop(), so any
+        // `global` access yields null and the finalizer can only throw --
+        // and if that throw happens inside a try block, constructing the
+        // exception object dereferenced the null global and segfaulted on
+        // device (re-entry crash 2026-12-11). The dead finalizer cannot do
+        // anything meaningful anyway; native Invalidate/DeleteAllMembers
+        // below still run. DSH-PATCH-73's catch stays as a second defence.
+        bool dshDeadSessionFinalizer = false;
+        if(CallFinalize) {
+            tjs_uint32 *dshHint = finalize_name.GetHint();
+            if(tTJSSymbolData *dshData =
+                   Find(finalize_name.c_str(), dshHint)) {
+                // same access as the GetValue macro defined later in this file
+                tTJSVariant &dshVal = *((tTJSVariant *)(&(dshData->Value)));
+                if(dshVal.Type() == tvtObject) {
+                    iTJSDispatch2 *dshObj =
+                        dshVal.AsObjectClosureNoAddRef().Object;
+                    if(auto *dshCtx =
+                           dynamic_cast<tTJSInterCodeContext *>(dshObj)) {
+                        tTJSScriptBlock *dshBlock = dshCtx->GetBlock();
+                        tTJS *dshOwner =
+                            dshBlock ? dshBlock->GetTJS() : nullptr;
+                        if(!dshOwner || !dshOwner->GetGlobalNoAddRef())
+                            dshDeadSessionFinalizer = true;
+                    }
+                }
+            }
+        }
+        if(CallFinalize && !dshDeadSessionFinalizer) {"""
+t = t.replace(anchor, new, 1)
+p_obj.write_text(t, encoding="utf-8")
+
+# --- B. tjsError.cpp: null-global guard in TJSGetExceptionObject ---
+e_anchor = """        // retrieve class "Exception" from global
+        iTJSDispatch2 *global = tjs->GetGlobalNoAddRef();"""
+if e.count(e_anchor) != 1:
+    raise SystemExit("TJSGetExceptionObject anchor count=%d" % e.count(e_anchor))
+e_new = """        // retrieve class "Exception" from global
+        // [DSH-PATCH-76] original: iTJSDispatch2 *global = tjs->GetGlobalNoAddRef();
+        // A dead session's TJS instance has no global (released at stop);
+        // dereferencing it below segfaulted on device when a previous
+        // session's script finalizer threw inside a try block. Fail as a
+        // catchable TJS error instead (same as the PropGet failure path).
+        iTJSDispatch2 *global = tjs ? tjs->GetGlobalNoAddRef() : nullptr;
+        if(!global)
+            TJS_eTJSError(TJSExceptionNotFound);"""
+e = e.replace(e_anchor, e_new, 1)
+p_err.write_text(e, encoding="utf-8")
+print("[krkr2] Patched dead-session finalizer guard: DSH-PATCH-76")
+PY_DSH76
+grep -q 'DSH-PATCH-76' "${SRC_DIR}/cpp/core/tjs2/tjsObject.cpp" || { echo "::error::[DSH-PATCH-76] not applied to tjsObject.cpp" >&2; exit 1; }
+grep -q 'dshDeadSessionFinalizer' "${SRC_DIR}/cpp/core/tjs2/tjsObject.cpp" || { echo "::error::[DSH-PATCH-76] Finalize guard missing" >&2; exit 1; }
+grep -q 'DSH-PATCH-76' "${SRC_DIR}/cpp/core/tjs2/tjsError.cpp" || { echo "::error::[DSH-PATCH-76] not applied to tjsError.cpp" >&2; exit 1; }
+grep -q 'tjs ? tjs->GetGlobalNoAddRef() : nullptr' "${SRC_DIR}/cpp/core/tjs2/tjsError.cpp" || { echo "::error::[DSH-PATCH-76] null-global guard missing" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-76 (dead-session finalizer guard)"
+
 # [DSH-PATCH-74 20261211] lifecycle probe: cross-session survivor snapshot (diagnostic only)
 # Why: LOOP5 fails from session 5 with `Accessing to nullptr object` (trace=event).
 # The audit says the framework image is never really unloaded (it carries ObjC

@@ -496,6 +496,21 @@ struct PlayerContainerView: View {
             }
         }
         #endif
+        // [Muse 2026-12-11] 游戏内干净退出（引擎 SESSION_FINISHED / 打开被取消 /
+        // stop 完成，phase 变 .finished）直接返回游戏库主页，不再停在「游戏已结束」
+        // 卡片等用户点按钮——这是 Yi 真机测试时明确的预期。异常仍走 .failed 卡片。
+        // dismiss 后 onDisappear 里 phase 不是 .running，不会保活，会走 stop() 收尾，
+        // 与原来点卡片按钮的路径一致。卡片保留作兜底。
+        .onChange(of: shinkiSession.phase) { _, newPhase in
+            guard newPhase == .finished else { return }
+            #if targetEnvironment(simulator)
+            // SIM-LOOP 测试的 stop() 也会把 phase 置 .finished，但那是要在同一
+            // 页面自动重启，不能 dismiss，否则连续重进测试会被打断。
+            if ProcessInfo.processInfo.environment["LILAS_SIM_REOPEN_LOOP"] != nil { return }
+            #endif
+            LaunchDiagnostics.log("[UI] session finished, returning to library")
+            dismiss()
+        }
         // [DSH-AUTO-MODAL 20261208] 提示类弹窗自动确认：真机与模拟器都生效，受「设置 → 游戏体验」开关控制；
         // 模拟器另可用 LILAS_SIM_AUTO_MODAL=1 强制打开（调试用）。
         .onChange(of: shinkiSession.activeModal?.id) { _, _ in
