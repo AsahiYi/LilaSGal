@@ -200,7 +200,7 @@ struct CDJewelCaseView: View {
                 let caseShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
                 ZStack(alignment: .leading) {
                     caseShape
-                        .fill(colorScheme == .dark ? Color.white.opacity(0.07) : Color.white.opacity(0.55))
+                        .fill(colorScheme == .dark ? Color.white.opacity(0.07) : Color.white.opacity(0.16))
                     // 书脊
                     HStack(spacing: 0) {
                         Rectangle()
@@ -315,7 +315,7 @@ struct CDTurntableView: View {
                 tonearm
                     .offset(x: 118, y: -96)
             }
-            .frame(height: 292)
+            .frame(height: 278)
             .padding(.horizontal, 18)
             .onAppear { spin = true }
             .onChange(of: game.id) { _, _ in
@@ -370,7 +370,7 @@ struct CDTurntableView: View {
                 }
             }
         }
-        .padding(.top, 108) // 让开导航栏+搜索框（原型值，真机再调）
+        .padding(.top, 96) // 让开导航栏+搜索框（原型值，真机再调）
     }
 
     private var tonearm: some View {

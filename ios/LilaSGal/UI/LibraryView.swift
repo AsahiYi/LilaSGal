@@ -331,7 +331,7 @@ struct LibraryView: View {
             }
         }
         .tabViewStyle(.page(indexDisplayMode: .never)) // [Muse 2026-12-11] 分页点会压住播放钮，隐藏
-        .frame(height: 478)
+        .frame(height: 512)
     }
 
     /// 下方 CD 架：jewel case 网格；点盒选中滑出盘面，下方出现明确的启动/详情玻璃按钮。
