@@ -1083,16 +1083,16 @@ private struct CDShelfCell: View {
         .contextMenu {
             Button(action: onPlay) { Label("启动游戏", systemImage: "play.fill") }
             Button(action: onDetail) { Label("详情与汉化设置", systemImage: "slider.horizontal.3") }
-            Button { Task { await store.fetchOnlineCover(for: game) } } label {
+            Button { Task { await store.fetchOnlineCover(for: game) } } label: {
                 Label("在线匹配封面", systemImage: "photo.badge.arrow.down")
             }
-            Button { store.backupSaves(for: game) } label {
+            Button { store.backupSaves(for: game) } label: {
                 Label("备份存档快照", systemImage: "externaldrive.badge.plus")
             }
             Divider()
             Button(role: .destructive) {
                 store.removeGame(game, deleteManagedFiles: false)
-            } label { Label("仅从列表移除", systemImage: "trash") }
+            } label: { Label("仅从列表移除", systemImage: "trash") }
         }
         .task(id: "\(game.id)-\(game.coverRelPath)-\(game.customCoverFileName ?? "")-\(store.coverRevision)") {
             artwork = await CoverArtworkCache.shared.load(for: game, store: store)
