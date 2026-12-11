@@ -12,7 +12,7 @@
 #   - Phase 0-4 REAL and verified on macOS VM: simulator x86_64 and device
 #     arm64 LilaONS.framework both build; shim is the libretro frontend
 #     (retro_run pump, XRGB8888=BGRA8 frames, Touch pointer input, audio
-#     null sink phase 1). Synthetic GBK game + real NScripter game smoke
+#     AudioQueue 44100Hz s16 stereo sink + diagnostics logs). Synthetic GBK game + real NScripter game smoke
 #     passed on simulator (frame/text/click/clean end/re-entry).
 #   - Upstream patches are applied to the staged source copy by this
 #     script (anchor-checked, idempotent); list in engines/ons/MODIFICATIONS.md.
@@ -149,8 +149,7 @@ echo "[ons] Staged shim + ABI header + GPL files into ${SRC_DIR}/shinki/"
 # SDL_libretro.c + deps 子模块（SDL/SDL_image/SDL_mixer/SDL_ttf/bzip2/lua
 # 全部静态编入，不链接系统 SDL），引擎入口用 engines/ons/shim/
 # lilaons_engine_entry.cpp 的 lilaons_run_engine() 替代 onscripter_main.cpp。
-# 帧/输入与 shim 的接线（lilaons_host.h）尚未完成：编出 framework 只证明
-# 链接与 ABI 导出，不证明能玩；manifest enabled 保持 false 直到冒烟通过。
+# 帧/输入/音频与 shim 的接线已完成并经模拟器冒烟；manifest enabled=true。
 # 依赖门槛不满足就 exit 2 并列明缺什么，绝不假装成功。
 # ---------------------------------------------------------------------------
 if [[ "$(uname -s)" != "Darwin" ]]; then

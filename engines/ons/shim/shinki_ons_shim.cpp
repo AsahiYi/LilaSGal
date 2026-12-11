@@ -21,6 +21,7 @@
 #include "shinki_ons_shim.h"
 #include "lilaons_host.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -37,6 +38,9 @@
 #include <vector>
 
 #ifdef LILAONS_HAVE_ONS
+#if defined(__APPLE__)
+#include <AudioToolbox/AudioToolbox.h>
+#endif
 // Upstream libretro core API (src/onsyuri_libretro/libretro.h). The shim
 // is the frontend: it owns the callbacks and the retro_run() pump thread.
 #include "libretro.h"
@@ -132,6 +136,35 @@ struct Session {
 #ifdef LILAONS_HAVE_ONS
     retro_keyboard_event_t keyboard_cb = nullptr;
 #endif
+
+    // [Muse 2026-12-11] ONS audio output + diagnostics counters. The
+    // upstream SDL_mixer/SDL_libretro path already mixes BGM/voice/SE to
+    // 44100 Hz int16 interleaved stereo; the shim only has to play it.
+    std::atomic<bool> first_frame_logged{false};
+    std::atomic<bool> first_input_logged{false};
+    std::mutex audio_mu;       // queue lifecycle (start/pause/resume/stop)
+    std::mutex audio_ring_mu;  // producer (frontend) vs AudioQueue callback
+    std::vector<int16_t> audio_ring; // interleaved stereo samples
+    std::size_t audio_read = 0;      // frame index
+    std::size_t audio_write = 0;     // frame index
+    std::size_t audio_count = 0;     // frames currently buffered
+    std::atomic<bool> audio_accepting{false};
+    std::atomic<bool> audio_stopping{false};
+    std::atomic<int> audio_callbacks_in_flight{0};
+    std::atomic<bool> audio_queue_running{false};
+    std::atomic<uint64_t> audio_batches{0};
+    std::atomic<uint64_t> audio_received_frames{0};
+    std::atomic<uint64_t> audio_received_samples{0};
+    std::atomic<uint64_t> audio_nonzero_samples{0};
+    std::atomic<uint64_t> audio_peak{0};
+    std::atomic<uint64_t> audio_rendered_frames{0};
+    std::atomic<uint64_t> audio_rendered_nonzero_samples{0};
+    std::atomic<uint64_t> audio_underrun_frames{0};
+    std::atomic<uint64_t> audio_dropped_frames{0};
+    std::atomic<uint64_t> audio_enqueue_errors{0};
+#if defined(LILAONS_HAVE_ONS) && defined(__APPLE__)
+    AudioQueueRef audio_queue = nullptr;
+#endif
 };
 
 // One live session per process: upstream keeps a global `ONScripter ons;`
@@ -157,6 +190,301 @@ void init_format_bytes() {
 // Engine thread (step 2/3 wiring point)
 // ---------------------------------------------------------------------------
 
+// [Muse 2026-12-11] ONS diagnostics through the same Shinki sink krkr
+// uses, so lines land in the host last_launch.log as [INFO][ons] ....
+// The SHINKI_EMU_ONS_ prefix also marks them important to the host sink.
+void emit_ons_log(uint32_t level, const char *event, const std::string &message) {
+    const ShinkiEmuDiagnostics *diag = g_diagnostics;
+    if (!diag || !diag->emit) return;
+    ShinkiEmuLogRecord rec{};
+    rec.level = level;
+    rec.target = bytes_of("ons");
+    rec.event = bytes_of(event ? event : "");
+    rec.message = bytes_of(message.c_str());
+    diag->emit(diag->context, &rec);
+}
+
+void ons_logf(uint32_t level, const char *event, const char *fmt, ...) {
+    char buf[1024];
+    va_list va;
+    va_start(va, fmt);
+    std::vsnprintf(buf, sizeof(buf), fmt, va);
+    va_end(va);
+    emit_ons_log(level, event, buf);
+}
+
+#ifdef LILAONS_HAVE_ONS
+constexpr uint32_t kAudioSampleRate = 44100;
+constexpr std::size_t kAudioRingFrames = 44100; // 1 second
+constexpr UInt32 kAudioBufferFrames = 2048;
+constexpr int kAudioBufferCount = 4;
+
+std::string audio_stats_string(Session *s, const char *tag) {
+    uint64_t samples = s->audio_received_samples.load();
+    uint64_t nonzero = s->audio_nonzero_samples.load();
+    double ratio = samples ? (100.0 * static_cast<double>(nonzero) /
+                              static_cast<double>(samples)) : 0.0;
+    char buf[640];
+    std::snprintf(buf, sizeof(buf),
+                  "SHINKI_EMU_ONS_AUDIO_STATS tag=%s batches=%llu "
+                  "received_frames=%llu nonzero_ratio=%.2f%% peak=%llu "
+                  "rendered_frames=%llu rendered_nonzero_samples=%llu "
+                  "underrun_frames=%llu dropped_frames=%llu "
+                  "enqueue_errors=%llu queue_running=%d",
+                  tag,
+                  static_cast<unsigned long long>(s->audio_batches.load()),
+                  static_cast<unsigned long long>(s->audio_received_frames.load()),
+                  ratio,
+                  static_cast<unsigned long long>(s->audio_peak.load()),
+                  static_cast<unsigned long long>(s->audio_rendered_frames.load()),
+                  static_cast<unsigned long long>(s->audio_rendered_nonzero_samples.load()),
+                  static_cast<unsigned long long>(s->audio_underrun_frames.load()),
+                  static_cast<unsigned long long>(s->audio_dropped_frames.load()),
+                  static_cast<unsigned long long>(s->audio_enqueue_errors.load()),
+                  s->audio_queue_running.load() ? 1 : 0);
+    return buf;
+}
+
+void audio_flush_ring(Session *s) {
+    std::lock_guard<std::mutex> lk(s->audio_ring_mu);
+    s->audio_read = 0;
+    s->audio_write = 0;
+    s->audio_count = 0;
+}
+
+#if defined(__APPLE__)
+void audio_queue_callback(void *user_data, AudioQueueRef queue,
+                          AudioQueueBufferRef buffer) {
+    Session *s = static_cast<Session *>(user_data);
+    // [Muse 2026-12-11] AudioQueueStop returns every queued buffer through
+    // this callback; those returns must not be counted as rendered audio
+    // nor re-enqueued (enqueue on a stopped queue errors). audio_stop()
+    // sets audio_stopping before stopping and waits for in-flight
+    // callbacks, so the Session cannot be freed under a live callback.
+    struct CallbackGuard {
+        Session *s;
+        ~CallbackGuard() { if (s) s->audio_callbacks_in_flight.fetch_sub(1); }
+    };
+    if (s) s->audio_callbacks_in_flight.fetch_add(1);
+    CallbackGuard guard{s};
+    if (s && s->audio_stopping.load()) return;
+    const std::size_t frames = kAudioBufferFrames;
+    int16_t *out = static_cast<int16_t *>(buffer->mAudioData);
+    std::size_t copied = 0;
+    uint64_t rendered_nonzero = 0;
+    if (s && s->audio_accepting.load()) {
+        std::lock_guard<std::mutex> lk(s->audio_ring_mu);
+        copied = std::min(frames, s->audio_count);
+        for (std::size_t i = 0; i < copied; ++i) {
+            std::size_t src = s->audio_read * 2;
+            out[i * 2] = s->audio_ring[src];
+            out[i * 2 + 1] = s->audio_ring[src + 1];
+            if (out[i * 2] != 0) ++rendered_nonzero;
+            if (out[i * 2 + 1] != 0) ++rendered_nonzero;
+            s->audio_read = (s->audio_read + 1) % kAudioRingFrames;
+        }
+        s->audio_count -= copied;
+    }
+    if (copied < frames) {
+        std::memset(out + copied * 2, 0, (frames - copied) * 2 * sizeof(int16_t));
+        if (s) s->audio_underrun_frames.fetch_add(frames - copied);
+    }
+    if (s) {
+        s->audio_rendered_frames.fetch_add(frames);
+        s->audio_rendered_nonzero_samples.fetch_add(rendered_nonzero);
+    }
+    buffer->mAudioDataByteSize =
+        static_cast<UInt32>(frames * 2 * sizeof(int16_t));
+    if (s && s->audio_stopping.load()) return;
+    OSStatus status = AudioQueueEnqueueBuffer(queue, buffer, 0, nullptr);
+    if (status != noErr && s) {
+        s->audio_enqueue_errors.fetch_add(1);
+        s->audio_queue_running.store(false);
+    }
+}
+#endif
+
+bool audio_start(Session *s, const char *reason) {
+    std::lock_guard<std::mutex> lk(s->audio_mu);
+    s->audio_stopping.store(false);
+#if defined(__APPLE__)
+    if (s->audio_queue) {
+        if (s->paused.load()) return true;
+        OSStatus status = AudioQueueStart(s->audio_queue, nullptr);
+        s->audio_queue_running.store(status == noErr);
+        ons_logf(status == noErr ? ShinkiEmuLOG_INFO : ShinkiEmuLOG_ERROR,
+                 "audio.start",
+                 "SHINKI_EMU_ONS_AUDIO_START reason=%s reused=1 status=%d "
+                 "rate=%u channels=2 format=s16le",
+                 reason, static_cast<int>(status), kAudioSampleRate);
+        return status == noErr;
+    }
+    {
+        std::lock_guard<std::mutex> ring_lk(s->audio_ring_mu);
+        if (s->audio_ring.size() != kAudioRingFrames * 2)
+            s->audio_ring.assign(kAudioRingFrames * 2, 0);
+        s->audio_read = s->audio_write = s->audio_count = 0;
+    }
+    AudioStreamBasicDescription fmt{};
+    fmt.mSampleRate = kAudioSampleRate;
+    fmt.mFormatID = kAudioFormatLinearPCM;
+    fmt.mFormatFlags = kLinearPCMFormatFlagIsSignedInteger |
+                       kLinearPCMFormatFlagIsPacked;
+    fmt.mBytesPerPacket = 4;
+    fmt.mFramesPerPacket = 1;
+    fmt.mBytesPerFrame = 4;
+    fmt.mChannelsPerFrame = 2;
+    fmt.mBitsPerChannel = 16;
+    AudioQueueRef queue = nullptr;
+    OSStatus status = AudioQueueNewOutput(
+        &fmt, audio_queue_callback, s, nullptr, nullptr, 0, &queue);
+    if (status != noErr || !queue) {
+        ons_logf(ShinkiEmuLOG_ERROR, "audio.start",
+                 "SHINKI_EMU_ONS_AUDIO_START_FAILED reason=%s status=%d",
+                 reason, static_cast<int>(status));
+        return false;
+    }
+    s->audio_queue = queue;
+    s->audio_accepting.store(true);
+    for (int i = 0; i < kAudioBufferCount; ++i) {
+        AudioQueueBufferRef buffer = nullptr;
+        status = AudioQueueAllocateBuffer(
+            queue, kAudioBufferFrames * 4, &buffer);
+        if (status != noErr || !buffer) break;
+        std::memset(buffer->mAudioData, 0, kAudioBufferFrames * 4);
+        buffer->mAudioDataByteSize = kAudioBufferFrames * 4;
+        status = AudioQueueEnqueueBuffer(queue, buffer, 0, nullptr);
+        if (status != noErr) break;
+    }
+    if (status == noErr && !s->paused.load())
+        status = AudioQueueStart(queue, nullptr);
+    s->audio_queue_running.store(status == noErr && !s->paused.load());
+    ons_logf(status == noErr ? ShinkiEmuLOG_INFO : ShinkiEmuLOG_ERROR,
+             "audio.start",
+             "SHINKI_EMU_ONS_AUDIO_START reason=%s reused=0 status=%d "
+             "rate=%u channels=2 format=s16le buffers=%d buffer_frames=%u",
+             reason, static_cast<int>(status), kAudioSampleRate,
+             kAudioBufferCount, kAudioBufferFrames);
+    if (status != noErr) {
+        s->audio_accepting.store(false);
+        s->audio_stopping.store(true);
+        AudioQueueDispose(queue, true);
+        s->audio_queue = nullptr;
+        return false;
+    }
+    return true;
+#else
+    (void)reason;
+    return false;
+#endif
+}
+
+void audio_pause(Session *s) {
+    std::lock_guard<std::mutex> lk(s->audio_mu);
+#if defined(__APPLE__)
+    if (s->audio_queue) {
+        OSStatus status = AudioQueuePause(s->audio_queue);
+        s->audio_queue_running.store(false);
+        audio_flush_ring(s);
+        ons_logf(ShinkiEmuLOG_INFO, "audio.pause",
+                 "SHINKI_EMU_ONS_AUDIO_PAUSE status=%d flushed=1",
+                 static_cast<int>(status));
+        return;
+    }
+#endif
+    audio_flush_ring(s);
+    ons_logf(ShinkiEmuLOG_INFO, "audio.pause",
+             "SHINKI_EMU_ONS_AUDIO_PAUSE status=0 flushed=1 queue=none");
+}
+
+void audio_stop(Session *s, const char *reason) {
+    {
+        std::lock_guard<std::mutex> lk(s->audio_mu);
+        s->audio_accepting.store(false);
+        s->audio_stopping.store(true);
+#if defined(__APPLE__)
+        if (s->audio_queue) {
+            AudioQueueStop(s->audio_queue, true);
+            AudioQueueDispose(s->audio_queue, true);
+            s->audio_queue = nullptr;
+        }
+        // Wait out any callback that was already running so it cannot
+        // touch the Session after core_close() frees it.
+        for (int i = 0; i < 1000 &&
+                        s->audio_callbacks_in_flight.load() > 0; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+#endif
+        s->audio_queue_running.store(false);
+        audio_flush_ring(s);
+    }
+    ons_logf(ShinkiEmuLOG_INFO, "audio.stop",
+             "SHINKI_EMU_ONS_AUDIO_STOP reason=%s flushed=1", reason);
+    emit_ons_log(ShinkiEmuLOG_INFO, "audio.stats",
+                 audio_stats_string(s, reason));
+}
+
+size_t audio_push(Session *s, const int16_t *data, size_t frames) {
+    if (!s || !data || frames == 0) return frames;
+    uint64_t batch = s->audio_batches.fetch_add(1) + 1;
+    uint64_t nonzero = 0;
+    uint64_t peak = 0;
+    for (std::size_t i = 0; i < frames * 2; ++i) {
+        int32_t v = data[i];
+        if (v != 0) ++nonzero;
+        uint64_t a = static_cast<uint64_t>(v < 0 ? -v : v);
+        if (a > peak) peak = a;
+    }
+    s->audio_received_frames.fetch_add(frames);
+    s->audio_received_samples.fetch_add(frames * 2);
+    s->audio_nonzero_samples.fetch_add(nonzero);
+    uint64_t old_peak = s->audio_peak.load();
+    while (peak > old_peak &&
+           !s->audio_peak.compare_exchange_weak(old_peak, peak)) {
+    }
+    if (batch == 1) {
+        ons_logf(ShinkiEmuLOG_INFO, "audio.first_batch",
+                 "SHINKI_EMU_ONS_AUDIO_FIRST_BATCH frames=%zu "
+                 "nonzero_samples=%llu peak=%llu",
+                 frames, static_cast<unsigned long long>(nonzero),
+                 static_cast<unsigned long long>(peak));
+    }
+    if (!s->audio_accepting.load() || s->paused.load() ||
+        s->cancelled.load()) {
+        s->audio_dropped_frames.fetch_add(frames);
+    } else {
+        std::lock_guard<std::mutex> lk(s->audio_ring_mu);
+        if (s->audio_ring.size() != kAudioRingFrames * 2)
+            s->audio_ring.assign(kAudioRingFrames * 2, 0);
+        std::size_t writable = frames;
+        const int16_t *src = data;
+        if (writable > kAudioRingFrames) {
+            std::size_t skip = writable - kAudioRingFrames;
+            s->audio_dropped_frames.fetch_add(skip);
+            src += skip * 2;
+            writable = kAudioRingFrames;
+        }
+        if (s->audio_count + writable > kAudioRingFrames) {
+            std::size_t drop = s->audio_count + writable - kAudioRingFrames;
+            s->audio_read = (s->audio_read + drop) % kAudioRingFrames;
+            s->audio_count -= drop;
+            s->audio_dropped_frames.fetch_add(drop);
+        }
+        for (std::size_t i = 0; i < writable; ++i) {
+            std::size_t dst = s->audio_write * 2;
+            s->audio_ring[dst] = src[i * 2];
+            s->audio_ring[dst + 1] = src[i * 2 + 1];
+            s->audio_write = (s->audio_write + 1) % kAudioRingFrames;
+        }
+        s->audio_count += writable;
+    }
+    if (batch % 300 == 0) {
+        emit_ons_log(ShinkiEmuLOG_INFO, "audio.stats",
+                     audio_stats_string(s, "periodic"));
+    }
+    return frames;
+}
+#endif // LILAONS_HAVE_ONS
+
 #ifdef LILAONS_HAVE_ONS
 // ---------------------------------------------------------------------------
 // libretro frontend callbacks. Single live session (g_session) is the only
@@ -165,8 +493,24 @@ void init_format_bytes() {
 // ---------------------------------------------------------------------------
 
 void frontend_log(enum retro_log_level level, const char *fmt, ...) {
-    (void)level;
+    // [Muse 2026-12-11] Mirror upstream libretro logs into the host
+    // diagnostics sink (last_launch.log), like krkr's [INFO][core] lines.
+    char msg[1024];
     va_list va;
+    va_start(va, fmt);
+    std::vsnprintf(msg, sizeof(msg), fmt, va);
+    va_end(va);
+    std::string clean(msg);
+    while (!clean.empty() &&
+           (clean.back() == '\n' || clean.back() == '\r'))
+        clean.pop_back();
+    if (!clean.empty()) {
+        uint32_t lvl = ShinkiEmuLOG_INFO;
+        if (level == RETRO_LOG_ERROR) lvl = ShinkiEmuLOG_ERROR;
+        else if (level == RETRO_LOG_WARN) lvl = ShinkiEmuLOG_WARN;
+        else if (level == RETRO_LOG_DEBUG) lvl = ShinkiEmuLOG_DEBUG;
+        emit_ons_log(lvl, "upstream", "SHINKI_EMU_ONS_UPSTREAM " + clean);
+    }
     va_start(va, fmt);
     std::vfprintf(stderr, fmt, va);
     va_end(va);
@@ -248,13 +592,19 @@ void frontend_video(const void *data, unsigned width, unsigned height,
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch())
             .count());
+    if (!s->first_frame_logged.exchange(true)) {
+        ons_logf(ShinkiEmuLOG_INFO, "video.first_frame",
+                 "SHINKI_EMU_ONS_FIRST_FRAME width=%u height=%u pitch=%zu "
+                 "generation=%llu",
+                 width, height, pitch,
+                 static_cast<unsigned long long>(s->generation));
+    }
 }
 
 size_t frontend_audio_batch(const int16_t *data, size_t frames) {
-    // Phase 1 null sink (docs/ONS-PLAN.md §7.4): audio is dropped, never
-    // faked. Returning `frames` tells the core everything was consumed.
-    (void)data;
-    return frames;
+    // [Muse 2026-12-11] Real AudioQueue sink (was phase 1 null sink):
+    // upstream already mixed to 44100 Hz s16 stereo; queue it for output.
+    return audio_push(g_session, data, frames);
 }
 
 unsigned winit_key_to_retrok(const char *key) {
@@ -362,6 +712,45 @@ void run_engine(Session *s) {
     // until the host cancels or the engine thread finishes (game `end`,
     // SDL_QUIT, or an exit() converted to an exception by lilaons_exit).
     bool loaded = false;
+    {
+        // Key-node inventory so last_launch.log shows what was opened,
+        // comparable to krkr's startup archive lines (bounded, no spam).
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        std::string script = "(none)";
+        std::string archives;
+        int archive_count = 0;
+        uint64_t archive_bytes = 0;
+        for (const auto &entry : fs::directory_iterator(s->game_path, ec)) {
+            if (ec) break;
+            std::string name = entry.path().filename().string();
+            std::string lower = name;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                           [](unsigned char c) { return std::tolower(c); });
+            if (lower == "0.txt" || lower == "00.txt" ||
+                lower == "nscript.dat" || lower == "nscr_sec.dat")
+                script = name;
+            if (lower.size() > 4 &&
+                (lower.compare(lower.size() - 4, 4, ".nsa") == 0 ||
+                 lower.compare(lower.size() - 4, 4, ".sar") == 0)) {
+                ++archive_count;
+                std::error_code sec;
+                archive_bytes += static_cast<uint64_t>(
+                    fs::file_size(entry.path(), sec));
+                if (archive_count <= 12) {
+                    if (!archives.empty()) archives += ",";
+                    archives += name;
+                }
+            }
+        }
+        ons_logf(ShinkiEmuLOG_INFO, "load.inventory",
+                 "SHINKI_EMU_ONS_LOAD game=%s script=%s archives=%d "
+                 "archive_bytes=%llu archive_names=%s",
+                 fs::path(s->game_path).filename().string().c_str(),
+                 script.c_str(), archive_count,
+                 static_cast<unsigned long long>(archive_bytes),
+                 archives.empty() ? "(none)" : archives.c_str());
+    }
     // Engine diagnostics go to stderr, unreachable in the host log on
     // iOS; redirect to TMPDIR/lilaons-stderr.log (append across sessions).
     if (const char *tmp = std::getenv("TMPDIR"); tmp && tmp[0]) {
@@ -380,17 +769,26 @@ void run_engine(Session *s) {
         retro_set_input_poll(frontend_input_poll);
         retro_set_input_state(frontend_input_state);
         retro_init();
+        ons_logf(ShinkiEmuLOG_INFO, "engine.init",
+                 "SHINKI_EMU_ONS_ENGINE_INIT retro_init=ok encoding=GBK "
+                 "mouse=Touch");
+        audio_start(s, "before_load");
         struct retro_game_info info;
         std::memset(&info, 0, sizeof(info));
         info.path = s->game_path.c_str();
         if (!retro_load_game(&info)) {
+            ons_logf(ShinkiEmuLOG_ERROR, "load.failed",
+                     "SHINKI_EMU_ONS_LOAD_FAILED script/font check needed");
             set_error(&s->last_error, "lilaons.load_failed",
                       "ONScripter failed to load the game (script/font?)");
             s->state.store(ShinkiEmuSESSION_FAILED);
+            audio_stop(s, "load_failed");
             retro_deinit();
             return;
         }
         loaded = true;
+        ons_logf(ShinkiEmuLOG_INFO, "load.ok",
+                 "SHINKI_EMU_ONS_LOAD_OK engine_thread=started");
         while (!s->cancelled.load() && !s->engine_thread_done.load()) {
             if (s->paused.load()) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -412,6 +810,7 @@ void run_engine(Session *s) {
                           s->engine_exit_code.load());
             set_error(&s->last_error, "lilaons.load_failed", msg);
             s->state.store(ShinkiEmuSESSION_FAILED);
+            audio_stop(s, "load_exception");
             try { retro_deinit(); } catch (...) {}
             return;
         }
@@ -419,9 +818,18 @@ void run_engine(Session *s) {
     // Exactly one unload: pushes SDL_QUIT (engine endCommand -> exit(0) ->
     // lilaons_exit throw, caught in patched game_main) and joins the
     // engine thread. Safe when the engine already finished on its own.
+    ons_logf(ShinkiEmuLOG_INFO, "engine.unload",
+             "SHINKI_EMU_ONS_UNLOAD cancelled=%d engine_done=%d exit_code=%d",
+             s->cancelled.load() ? 1 : 0,
+             s->engine_thread_done.load() ? 1 : 0,
+             s->engine_exit_code.load());
     try { retro_unload_game(); } catch (...) {}
+    audio_stop(s, "unload");
     try { retro_deinit(); } catch (...) {}
     int code = s->engine_exit_code.load();
+    ons_logf(ShinkiEmuLOG_INFO, "engine.finished",
+             "SHINKI_EMU_ONS_FINISHED exit_code=%d cancelled=%d", code,
+             s->cancelled.load() ? 1 : 0);
     if (s->cancelled.load() || code == 0 || code == -999) {
         s->state.store(ShinkiEmuSESSION_FINISHED);
     } else {
@@ -452,6 +860,9 @@ ShinkiEmuStatus core_initialize(const ShinkiEmuDiagnostics *diag,
     // latest diagnostics sink. No IO, no workers here.
     g_diagnostics = diag;
     (void)err;
+    ons_logf(ShinkiEmuLOG_INFO, "initialize",
+             "SHINKI_EMU_ONS_INITIALIZE abi=%u audio=AudioQueue44100",
+             ShinkiEmuABI_VERSION);
     return ShinkiEmuOK;
 }
 
@@ -596,6 +1007,10 @@ ShinkiEmuStatus core_open(const ShinkiEmuOpenRequest *req,
     out->output_epoch = s->output_epoch;
     out->surface = s->surface;
     g_session = s;
+    ons_logf(ShinkiEmuLOG_INFO, "open",
+             "SHINKI_EMU_ONS_OPEN session_epoch=%llu game=%s",
+             static_cast<unsigned long long>(s->session_epoch),
+             std::filesystem::path(game_path).filename().string().c_str());
     // The engine thread starts now; in a skeleton build it immediately
     // reports FAILED with lilaons.not_linked (see run_engine). A failed
     // open leaves a null session per the ABI, so report that here too:
@@ -632,6 +1047,10 @@ ShinkiEmuStatus core_input(ShinkiEmuSession session,
         s->state.load() == ShinkiEmuSESSION_FINISHED) {
         set_error(err, "lilaons.invalid_state", "input: session is finished");
         return ShinkiEmuINVALID_STATE;
+    }
+    if (count > 0 && !s->first_input_logged.exchange(true)) {
+        ons_logf(ShinkiEmuLOG_INFO, "input.first",
+                 "SHINKI_EMU_ONS_FIRST_INPUT events=%zu", count);
     }
     std::lock_guard<std::mutex> lk(s->input_mu);
     for (std::size_t i = 0; i < count; ++i) {
@@ -692,10 +1111,20 @@ ShinkiEmuStatus core_control(ShinkiEmuSession session, uint32_t command,
         case ShinkiEmuCONTROL_PAUSE:
             s->paused.store(true);
             s->state.store(ShinkiEmuSESSION_PAUSED);
+#ifdef LILAONS_HAVE_ONS
+            audio_pause(s);
+#endif
+            ons_logf(ShinkiEmuLOG_INFO, "control.pause",
+                     "SHINKI_EMU_ONS_PAUSE");
             return ShinkiEmuOK;
         case ShinkiEmuCONTROL_RESUME:
             s->paused.store(false);
             s->state.store(ShinkiEmuSESSION_RUNNING);
+#ifdef LILAONS_HAVE_ONS
+            audio_start(s, "resume");
+#endif
+            ons_logf(ShinkiEmuLOG_INFO, "control.resume",
+                     "SHINKI_EMU_ONS_RESUME");
             return ShinkiEmuOK;
         case ShinkiEmuCONTROL_RETRY:
             // No restart support yet: upstream `ons` is a global and
@@ -788,6 +1217,8 @@ ShinkiEmuStatus core_close(ShinkiEmuSession session, ShinkiEmuError *err) {
     Session *s = static_cast<Session *>(session);
     // close consumes the handle on every outcome and returns only after
     // all workers and callbacks end (ABI header).
+    ons_logf(ShinkiEmuLOG_INFO, "close.start",
+             "SHINKI_EMU_ONS_CLOSE_START state=%u", s->state.load());
     s->cancelled.store(true);
     if (s->thread_started && s->engine_thread.joinable()) {
         s->engine_thread.join();
@@ -798,6 +1229,7 @@ ShinkiEmuStatus core_close(ShinkiEmuSession session, ShinkiEmuError *err) {
         if (g_session == s) g_session = nullptr;
     }
     delete s;
+    ons_logf(ShinkiEmuLOG_INFO, "close.ok", "SHINKI_EMU_ONS_CLOSE_OK");
     return ShinkiEmuOK;
 }
 

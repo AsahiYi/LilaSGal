@@ -107,3 +107,9 @@
   包内含 GPL-2.0/NOTICE/MODIFICATIONS）；合成 GBK 游戏画面/文字/点击推进/干净退出回库/
   同进程重进通过；真 NScripter 游戏标题画面、START、对话推进通过。音频未出声（null sink）。
 - 回滚：manifest ons.enabled=false 并移除 LilaONS.framework 即可，不影响其他引擎。
+
+### 2026-12-11 — ONS 音频输出 + 调试日志（0.2.6）
+- 作者：Muse
+- 音频：`frontend_audio_batch()` 不再丢弃上游已混好的 44100Hz s16 交织立体声；shim 内 1 秒环形缓冲（生产者 frontend 线程、消费者 AudioQueue 回调，互斥保护，溢出丢最旧帧）+ 4 个 2048 帧 AudioQueue buffer 输出；欠载填静音；pause 时 AudioQueuePause + flush，resume 重启，close/unload 时 stop/dispose + flush，重进新建队列。不改 Shinki ABI、不改 Swift 宿主（宿主 AVAudioSession 与 AudioToolbox/CoreAudio 链接此前已备好）。
+- 日志：shim 经 Shinki diagnostics sink 输出 `[INFO][ons] SHINKI_EMU_ONS_*` 到宿主 `last_launch.log`，覆盖 initialize/open、脚本与 .nsa/.sar 资源包清单、retro_init/load、首帧、首个输入、音频 start/首批/每 300 批统计（接收帧、非零占比、peak、渲染帧/非零采样、underrun/dropped/enqueue_errors、queue_running）、pause/resume、unload/finished/close；上游 libretro log 同步镜像为 `SHINKI_EMU_ONS_UPSTREAM`。周期统计约每 5 秒一行，不过量刷屏。
+- 验证与真机结论见 `LilaSGalmemory.md` §15.17；模拟器听不到声音，以统计数据证明链路，真机是否有声待 Yi 确认。

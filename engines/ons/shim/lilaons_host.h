@@ -83,17 +83,15 @@ int lilaons_sdl_present(void);
 void lilaons_sdl_shutdown(void);
 
 // ---------------------------------------------------------------------------
-// Audio: NULL SINK in phase 1 (explicit, not an oversight).
-// SDL_mixer calls from ONScripter land in the stub and are dropped:
-// Mix_OpenAudio succeeds, Mix_PlayChannel/Mix_HaltChannel are no-ops.
-// Rationale: audio needs a CoreAudio/AudioUnit sink plus BGM/voice
-// channel mapping; wiring it before the first frame renders would couple
-// the two riskiest parts. Step 2b adds lilaons_sdl_audio_push() here.
-// No audio function is declared in this header until that step.
+// Audio (0.2.6): upstream SDL_mixer/SDL_libretro already mixes BGM/voice/SE
+// to 44100 Hz int16 interleaved stereo. The libretro frontend callback in
+// shinki_ons_shim.cpp queues those batches into a ring buffer and plays
+// them through AudioQueue; no BGM/voice separation or host ABI change is
+// needed. Pause/close flush and stop the queue; underrun renders silence.
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// Minimal render path (phase 1: no audio, no input, no video).
+// Historical minimal render path notes (audio/input are wired in the shim).
 //   host open(game_path)
 //     -> shim spawns the engine thread
 //     -> engine thread: lilaons_run_engine(root, save_dir, "gbk")
@@ -110,7 +108,7 @@ void lilaons_sdl_shutdown(void);
 // Open questions for step 2 (do NOT guess — resolve against the fork):
 //   Q1. Exact SDL call inventory: generate from the undefined-symbol list
 //       at first link time (nm -u), not from memory. Expected families:
-//       window/renderer/texture, events, timer, audio (null sink), ttf,
+//       window/renderer/texture, events, timer, audio (AudioQueue sink), ttf,
 //       image, mixer — but the list is the linker's, not this header's.
 //   Q2. Readback cost: glReadPixels per frame at 800x600 RGBA8 is ~2MB;
 //       measure on device; if it is too slow, present every other frame

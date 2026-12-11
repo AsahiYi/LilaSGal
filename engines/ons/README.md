@@ -8,7 +8,7 @@
 > `engines/manifest.json` ons `enabled=true`、`reentrant=true`；
 > `Project-Shinkirou/LilaONS` fork 尚未建立，`ons.commit` 仍为 `PENDING`
 > （源码 = pin 上游 + 构建脚本补丁，见 MODIFICATIONS.md）。
-> 已知缺口：音频 null sink 无声音；真机横屏待验证。
+> 0.2.6 起音频已接 AudioQueue（44100Hz s16 立体声，模拟器以帧/非零采样统计验证）；真机是否有声待 Yi 确认，真机横屏待验证。
 
 ## 上游
 
@@ -44,7 +44,7 @@
 - 现行实现（2026-12-11 定版）：shim 作 libretro 前端，引擎线程跑
   `executeLabel()`，前端 ~60fps `retro_run()`；XRGB8888=BGRA8 直传宿主；
   Touch 绝对坐标输入。早期 GLES FBO 回读设计未采用。
-- 音频 phase 1 为 null sink（**无声音**，待接宿主音频）；视频未测。
+- 音频：上游 SDL_mixer 已混音，shim 以 1 秒环形缓冲 + AudioQueue 输出 44100Hz s16 立体声；pause/close flush/stop，欠载填静音。关键节点与周期音频统计经 Shinki diagnostics 进宿主 `last_launch.log`（`[INFO][ons] SHINKI_EMU_ONS_*`）；视频未测。
 - 同进程 stop+restart 重进已在模拟器验证，`reentrant=true`（真机待测）。
 - GPL 合规：只出独立 `LilaONS.framework`，绝不静态链进主二进制；
   framework 内附 `LICENSES/GPL-2.0.txt` + `NOTICE` + `MODIFICATIONS.md`；

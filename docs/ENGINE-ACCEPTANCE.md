@@ -35,11 +35,11 @@
 | **sena_rs**（SoftPAL） | ❓ | ❓ | ❓ | ❓ | ❓ | ❓ | ❓ | ❓ | **0 / 8** |
 
 > krkr2 依据（2026-12-11）：A1/A2 模拟器 CafeStella LOOP5 6/6 + Yi 真机《天使纷扰》两种退出重进；A3/A6 Yi 真机确认存档/对话正常；A8 模拟器 kill -9 后重进。A4 系统菜单、A5 OP 视频、A7 分辨率/缩放未测。详见 LilaSGalmemory.md §15.10–§15.16 与 docs/OPEN-ISSUE-KRKR2-REENTRY.md §7。
-> LilaONS 依据（2026-12-11）：模拟器合成 GBK 游戏 + 真游戏《妹调教日记》冒烟（标题画面、START、对话推进、同进程 stop+restart 重进）；真机横屏、存读档未测；**音频为 null sink、无声音**（已知缺口，不计入上表任何一格）。详见 LilaSGalmemory.md §15.15。
+> LilaONS 依据（2026-12-11）：模拟器合成 GBK 游戏 + 真游戏《妹调教日记》冒烟（标题画面、START、对话推进、同进程 stop+restart 重进）；真机横屏、存读档未测；0.2.6 起音频已接 shim 内环形缓冲 + AudioQueue（44100Hz s16 立体声），模拟器以接收/渲染帧数、非零采样占比、peak、queue_running 证明链路（不计入上表任何一格），**真机是否有声待 Yi 确认**；ONS 关键节点日志已进宿主 `last_launch.log`（`[INFO][ons] SHINKI_EMU_ONS_*`）。详见 LilaSGalmemory.md §15.15、§15.17。
 
 图例：✅ 通过 · ⚠️ 有条件通过（有兜底/有限制）· ❓ 未测 · ❌ 失败
 
-> 打包、签名、`dlopen`、ABI 导出（五引擎 `dlopen=ok abi=true`）**不计入**这八项——那是「能加载」，不是「能用」。
+> 打包、签名、`dlopen`、ABI 导出（六引擎 `dlopen=ok abi=true`，含 LilaONS，2026-12-11 0.2.6 自检实测）**不计入**这八项——那是「能加载」，不是「能用」。
 
 ## 2b. detector 识别证据（2026-12-11，不计入 A1–A8）
 
@@ -94,8 +94,7 @@ xcrun simctl io booted screenshot /tmp/shot.png                              # A
 
 | 优先 | 动作 | 目标 |
 |---|---|---|
-| P0 | Yi 真机一起测 0.2.5：ONS 横屏/对话/存读档/重进 + krkr 弹窗闪现 | ONS A1/A2/A3 真机确认 |
-| P0 | ONS 音频接宿主（null sink → 真出声） | 补已知缺口 |
+| P0 | Yi 真机测 0.2.6：ONS 是否有声/横屏/对话/存读档/重进 + krkr 弹窗闪现 | ONS A1/A2/A3 真机确认 + 音频真机结论 |
 | P1 | krkr2 A4/A5/A7 手测（系统菜单/OP 视频/分辨率） | 5/8 → 8/8 |
 | P1 | RealLive / AVG32 / UK2 各准备一个真游戏 | 三项 0/8 → 2/8 起 |
 | P1 | ethornell / rfvp / sena 各一个真游戏 | 同上 |

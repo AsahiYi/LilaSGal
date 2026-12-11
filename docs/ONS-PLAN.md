@@ -1,6 +1,6 @@
 # ONS（NScripter / ONScripter）接入方案 · 开工记录
 
-> 2026-12-10 · 作者：DSH（苏苏）· 状态：**已接通可玩（2026-12-11，见 §8）**；fork 未建、音频待接
+> 2026-12-10 · 作者：DSH（苏苏）· 状态：**已接通可玩（2026-12-11，见 §8）**；fork 未建、音频已接（0.2.6，真机待确认）
 > 本文件是 ONS 接入的第一步：把边界、许可证义务、技术路线和验收写死，避免后面边做边改口径。§1–§7 为历史记录，实施状态以 §8 为准。
 
 ---
@@ -218,5 +218,5 @@ ONS 是本项目**唯一有记录的 GPL 例外**（`docs/QK-ROADMAP.md` §1.1�
 - **架构**：shim 作 libretro 前端——上游 Onscripter-Yuri @c8d053c1 的 libretro 端口 + SDL_libretro 桩驱动 + deps 静态链接（无系统 SDL），不是 §7.4 设计的 GLES FBO 回读。引擎线程跑 `executeLabel()`，前端 ~60fps `retro_run()`；XRGB8888=BGRA8 直传宿主；Touch 绝对坐标输入。
 - **步骤对照**：步骤 0/2/3/4/5 完成（manifest、SDL 桩、shim、模拟器+真机 framework 打包、detector 测试）；步骤 6 部分完成（合成 GBK 游戏 + 真游戏《妹调教日记》模拟器冒烟：渲染/点击/文字/重进；A1/A2 模拟器级，见 docs/ENGINE-ACCEPTANCE.md）；步骤 1 一半（上游 pin、GPL/NOTICE/MODIFICATIONS 在 `engines/ons/`，**fork Project-Shinkirou/LilaONS 未建，manifest commit 仍 PENDING**，源码=pin 上游+构建脚本补丁，改动记录在 engines/ons/MODIFICATIONS.md）；步骤 7 一半（IPA 内附 GPL/NOTICE/MODIFICATIONS 已做，App「关于」页源码链接待 fork 建好后补）。
 - **manifest**：ons `enabled=true`、`reentrant=true`（模拟器同进程重进验证；真机待 Yi 测），0.2.5 (16) 已内置六引擎。
-- **已知缺口**：音频 null sink 无声音（待接宿主音频）；真机横屏方向待验证（模拟器竖屏画面旋转 90°）；存读档未测；视频未测。
-- **下一步**：Yi 真机一起测 0.2.5 → 接音频 → 有组织权限后建 fork 并 pin commit → 关于页 GPL 链接。
+- **已知缺口**：真机是否有声待 Yi 确认（模拟器已用接收/渲染帧数、非零采样占比、peak、queue_running 证明链路）；真机横屏方向待验证（模拟器竖屏画面旋转 90°）；存读档未测；视频未测。
+- **下一步**：Yi 真机测 0.2.6 音频/日志 → 有组织权限后建 fork 并 pin commit → 关于页 GPL 链接。

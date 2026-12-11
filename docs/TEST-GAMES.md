@@ -11,7 +11,7 @@
 |---|---|---|---|---|
 | CafeStella（星光咖啡馆与死神之蝶） | krkr2 | KR 官中 | 模拟器 A1/A2/A6（标题画面）/A8 已验证（2026-12-11 LOOP5 6/6、kill -9 重进）；A3/A4/A5/A7 未测 | LilaSGalmemory.md §15.10–§15.11、§15.15；早期证据包 `docs/evidence/2026-12-11-reentry/`（分支 `evidence/krkr2-reentry-20261211`，commit `08d3b0a`） |
 | 天使纷扰 | krkr2 | Yi 真机持有 | 真机 A1/A2/A3/A6 已验证（0.2.4 重进/存档/对话正常，2026-12-11 Yi 确认）；A4/A5/A7/A8 未测 | LilaSGalmemory.md §15.13–§15.14；真机日志定位 #76 |
-| 妹调教日记 | ONS（LilaONS） | Yi 电脑持有（0.txt + arc.nsa，约 710MB） | 模拟器冒烟 A1/A2（标题画面、START、对话推进、同进程重进，2026-12-11）；真机、存读档未测；ONS 无声音（已知缺口） | LilaSGalmemory.md §15.15；detector 识别 `onscripter` |
+| 妹调教日记 | ONS（LilaONS） | Yi 电脑持有（0.txt + arc.nsa，约 710MB） | 模拟器冒烟 A1/A2（标题画面、START、对话推进、同进程重进，2026-12-11）；0.2.6 音频链路模拟器统计验证（非零采样占比 57.38%、peak=12800、queue_running=1），真机是否有声待 Yi 确认；真机横屏、存读档未测 | LilaSGalmemory.md §15.15、§15.17；detector 识别 `onscripter` |
 
 ## 还缺的真游戏（待填项，全部未验证）
 

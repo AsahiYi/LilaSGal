@@ -565,3 +565,14 @@ DSH 在 D53–D56 一度认定「会话 2 的失败对象带陈旧 `debugWindowE
 - 版本：0.2.3 (14) → 0.2.4 (15) → 0.2.5 (16) 三包已交付；0.2.5（含六引擎）待 Yi 一起测 ONS + 弹窗闪现。
 - 后续待办：ONS 音频接宿主、ONS 真机横屏/存读档确认、krkr A4 菜单/A5 视频/A7 分辨率、#58 收窄、ShortCutInitialPadKeyMap ip=2 残留、其他引擎（siglus/ethornell/fvp/softpal）真游戏验收、LilaONS fork 建立后 pin commit。
 - 收尾自检（本地）：与远程 47c583c diff 0；cargo test -p lilas-core 35+1 全过；scripts/*.sh bash -n 全过；manifest JSON 合法，krkr/ons 字段与实际一致；project.yml 0.2.5 (16)。文档同步：OPEN-ISSUE 标已解决、TEST-GAMES 补两款真游戏、ENGINE-ACCEPTANCE 更新 krkr 5/8 与 ONS 模拟器冒烟、ONS-PLAN 与 engines/ons/README 更新实施状态。
+
+### 15.17 ONS 音频接通 + 调试日志补齐 + IPA 0.2.6 (17)（2026-12-11 晚，Muse 在 VM 上验证）
+
+- 起因：Yi 真机测 0.2.5，ONS 画面正常、没声音，并问 ONS 是否没加 debug（进游戏不像 krkr 有日志跳）。
+- 音频接法（shim 内完成，不改 Shinki ABI、不改 Swift）：上游 SDL_mixer 已把 BGM/语音/SE 混成 44100Hz s16 交织立体声，每 retro_run() 735 帧送 `frontend_audio_batch()`，此前 null sink 丢弃。现 shim 内 1 秒环形缓冲（frontend 线程生产、AudioQueue 回调消费，互斥保护，溢出丢最旧）+ AudioQueue 4×2048 帧输出；欠载填静音；pause 时 AudioQueuePause+flush、resume 重启、unload/close 时 stop/dispose+flush，重进新建队列。stop 时先置 stopping 标志，AudioQueueStop 退回的 buffer 不再 re-enqueue/不计渲染，并等在途回调结束再释放会话（修复 unload 时 enqueue_errors=4）。
+- 调试日志：shim 经 Shinki diagnostics sink 输出 `[INFO][ons] SHINKI_EMU_ONS_*` 进宿主 `last_launch.log`（与 krkr 同通道），覆盖 initialize/open、脚本与 .nsa/.sar 资源包清单（个数/总字节/名字）、retro_init/load、首帧、首个输入、音频 start/首批/每 300 批统计（约 5 秒一行：接收帧、非零占比、peak、渲染帧/非零采样、underrun/dropped/enqueue_errors、queue_running）、pause/resume、unload/finished/close；上游 libretro log 镜像为 `SHINKI_EMU_ONS_UPSTREAM`。
+- 模拟器验证（iPhone 17 模拟器，真游戏《妹调教日记》，证据本地 `~/workspace/ons-audio-ev/` 与 `~/workspace/ons-audio-loop-ev/`）：标题画面→START→对话推进文字正常；音频首批 735 帧，标题期静音（nonzero 0%），进对话后 batches=2100 时 received_frames=1543500、nonzero_ratio=57.38%、peak=12800、rendered_frames=1648640、rendered_nonzero_samples=1768531、dropped=0、enqueue_errors=0、queue_running=1。模拟器听不到声音，以上数据证明链路通；underrun 含启动静音填充与模拟器生产帧率低于实时，真机实际听感待 Yi 确认。
+- 重进：同进程 stop+restart 后第二会话 open OK、首帧 1024x768、音频队列新建并持续统计，FAILED/CRASH 0，unload 时 enqueue_errors=0。
+- 回归（0.2.6 模拟器）：SELFTEST 六引擎 6/6 `dlopen=ok abi=true`（含 onscripter/LilaONS）；krkr A1 open OK、ip741=26；LOOP5 6 会话 ip741=156、FAILED/UnhandledExc/KRKR_FINISHED/startup_error/异常转储全 0、timers 恒 31、atexit=23、STOP evq=0。
+- IPA 0.2.6 (17)：`LilaSGal-0.2.6-unsigned.ipa`，89,423,165 字节，SHA-256 58e316080a89255606000aaf924212484ab500530d7855b54be1219ddf61c3ab；LilaONS 真机 arm64 带音频重编（仅导出 `_shinki_emu_query`，含 GPL/NOTICE/MODIFICATIONS），六引擎与主二进制均 arm64，包内版本 0.2.6/17、Bundle ID com.lilasgal.app，codesign --verify --strict --deep 通过（ad-hoc，侧载需重签）；旧包未动。
+- 仍待 Yi 真机确认：ONS 是否有声、横屏方向、存读档、重进、弹窗闪现是否消失。manifest ons commit 仍 PENDING（fork 未建）。
