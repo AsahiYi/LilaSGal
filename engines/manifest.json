@@ -107,9 +107,10 @@
       "upstream_repo": "https://github.com/YuriSizuku/OnscripterYuri",
       "upstream_commit": "c8d053c1af1e80900974ee184d645b1bdf03bc74",
       "asset_name": "LilaONS-ios-arm64.tar.gz",
-      "enabled": false,
-      "reentrant": false,
-      "notes": "Upstream selected 2026-12-11: Onscripter-Yuri @ c8d053c1 (2026-11-21). Fork Project-Shinkirou/LilaONS not created yet, so commit stays PENDING. Skeleton (GPL text, NOTICE, MODIFICATIONS.md, ABI v3 shim) lives in engines/ons/; see docs/ONS-PLAN.md §7. 2026-12-11: ONS added to the in-app engine list (EngineRegistry, detector id 'onscripter'), shown as 开发中 until LilaONS.framework is actually built and bundled; enabled stays false."
+      "enabled": true,
+      "reentrant": true,
+      "notes": "Upstream Onscripter-Yuri @ c8d053c1 (2026-11-21), built as standalone LilaONS.framework via libretro frontend shim (engines/ons/shim). Fork Project-Shinkirou/LilaONS not created yet, so commit stays PENDING; source = pinned upstream + build-script patches recorded in engines/ons/MODIFICATIONS.md. Verified 2026-12-11 simulator: synthetic GBK game (frame+text+click advance+clean end to library) and real NScripter game (title screen, START, dialogue advance). Audio is a null sink in phase 1 (no sound output yet). Enabled for 0.2.5 (16).",
+      "reentrant_notes": "Verified 2026-12-11 simulator: REOPEN_LOOP stop()+restart in same process, 2nd session rendered frames, no crash. Real-device re-entry pending Yi test."
     }
   ]
 }

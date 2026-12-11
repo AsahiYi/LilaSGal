@@ -1,20 +1,22 @@
 // [Muse 2026-12-11] 新建，依据：docs/ONS-PLAN.md 步骤 3；接口逐字对照
 // ios/LilaSGal/Engine/shinki_emu_abi_v3.h（Shinki ABI v3）。
-// 状态：骨架，可在 Linux 上 g++ -fsyntax-only 单独语法检查；未定义
-// LILAONS_HAVE_ONS 时不链接任何上游符号（open 返回 CORE_ERROR）。
-// 上游接线点（均已在 2026-12-11 的上游检查中核实）：
-//   - 入口：src/onsyuri/onscripter_main.cpp，全局 `ONScripter ons;`，
-//     main() 依次调 ons.openScript() / ons.init() / ons.executeLabel()
-//     （阻塞主循环）。fork 需把这段改成库入口 lilaons_run_engine()
-//     （声明见下），跑在引擎线程里；不要在宿主线程调它。
-//   - 画面：ONScripter 经 SDL_Window + SDL_Texture + GlesRenderer
-//     （USE_GLES，renderer/gles_renderer.h）画到 GLES；CPU RGBA 帧靠桩层
-//     对离屏 FBO 做 glReadPixels 回读（见 lilaons_host.h 的最小渲染路径）。
-//   - 暂停：GlesRenderer 已有 pause()/resume()，CONTROL_PAUSE/RESUME 置
-//     标志位，由桩层的事件泵消费。
-//   - 视频：阶段 1 用上游已有的 ons.setVideoOff() 关闭（--no-video 同款）。
-//   - 单实例：上游全局 ons 决定了同进程只允许一个会话；reentrant=false。
-//     二次 open() 在 close() 前返回 INVALID_STATE（与 krkr2 的重入教训一致）。
+// [Muse 2026-12-11] 帧/输入接线完成：shim 扮演上游 libretro 端口的
+// frontend（src/onsyuri_libretro/libretro.cpp 已有完整的 SDL 桩驱动
+// SDL_libretro.c：引擎在自己的 SDL 线程跑 executeLabel()，frontend 每帧
+// 调 retro_run() 泵输入、经 video 回调拿 XRGB8888 帧缓冲）。因此不需要
+// 原设计的 GLES FBO + glReadPixels 回读：video 回调直接把帧拷进双缓冲
+// （XRGB8888 小端内存布局即 BGRA8，宿主支持 BGRA8 直通，零转换）。
+// 关键上游事实（2026-12-11 源码核实）：
+//   - endCommand() 与多条错误路径直接 exit()，会杀掉整个 App。构建时
+//     上游 C++ 以 -Dexit=lilaons_exit 编译，lilaons_exit 记录退出码后
+//     抛 C++ 异常；libretro.cpp 的 game_main 经构建脚本打补丁 catch
+//     全部异常并调 lilaons_note_engine_thread_done()（见 MODIFICATIONS.md）。
+//   - 字体：引擎读游戏目录下的 default.ttf（FONT_FILE），无 fontconfig
+//     回退时缺字体则文字画不出来；多数 ONS 游戏自带该文件。
+//   - 单实例：上游全局 ons 决定了同进程只允许一个会话；二次 open()
+//     在 close() 前返回 INVALID_STATE。close 后重开是否可靠以冒烟实测为准。
+// 未定义 LILAONS_HAVE_ONS 时不链接任何上游符号（open 返回 CORE_ERROR），
+// 可在 Linux 上 g++ -fsyntax-only 单独语法检查。
 
 #include "shinki_ons_shim.h"
 #include "lilaons_host.h"
@@ -22,8 +24,10 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <filesystem>
@@ -31,6 +35,13 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#ifdef LILAONS_HAVE_ONS
+// Upstream libretro core API (src/onsyuri_libretro/libretro.h). The shim
+// is the frontend: it owns the callbacks and the retro_run() pump thread.
+#include "libretro.h"
+extern "C" void SDL_SetMainReady(void);
+#endif
 
 namespace {
 
@@ -109,6 +120,18 @@ struct Session {
 
     std::thread engine_thread;
     bool thread_started = false;
+
+    // [Muse 2026-12-11] libretro frontend state (engine thread is the
+    // upstream SDL thread; engine_thread above is the frontend pump).
+    std::atomic<bool> engine_thread_done{false};
+    std::atomic<int> engine_exit_code{-999}; // -999 = no exit() seen.
+    std::mutex ptr_mu;
+    double ptr_x = 0; // game pixels (displayed-frame pixels == game size).
+    double ptr_y = 0;
+    int ptr_pressed = 0; // 0 none / 1 primary / 2 secondary.
+#ifdef LILAONS_HAVE_ONS
+    retro_keyboard_event_t keyboard_cb = nullptr;
+#endif
 };
 
 // One live session per process: upstream keeps a global `ONScripter ons;`
@@ -135,26 +158,276 @@ void init_format_bytes() {
 // ---------------------------------------------------------------------------
 
 #ifdef LILAONS_HAVE_ONS
-// Provided by the fork's patched onscripter_main.cpp (replaces main()).
-// Must construct the global `ons`, apply root/save-dir/encoding options,
-// run openScript()/init()/executeLabel(), and return 0 only when the game
-// exits normally. Must NOT call exit() (the host owns the process).
-extern "C" int lilaons_run_engine(const char *root_path, const char *save_dir,
-                                  const char *encoding);
-#endif
+// ---------------------------------------------------------------------------
+// libretro frontend callbacks. Single live session (g_session) is the only
+// consumer; callbacks run on the frontend pump thread (video/input) except
+// the log callback, which the engine thread may also call.
+// ---------------------------------------------------------------------------
+
+void frontend_log(enum retro_log_level level, const char *fmt, ...) {
+    (void)level;
+    va_list va;
+    va_start(va, fmt);
+    std::vfprintf(stderr, fmt, va);
+    va_end(va);
+    // Simulator/device stderr is not reachable from the host log; mirror
+    // engine log lines to TMPDIR/lilaons.log for diagnosis.
+    const char *tmp = std::getenv("TMPDIR");
+    if (tmp && tmp[0]) {
+        std::string path = std::string(tmp) + "/lilaons.log";
+        if (FILE *fp = std::fopen(path.c_str(), "a")) {
+            va_start(va, fmt);
+            std::vfprintf(fp, fmt, va);
+            va_end(va);
+            std::fclose(fp);
+        }
+    }
+}
+
+bool frontend_environ(unsigned cmd, void *data) {
+    Session *s = g_session;
+    switch (cmd) {
+        case RETRO_ENVIRONMENT_GET_LOG_INTERFACE: {
+            auto *log = static_cast<struct retro_log_callback *>(data);
+            log->log = frontend_log;
+            return true;
+        }
+        case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
+            return true; // XRGB8888 accepted; delivered as BGRA8 to host.
+        case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION:
+            *static_cast<unsigned *>(data) = 0; // no core options UI.
+            return true;
+        case RETRO_ENVIRONMENT_GET_VARIABLE: {
+            auto *var = static_cast<struct retro_variable *>(data);
+            if (!var->key) return false;
+            if (std::strcmp(var->key, "onsyuri_script_encoding") == 0) {
+                var->value = "GBK"; // Chinese games; upstream default too.
+                return true;
+            }
+            if (std::strcmp(var->key, "onsyuri_mouse_mode") == 0) {
+                var->value = "Touch"; // absolute pointer, matches host taps.
+                return true;
+            }
+            return false; // mouse_joybtn/sensitivity: upstream defaults.
+        }
+        case RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK: {
+            auto *kb = static_cast<struct retro_keyboard_callback *>(data);
+            if (s) s->keyboard_cb = kb->callback;
+            return true;
+        }
+        default:
+            return false;
+    }
+}
+
+void frontend_video(const void *data, unsigned width, unsigned height,
+                    size_t pitch) {
+    Session *s = g_session;
+    if (!s || !data || width == 0 || height == 0) return;
+    std::lock_guard<std::mutex> lk(s->frame_mu);
+    const std::size_t need = static_cast<std::size_t>(width) * height * 4;
+    if (s->back.size() != need) s->back.assign(need, 0);
+    const uint8_t *src = static_cast<const uint8_t *>(data);
+    for (unsigned y = 0; y < height; ++y) {
+        std::memcpy(s->back.data() + static_cast<std::size_t>(y) * width * 4,
+                    src + static_cast<std::size_t>(y) * pitch,
+                    static_cast<std::size_t>(width) * 4);
+    }
+    // Skip identical frames so the host is not woken for static screens.
+    if (s->front.size() == need &&
+        std::memcmp(s->front.data(), s->back.data(), need) == 0 &&
+        s->generation != 0) {
+        return;
+    }
+    s->front.swap(s->back);
+    s->surface.logical = {width, height};
+    s->surface.raster = {width, height};
+    s->surface.stride = static_cast<uint64_t>(width) * 4;
+    s->generation += 1;
+    s->timestamp_ns = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+}
+
+size_t frontend_audio_batch(const int16_t *data, size_t frames) {
+    // Phase 1 null sink (docs/ONS-PLAN.md §7.4): audio is dropped, never
+    // faked. Returning `frames` tells the core everything was consumed.
+    (void)data;
+    return frames;
+}
+
+unsigned winit_key_to_retrok(const char *key) {
+    if (!key || !key[0]) return RETROK_UNKNOWN;
+    if (std::strcmp(key, "Enter") == 0) return RETROK_RETURN;
+    if (std::strcmp(key, "Space") == 0) return RETROK_SPACE;
+    if (std::strcmp(key, "Escape") == 0) return RETROK_ESCAPE;
+    if (std::strcmp(key, "ArrowUp") == 0) return RETROK_UP;
+    if (std::strcmp(key, "ArrowDown") == 0) return RETROK_DOWN;
+    if (std::strcmp(key, "ArrowLeft") == 0) return RETROK_LEFT;
+    if (std::strcmp(key, "ArrowRight") == 0) return RETROK_RIGHT;
+    if (std::strcmp(key, "ControlLeft") == 0) return RETROK_LCTRL;
+    if (std::strcmp(key, "ControlRight") == 0) return RETROK_RCTRL;
+    if (std::strcmp(key, "ShiftLeft") == 0) return RETROK_LSHIFT;
+    if (std::strcmp(key, "ShiftRight") == 0) return RETROK_RSHIFT;
+    if (std::strncmp(key, "Key", 3) == 0 && key[3] >= 'A' && key[3] <= 'Z' &&
+        key[4] == '\0')
+        return static_cast<unsigned>(RETROK_a + (key[3] - 'A'));
+    if (std::strncmp(key, "Digit", 5) == 0 && key[5] >= '0' && key[5] <= '9' &&
+        key[6] == '\0')
+        return static_cast<unsigned>(RETROK_0 + (key[5] - '0'));
+    return RETROK_UNKNOWN;
+}
+
+void frontend_input_poll() {
+    Session *s = g_session;
+    if (!s) return;
+    std::deque<lilaons_input_event> drained;
+    {
+        std::lock_guard<std::mutex> lk(s->input_mu);
+        drained.swap(s->input_queue);
+    }
+    for (const auto &e : drained) {
+        switch (e.kind) {
+            case LILAONS_INPUT_POINTER_MOVE:
+            case LILAONS_INPUT_POINTER_BUTTON: {
+                std::lock_guard<std::mutex> lk(s->ptr_mu);
+                s->ptr_x = e.x;
+                s->ptr_y = e.y;
+                if (e.kind == LILAONS_INPUT_POINTER_BUTTON) {
+                    if (e.pressed)
+                        s->ptr_pressed = (e.button == 2) ? 2 : 1;
+                    else
+                        s->ptr_pressed = 0;
+                }
+                break;
+            }
+            case LILAONS_INPUT_KEY:
+                if (s->keyboard_cb) {
+                    unsigned rk = winit_key_to_retrok(e.key);
+                    if (rk != RETROK_UNKNOWN)
+                        s->keyboard_cb(e.pressed, rk, 0, 0);
+                }
+                break;
+            default:
+                break; // wheel: ONScripter has no wheel action; dropped.
+        }
+    }
+}
+
+int16_t frontend_input_state(unsigned port, unsigned device, unsigned index,
+                             unsigned id) {
+    Session *s = g_session;
+    if (!s || port != 0) return 0;
+    if (device == RETRO_DEVICE_POINTER) {
+        std::lock_guard<std::mutex> lk(s->ptr_mu);
+        uint32_t w = 640, h = 480;
+        {
+            std::lock_guard<std::mutex> flk(s->frame_mu);
+            if (s->surface.raster.width) w = s->surface.raster.width;
+            if (s->surface.raster.height) h = s->surface.raster.height;
+        }
+        if (id == RETRO_DEVICE_ID_POINTER_X) {
+            double nx = w ? (s->ptr_x / w) : 0.0;
+            if (nx < 0) nx = 0;
+            if (nx > 1) nx = 1;
+            return static_cast<int16_t>(nx * 0xffff - 0x7fff);
+        }
+        if (id == RETRO_DEVICE_ID_POINTER_Y) {
+            double ny = h ? (s->ptr_y / h) : 0.0;
+            if (ny < 0) ny = 0;
+            if (ny > 1) ny = 1;
+            return static_cast<int16_t>(ny * 0xffff - 0x7fff);
+        }
+        if (id == RETRO_DEVICE_ID_POINTER_PRESSED)
+            return (index == 0 && s->ptr_pressed != 0) ? 1 : 0;
+        return 0;
+    }
+    if (device == RETRO_DEVICE_MOUSE) {
+        std::lock_guard<std::mutex> lk(s->ptr_mu);
+        if (id == RETRO_DEVICE_ID_MOUSE_LEFT)
+            return s->ptr_pressed == 1 ? 1 : 0;
+        if (id == RETRO_DEVICE_ID_MOUSE_RIGHT)
+            return s->ptr_pressed == 2 ? 1 : 0;
+        return 0;
+    }
+    return 0; // joypad: not used by the host.
+}
+#endif // LILAONS_HAVE_ONS
 
 void run_engine(Session *s) {
 #ifdef LILAONS_HAVE_ONS
-    int rc = lilaons_run_engine(s->game_path.c_str(), s->save_dir.c_str(), "gbk");
-    if (s->cancelled.load()) {
+    // Frontend pump thread: load the game (upstream spawns its own SDL
+    // engine thread inside retro_load_game), then retro_run() at ~60fps
+    // until the host cancels or the engine thread finishes (game `end`,
+    // SDL_QUIT, or an exit() converted to an exception by lilaons_exit).
+    bool loaded = false;
+    // Engine diagnostics go to stderr, unreachable in the host log on
+    // iOS; redirect to TMPDIR/lilaons-stderr.log (append across sessions).
+    if (const char *tmp = std::getenv("TMPDIR"); tmp && tmp[0]) {
+        std::string path = std::string(tmp) + "/lilaons-stderr.log";
+        std::freopen(path.c_str(), "a", stderr);
+        std::setvbuf(stderr, nullptr, _IONBF, 0);
+    }
+    try {
+        // SDL's iOS backend refuses SDL_Init unless the app went through
+        // SDL_main; the host owns main(), so declare readiness ourselves
+        // (SDL_SetMainReady is SDL's documented escape hatch).
+        SDL_SetMainReady();
+        retro_set_environment(frontend_environ);
+        retro_set_video_refresh(frontend_video);
+        retro_set_audio_sample_batch(frontend_audio_batch);
+        retro_set_input_poll(frontend_input_poll);
+        retro_set_input_state(frontend_input_state);
+        retro_init();
+        struct retro_game_info info;
+        std::memset(&info, 0, sizeof(info));
+        info.path = s->game_path.c_str();
+        if (!retro_load_game(&info)) {
+            set_error(&s->last_error, "lilaons.load_failed",
+                      "ONScripter failed to load the game (script/font?)");
+            s->state.store(ShinkiEmuSESSION_FAILED);
+            retro_deinit();
+            return;
+        }
+        loaded = true;
+        while (!s->cancelled.load() && !s->engine_thread_done.load()) {
+            if (s->paused.load()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                continue;
+            }
+            auto t0 = std::chrono::steady_clock::now();
+            retro_run();
+            auto elapsed = std::chrono::steady_clock::now() - t0;
+            auto frame_budget = std::chrono::milliseconds(16);
+            if (elapsed < frame_budget)
+                std::this_thread::sleep_for(frame_budget - elapsed);
+        }
+    } catch (...) {
+        // lilaons_exit() threw out of retro_load_game (error exit paths).
+        if (!loaded) {
+            char msg[128];
+            std::snprintf(msg, sizeof(msg),
+                          "ONScripter exited during load (exit code %d)",
+                          s->engine_exit_code.load());
+            set_error(&s->last_error, "lilaons.load_failed", msg);
+            s->state.store(ShinkiEmuSESSION_FAILED);
+            try { retro_deinit(); } catch (...) {}
+            return;
+        }
+    }
+    // Exactly one unload: pushes SDL_QUIT (engine endCommand -> exit(0) ->
+    // lilaons_exit throw, caught in patched game_main) and joins the
+    // engine thread. Safe when the engine already finished on its own.
+    try { retro_unload_game(); } catch (...) {}
+    try { retro_deinit(); } catch (...) {}
+    int code = s->engine_exit_code.load();
+    if (s->cancelled.load() || code == 0 || code == -999) {
         s->state.store(ShinkiEmuSESSION_FINISHED);
-    } else if (rc != 0) {
-        std::lock_guard<std::mutex> lk(s->frame_mu);
-        set_error(&s->last_error, "lilaons.engine_failed",
-                  "ONScripter engine thread exited with an error");
-        s->state.store(ShinkiEmuSESSION_FAILED);
     } else {
-        s->state.store(ShinkiEmuSESSION_FINISHED);
+        set_error(&s->last_error, "lilaons.engine_failed",
+                  "ONScripter engine exited with an error");
+        s->state.store(ShinkiEmuSESSION_FAILED);
     }
 #else
     // Skeleton build: no upstream symbols are linked, so there is nothing
@@ -299,16 +572,19 @@ ShinkiEmuStatus core_open(const ShinkiEmuOpenRequest *req,
     s->output_epoch = req->session_epoch;
     s->game_path = game_path;
     s->save_dir = game_path + "/savedata";
-    // Raster size: host window when given, else a clearly-marked placeholder
-    // (800x600) replaced by ons.getWidth()/getHeight() once the engine has
-    // run init() — the linked build fills the real size in run_engine's
-    // first present, before frame() ever reports READY.
-    uint32_t w = req->window.drawable_width != 0 ? req->window.drawable_width : 800;
-    uint32_t h = req->window.drawable_height != 0 ? req->window.drawable_height : 600;
+    // Raster size: ONScripter's default 640x480 placeholder, replaced by
+    // the real game size on the first video callback (the host reads the
+    // raster size per frame, so a size change is safe). The host window
+    // size is deliberately NOT used: ONS games render at native size.
+    uint32_t w = 640;
+    uint32_t h = 480;
+    (void)req;
     s->surface.kind = ShinkiEmuSURFACE_CPU;
-    s->surface.pixel_format = ShinkiEmuPIXEL_RGBA8;
+    // Upstream XRGB8888 in little-endian memory is B,G,R,X = BGRA8 with
+    // ignored alpha; the host uploads BGRA8 directly (zero conversion).
+    s->surface.pixel_format = ShinkiEmuPIXEL_BGRA8;
     s->surface.color = ShinkiEmuCOLOR_SRGB;
-    s->surface.alpha = ShinkiEmuALPHA_OPAQUE;
+    s->surface.alpha = ShinkiEmuALPHA_IGNORED;
     s->surface.rows = ShinkiEmuROWS_TOP_DOWN;
     s->surface.logical = {w, h};
     s->surface.raster = {w, h};
@@ -473,8 +749,8 @@ ShinkiEmuStatus core_frame(ShinkiEmuSession session,
     Session *s = static_cast<Session *>(session);
     std::memset(out, 0, sizeof(*out));
     out->identity = identity;
-    out->info = s->surface;
     std::lock_guard<std::mutex> lk(s->frame_mu);
+    out->info = s->surface; // under lock: video callback updates size.
     // The host passes the generation it last displayed; equal means the
     // host already has this frame. Phase 1 has no producer yet, so the
     // generation never advances and this always reports UNCHANGED.
@@ -587,7 +863,75 @@ extern "C" bool lilaons_shim_is_paused(void) {
 }
 
 // ---------------------------------------------------------------------------
-// Stub-side frame surface (lilaons_sdl_init_surface / present / shutdown)
-// is implemented in step 2 by the SDL stub; the shim never calls it in the
-// skeleton (there is no producer yet), so no definitions live here.
+// Upstream exit() conversion (build compiles upstream C++ with
+// -Dexit=lilaons_exit; see scripts/build_ons_ios.sh phase 3 and
+// engines/ons/MODIFICATIONS.md). endCommand() and error paths call exit()
+// upstream, which would kill the whole app; here the code is recorded and
+// a C++ exception unwinds to the patched game_main (engine thread) or to
+// run_engine's catch (load path on the frontend thread).
 // ---------------------------------------------------------------------------
+extern "C" [[noreturn]] void lilaons_exit(int code) {
+    std::lock_guard<std::mutex> glk(g_session_mu);
+    if (g_session) g_session->engine_exit_code.store(code);
+    throw code;
+}
+
+// Called by the patched upstream game_main after executeLabel() returns or
+// unwinds, so the frontend pump knows the engine thread is finished.
+extern "C" void lilaons_note_engine_thread_done(void) {
+    std::lock_guard<std::mutex> glk(g_session_mu);
+    if (g_session) g_session->engine_thread_done.store(true);
+}
+
+// ---------------------------------------------------------------------------
+// SDL iOS platform stubs. The upstream libretro CMake source list compiles
+// SDL's dummy joystick/video drivers, but SDL.c / SDL_rwops.c /
+// SDL_joystick.c still reference three iOS-only symbols whose real
+// implementations live in SDL's UIKit backend (not compiled here — the
+// host owns the window). Minimal honest stubs:
+//   - SDL_IsIPad: only used for SDL_IsTablet(); false is safe.
+//   - SDL_OpenFPFromBundleOrFallback: game files live in Documents, not
+//     the app bundle, so plain fopen is the correct fallback.
+//   - SDL_IOS_JoystickDriver: 21 function pointers (layout verified
+//     against deps/SDL/src/joystick/SDL_sysjoystick.h); Init/GetCount
+//     report no joysticks; every slot is a callable no-op because
+//     SDL_JoystickQuit() invokes Quit() unchecked.
+// ---------------------------------------------------------------------------
+extern "C" int SDL_IsIPad(void) { return 0; }
+extern "C" FILE *SDL_OpenFPFromBundleOrFallback(const char *file,
+                                                const char *mode) {
+    return std::fopen(file, mode);
+}
+namespace {
+int lilaons_joy_init(void) { return 0; }
+int lilaons_joy_count(void) { return 0; }
+void lilaons_joy_detect(void) {}
+struct LilaonsJoystickDriver {
+    void *fn[21];
+};
+} // namespace
+// SDL_JoystickQuit() calls every driver's Quit() without a null check
+// (simulator SIGSEGV on game end), so every slot must be callable.
+extern "C" LilaonsJoystickDriver SDL_IOS_JoystickDriver = {
+    {reinterpret_cast<void *>(&lilaons_joy_init),
+     reinterpret_cast<void *>(&lilaons_joy_count),
+     reinterpret_cast<void *>(&lilaons_joy_detect),
+     reinterpret_cast<void *>(&lilaons_joy_count),
+     reinterpret_cast<void *>(&lilaons_joy_count),
+     reinterpret_cast<void *>(&lilaons_joy_count),
+     reinterpret_cast<void *>(&lilaons_joy_count),
+     reinterpret_cast<void *>(&lilaons_joy_detect),
+     reinterpret_cast<void *>(&lilaons_joy_count),
+     reinterpret_cast<void *>(&lilaons_joy_count),
+     reinterpret_cast<void *>(&lilaons_joy_count),
+     reinterpret_cast<void *>(&lilaons_joy_count),
+     reinterpret_cast<void *>(&lilaons_joy_count),
+     reinterpret_cast<void *>(&lilaons_joy_count),
+     reinterpret_cast<void *>(&lilaons_joy_count),
+     reinterpret_cast<void *>(&lilaons_joy_count),
+     reinterpret_cast<void *>(&lilaons_joy_count),
+     reinterpret_cast<void *>(&lilaons_joy_detect),
+     reinterpret_cast<void *>(&lilaons_joy_detect),
+     reinterpret_cast<void *>(&lilaons_joy_detect),
+     reinterpret_cast<void *>(&lilaons_joy_count)}};
+

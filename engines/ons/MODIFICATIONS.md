@@ -83,3 +83,27 @@
 - 回滚：`git revert` 本次提交即可；骨架与宿主零接线，删除 `engines/ons/` 不影响任何引擎
 - 验证：Linux 自检——`g++ -std=c++17 -fsyntax-only` 通过 shim（见提交说明）；
   iOS 编译未验证（Linux 上无 Xcode，见 build 脚本 phase 4 TODO）。
+
+### 2026-12-11 — LilaONS 真机/模拟器构建接通（0.2.5）
+- 作者：Muse
+- 上游基线：`c8d053c1af1e80900974ee184d645b1bdf03bc74`（Onscripter-Yuri，含 deps 子模块 pin）
+- 架构：shim 作 libretro 前端（`src/onsyuri_libretro` + SDL_libretro 桩驱动 + deps 静态链接，
+  无系统 SDL）；引擎独立线程跑 `executeLabel()`，前端线程 ~60fps `retro_run()`；
+  XRGB8888 帧 = BGRA8 小端直传宿主；Touch 绝对坐标输入；音频 phase 1 为 null sink（无声）。
+- 构建脚本对暂存源码副本的补丁（锚点校验+幂等，删块回滚）：
+  1. 上游 C++ 以 `-Dexit=lilaons_exit` 编译，`libretro.cpp` game_main 加 catch-all 并通知 shim
+     （endCommand/错误路径的 exit() 不再杀 App）。
+  2. `deps/SDL_config.h` undef HAVE_GETAUXVAL/HAVE_MALLOC_H/HAVE_PTHREAD_SETNAME_NP（Linux 配置不适配 iOS）。
+  3. lua `loslib.c` os.execute 改失败桩（iOS 无 system()）。
+  4. `SDL_libretro.c` audio_run 先等 SDL_OpenAudioDevice 初始化完成再调 mixer 回调
+     （原代码线程启动过早，work_buffer 为 NULL 时 SDL_memset 崩溃，模拟器实测）。
+  5. `SDL_libretro.c` 新增 AudioClose：置 shutdown 并 join 音频线程
+     （原驱动无 CloseDevice，SDL_Quit 后线程调已释放回调崩溃，模拟器实测）。
+  6. 编译定义 SDL_IMAGE_USE_COMMON_BACKEND（Apple 默认 ImageIO 后端未编译，IMG_Load 缺失）。
+- shim 内 SDL iOS 平台桩：SDL_IsIPad=false、SDL_OpenFPFromBundleOrFallback=fopen、
+  SDL_IOS_JoystickDriver 21 槽全可调用 no-op（SDL_JoystickQuit 无检查调 Quit()）、
+  SDL_SetMainReady()（宿主拥有 main，SDL iOS 否则拒绝 SDL_Init）。
+- 验证：模拟器 x86_64 + 真机 arm64 framework 均构建成功（仅导出 _shinki_emu_query，
+  包内含 GPL-2.0/NOTICE/MODIFICATIONS）；合成 GBK 游戏画面/文字/点击推进/干净退出回库/
+  同进程重进通过；真 NScripter 游戏标题画面、START、对话推进通过。音频未出声（null sink）。
+- 回滚：manifest ons.enabled=false 并移除 LilaONS.framework 即可，不影响其他引擎。

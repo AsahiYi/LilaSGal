@@ -549,3 +549,10 @@ DSH 在 D53–D56 一度认定「会话 2 的失败对象带陈旧 `debugWindowE
 - ONS 构建推进：`scripts/build_ons_ios.sh` phase 3 由 TODO 改为真实构建路径——走上游 libretro 端口 SDL 桩驱动（deps 子模块静态编入），新增 `engines/ons/shim/lilaons_engine_entry.cpp`（lilaons_run_engine 替代 onscripter_main 的 main，照 libretro.cpp 全局定义，setVideoOff + openScript/init/executeLabel）；依赖门槛（Darwin/cmake/deps 子模块）不满足 exit 2 并列明缺项。本地 Linux 实测：phase 0-2 正常、phase 3 按预期 exit 2（需 macOS）。未在 VM 上编译验证：deps 子模块未初始化且 VM 直连 GitHub 此前被 reset，帧/输入与 shim 接线（lilaons_host.h）未完成——即使编出 framework 也只证明链接与 ABI 导出，不能宣称能玩。
 - detector：ONS 规则已有（0.txt/nscript.dat/nscr_sec.dat 80 分），`cargo test -p lilas-core onscripter` 5/5 通过；合成最小 ONS 游戏（0.txt）已备，待框架编成后冒烟。
 - 版本 bump 0.2.5 (16)（ios/project.yml）；IPA 待 VM 可用后构建（含弹窗修复 + reentrant + ONS 列表条目，ONS 框架未编成则不内置、列表标开发中）。
+
+### 15.15 ONS 接通可玩 + 0.2.5 模拟器回归（2026-12-11 傍晚，Muse 在 VM 上验证）
+- 0.2.5 模拟器回归（96991e8 同步 VM）：SELFTEST 5/5、A1 open OK、LOOP5 6/6（ip741=156、FAILED/UnhandledExc/FINISHED 0、timers 恒 31、atexit=23）；设置页 ONS 条目截图未取得（无打开设置页的 SIM hook），代码级 isInstalled 随框架内置自动变「已内置就绪」；干净退出无闪现为代码级论证，未自动验证。
+- ONS 架构定版：shim 作 libretro 前端（上游 Onscripter-Yuri c8d053c1 libretro 端口 + SDL 桩驱动 + deps 静态链接）；XRGB8888=BGRA8 直传；Touch 绝对坐标；音频 phase 1 null sink（无声，待接宿主音频）。
+- 关键修复（详见 engines/ons/MODIFICATIONS.md）：exit()→lilaons_exit 抛异常+game_main catch；SDL_SetMainReady；SDL iOS 平台桩（IsIPad/OpenFP/JoystickDriver 全槽 no-op）；SDL_config Linux 宏 undef；lua os.execute 桩；SDL_IMAGE_USE_COMMON_BACKEND；audio_run 初始化竞态守卫；AudioClose join 线程。
+- 验证：模拟器合成 GBK 游戏画面/中文文字/3 次点击推进/end 干净回库、同进程 stop+restart 重进通过；真 NScripter 游戏（Yi 提供，710MB）detector 识别 onscripter、1024x768 标题画面、START 进对话、点击推进文字通过。模拟器竖屏下画面旋转 90°（宿主要求横屏、模拟器 VC 仅竖屏），真机横屏待 Yi 验证。
+- manifest ons enabled=true、reentrant=true（模拟器同进程重进验证；真机待测）；commit 仍 PENDING（fork 未建，源码=pin 上游+构建脚本补丁）。真机 arm64 LilaONS.framework 已编成（仅导出 _shinki_emu_query，含 GPL/NOTICE/MODIFICATIONS）。
