@@ -408,7 +408,9 @@ struct SettingsView: View {
                 Divider().opacity(0.35)
                 statusRow("JIT 需求", "零 JIT（通用自签 / 商店兼容）")
                 Divider().opacity(0.35)
-                Text("LilaSGal 外壳与 Rust 核心均为 100% 干净自研（Clean-room），零 GPL / AGPL；后续接入的嵌入式引擎框架严格限定 MIT / Apache-2.0 / BSD / ISC / MPL-2.0 合规开源实现。")
+                // [Muse 2026-12-11] 原文：「零 GPL / AGPL；后续接入的嵌入式引擎框架严格限定 MIT / Apache-2.0 / BSD / ISC / MPL-2.0」；
+                // 原因：ONS 已作为唯一 GPL 例外内置（独立框架、附 GPL 文本与上游声明），原文与事实矛盾（UI 审查事实错误项）。
+                Text("LilaSGal 外壳与 Rust 核心均为 100% 干净自研（Clean-room）；嵌入式引擎以 MIT / Apache-2.0 / BSD / ISC / MPL-2.0 合规开源实现为主，ONS 为唯一 GPL 例外（独立框架，包内附 GPL 文本与上游声明）。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)

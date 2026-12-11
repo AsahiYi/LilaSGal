@@ -19,6 +19,9 @@ struct LibraryView: View {
     @State private var searchText = ""
     @State private var selectedEngineFilter: String = "all"
     @State private var heroSelectionID: UUID?
+    // [Muse 2026-12-11] 新增：CD 架选中态；原因：Yi 拍板 A+B 原型，点盘盒只选中/滑出盘面，
+    // 启动与详情走明确按钮，防误触启动（UI 审查 P0-1）。heroSelectionID 复用为唱机当前盘。
+    @State private var selectedShelfGameID: UUID?
     @State private var ambientColor: Color = LilaSTheme.lilac
     @State private var emptyStagePulse = false
 
@@ -221,9 +224,13 @@ struct LibraryView: View {
     private var immersiveLibraryScroll: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 22) {
-                // Full-bleed Cinema Hero Carousel (hidden during active search)
+                // [Muse 2026-12-11] 原文：cinemaHeroSection（Neon 全幅影院 Hero 轮播，430pt）；
+                // 原因：Yi 拍板 A+B 混合原型，顶部改唱机（最近游玩的盘在转），Hero 结构保留在下方未删、随时可切回。
+                // if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !heroGames.isEmpty {
+                //     cinemaHeroSection
+                // } else {
                 if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !heroGames.isEmpty {
-                    cinemaHeroSection
+                    cdTurntableSection
                 } else {
                     Spacer().frame(height: 8)
                 }
@@ -252,19 +259,18 @@ struct LibraryView: View {
                     noFilterMatchView
                         .padding(.horizontal, 18)
                 } else if layoutMode == .grid {
-                    LazyVGrid(columns: gridColumns, spacing: 20) {
-                        ForEach(filteredGames) { game in
-                            CinemaPosterCard(
-                                game: game,
-                                store: store,
-                                onPlay: { launch(game) },
-                                onDetail: { openDetail(game) }
-                            )
-                            .transition(.opacity.combined(with: .scale(scale: 0.94)))
-                        }
-                    }
-                    .padding(.horizontal, 18)
-                    .animation(LilaSMotion.fluid, value: filteredGames.map(\.id))
+                    // [Muse 2026-12-11] 原文：LazyVGrid + CinemaPosterCard（点卡直接启动，详情只能长按）；
+                    // 原因：Yi 拍板 A+B 原型，下方改 CD 架 jewel case 陈列；点盒选中滑出盘面，
+                    // 启动/详情走选中后的明确玻璃按钮（防误触，UI 审查 P0-1）。CinemaPosterCard 保留未删。
+                    // LazyVGrid(columns: gridColumns, spacing: 20) {
+                    //     ForEach(filteredGames) { game in
+                    //         CinemaPosterCard(game: game, store: store,
+                    //                          onPlay: { launch(game) }, onDetail: { openDetail(game) })
+                    //     }
+                    // }
+                    cdShelfGrid
+                        .padding(.horizontal, 18)
+                        .animation(LilaSMotion.fluid, value: filteredGames.map(\.id))
                 } else {
                     LazyVStack(spacing: 12) {
                         ForEach(filteredGames) { game in
@@ -281,7 +287,9 @@ struct LibraryView: View {
                     .animation(LilaSMotion.fluid, value: filteredGames.map(\.id))
                 }
 
-                Spacer().frame(height: 44)
+                // [Muse 2026-12-11] 原文：Spacer().frame(height: 44)；原因：悬浮 Tab 栏遮住底部一排标题
+                // （UI 审查 P0-2，截图实证），底部留白加到 120。
+                Spacer().frame(height: 120)
             }
         }
         .ignoresSafeArea(edges: .top)
@@ -294,6 +302,57 @@ struct LibraryView: View {
 
     private var currentFilterTitle: String {
         availableEngineFilters.first(where: { $0.id == selectedEngineFilter })?.name ?? "全部收藏"
+    }
+
+    // MARK: - [Muse 2026-12-11] CD Turntable + Shelf (A+B prototype, Yi approved)
+
+    /// 顶部唱机：左右滑切换最近游玩的盘，点播放钮启动，点省略号进详情。
+    private var cdTurntableSection: some View {
+        TabView(selection: Binding(
+            get: { heroSelectionID ?? heroGames.first?.id ?? UUID() },
+            set: { newID in
+                withAnimation(LilaSMotion.fluid) { heroSelectionID = newID }
+            }
+        )) {
+            ForEach(heroGames) { game in
+                CDTurntableSlide(
+                    game: game,
+                    store: store,
+                    onPlay: { launch(game) },
+                    onDetail: { openDetail(game) },
+                    onColorLoaded: { color in
+                        if heroSelectionID == game.id || heroSelectionID == nil {
+                            withAnimation(.easeInOut(duration: 0.7)) { ambientColor = color }
+                        }
+                    }
+                )
+                .tag(game.id)
+            }
+        }
+        .tabViewStyle(.page(indexDisplayMode: heroGames.count > 1 ? .automatic : .never))
+        .frame(height: 470)
+    }
+
+    /// 下方 CD 架：jewel case 网格；点盒选中滑出盘面，下方出现明确的启动/详情玻璃按钮。
+    private var cdShelfGrid: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 148, maximum: 200), spacing: 18)], spacing: 26) {
+            ForEach(filteredGames) { game in
+                CDShelfCell(
+                    game: game,
+                    store: store,
+                    isSelected: selectedShelfGameID == game.id,
+                    onSelect: {
+                        LilaSHaptics.selection()
+                        withAnimation(LilaSMotion.cinematic) {
+                            selectedShelfGameID = (selectedShelfGameID == game.id) ? nil : game.id
+                        }
+                    },
+                    onPlay: { launch(game) },
+                    onDetail: { openDetail(game) }
+                )
+                .transition(.opacity.combined(with: .scale(scale: 0.94)))
+            }
+        }
     }
 
     // MARK: - Full-Bleed Apple TV Hero Carousel
@@ -427,7 +486,9 @@ struct LibraryView: View {
                         .font(.system(size: 16, weight: .medium, design: .rounded))
                         .foregroundStyle(.secondary)
 
-                    Text("支持从系统「文件」原地直玩不占双倍空间，或直接导入汉化 ZIP 自动识别 23 种引擎。")
+                    // [Muse 2026-12-11] 原文：「自动识别 23 种引擎」；原因：23 是探测规则数、内置可玩 6 个引擎，
+                    // 文案与事实不符（UI 审查事实错误项）。
+                    Text("支持从系统「文件」原地直玩不占双倍空间，或直接导入汉化 ZIP，内置 6 个引擎自动识别。")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -921,6 +982,118 @@ private struct EditorialGameRow: View {
             }
         }
         .buttonStyle(ScalePressButtonStyle(pressedScale: 0.98))
+        .task(id: "\(game.id)-\(game.coverRelPath)-\(game.customCoverFileName ?? "")-\(store.coverRevision)") {
+            artwork = await CoverArtworkCache.shared.load(for: game, store: store)
+        }
+    }
+}
+
+// MARK: - [Muse 2026-12-11] CD Turntable Slide / Shelf Cell (A+B prototype)
+
+private struct CDTurntableSlide: View {
+    let game: GameItem
+    @ObservedObject var store: GameLibraryStore
+    let onPlay: () -> Void
+    let onDetail: () -> Void
+    let onColorLoaded: (Color) -> Void
+    @State private var artwork: LoadedArtwork?
+
+    var body: some View {
+        CDTurntableView(
+            game: game,
+            image: artwork?.image,
+            accent: artwork?.dominantColor ?? LilaSTheme.lilac,
+            isPlaying: false,
+            onPlay: onPlay,
+            onDetail: onDetail
+        )
+        .task(id: "\(game.id)-\(game.coverRelPath)-\(game.customCoverFileName ?? "")-\(store.coverRevision)") {
+            let loaded = await CoverArtworkCache.shared.load(for: game, store: store)
+            artwork = loaded
+            onColorLoaded(loaded.dominantColor)
+        }
+    }
+}
+
+private struct CDShelfCell: View {
+    let game: GameItem
+    @ObservedObject var store: GameLibraryStore
+    let isSelected: Bool
+    let onSelect: () -> Void
+    let onPlay: () -> Void
+    let onDetail: () -> Void
+    @State private var artwork: LoadedArtwork?
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Button(action: onSelect) {
+                CDJewelCaseView(
+                    game: game,
+                    image: artwork?.image,
+                    isSelected: isSelected,
+                    accent: artwork?.dominantColor ?? LilaSTheme.lilac
+                )
+            }
+            .buttonStyle(ScalePressButtonStyle(pressedScale: 0.97))
+            .accessibilityLabel("\(game.title)，\(game.engineName)，点选查看")
+
+            Text(game.title)
+                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            if isSelected {
+                // [Muse 2026-12-11] 选中后明确入口：启动 / 详情（Liquid Glass 操作层，docs §4.1）
+                LilaSGlassGroup(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button(action: onPlay) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "play.fill").font(.system(size: 11, weight: .bold))
+                                Text("启动").font(.system(size: 13, weight: .semibold, design: .rounded))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            .lilasGlassCapsule(tint: artwork?.dominantColor ?? LilaSTheme.lilac, interactive: true)
+                        }
+                        .buttonStyle(ScalePressButtonStyle())
+                        Button(action: onDetail) {
+                            Text("详情").font(.system(size: 13, weight: .semibold, design: .rounded))
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 8)
+                                .lilasGlassCapsule(tint: nil, interactive: true)
+                        }
+                        .buttonStyle(ScalePressButtonStyle())
+                        Spacer()
+                    }
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            } else {
+                HStack(spacing: 5) {
+                    Text(game.engineName)
+                    Text("·")
+                    Text(game.importMode.badgeText)
+                }
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .contextMenu {
+            Button(action: onPlay) { Label("启动游戏", systemImage: "play.fill") }
+            Button(action: onDetail) { Label("详情与汉化设置", systemImage: "slider.horizontal.3") }
+            Button { Task { await store.fetchOnlineCover(for: game) } } label {
+                Label("在线匹配封面", systemImage: "photo.badge.arrow.down")
+            }
+            Button { store.backupSaves(for: game) } label {
+                Label("备份存档快照", systemImage: "externaldrive.badge.plus")
+            }
+            Divider()
+            Button(role: .destructive) {
+                store.removeGame(game, deleteManagedFiles: false)
+            } label { Label("仅从列表移除", systemImage: "trash") }
+        }
         .task(id: "\(game.id)-\(game.coverRelPath)-\(game.customCoverFileName ?? "")-\(store.coverRevision)") {
             artwork = await CoverArtworkCache.shared.load(for: game, store: store)
         }
