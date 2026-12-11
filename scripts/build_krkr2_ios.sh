@@ -4131,6 +4131,110 @@ print("[krkr2] Patched global fallback: DSH-GLOBAL-FALLBACK")
 PY_DSH69
 grep -q 'DSH-GLOBAL-FALLBACK' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-69] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-69 (global fallback)"
+# [DSH-PATCH-72 20261211] null-gate for #69 (root cause of .count ip=741)
+# Root cause (proven by full tjs2dec disassembly of all 248 game .tjs + #71 probe):
+#   system/Initiallze.tjs top-level builds `new Array()` of 25 archive names into
+#   local %-4, then loops `for (i=0; i < %-4.count; i++) Storages.addArchive(%-4[i])`.
+#   The .count read is ip=741: `gpd %1, %-4.*73 // count` (probe code2=-80 is the
+#   same register in byte units: %-4 * sizeof(tTJSVariant)=20 -> -80; ty=1 is tvtObject).
+#   %-4 holds the real Array (native `count` exists, tjsArray.cpp:988), but #69's
+#   condition (code[2]<0 && Type()==1) fired on ANY object in a negative slot and
+#   replaced it with global -> global has no `count` -> hr=-1001 -> startup fails.
+#   #69's own log line `member=count reg=-80 ip=741` is the record of it firing here.
+# Fix (one condition, nothing else): only redirect when the slot really holds no
+#   object (clo.Object == nullptr). Real objects keep their own members.
+#   %-2 proxy reads are unaffected: tTJSObjectProxy::PropGet already falls back to
+#   global on MEMBERNOTFOUND, so #69's redirect was a no-op for them.
+# Rollback: delete this block (the build re-applies from a clean checkout, so
+#   removing it restores #69's original condition exactly) and rebuild.
+# Verification: after rebuild, dumped/globalfb.txt must NOT contain
+#   `member=count reg=-80 ip=741`, and the game must proceed past Initiallze.tjs:741.
+python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH72'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-PATCH-72" in t:
+    if "clo.Object == nullptr) {" not in t:
+        raise SystemExit("DSH-PATCH-72 present but null-gate condition missing (stale/partial patch?)")
+    print("null-gate already present (anchor verified)")
+    raise SystemExit(0)
+anchor = "        if(code[2] < 0 && static_cast<int>(ra_code2->Type()) == 1) {"
+if t.count(anchor) != 1:
+    raise SystemExit("anchor count=%d" % t.count(anchor))
+new = "\n".join([
+    "        // [DSH-PATCH-72] null-gate for #69: only a slot that really holds no object",
+    "        // may fall back to global; a real object (e.g. Initiallze.tjs:741 %-4 Array)",
+    "        // must keep its own members (Array has native `count`.)",
+    "        if(code[2] < 0 && static_cast<int>(ra_code2->Type()) == 1 && clo.Object == nullptr) {",
+])
+t = t.replace(anchor, new, 1)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched global fallback null-gate: DSH-PATCH-72")
+PY_DSH72
+grep -q 'DSH-PATCH-72' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-72] not applied" >&2; exit 1; }
+grep -q 'clo.Object == nullptr) {' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-72] null-gate condition missing" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-72 (global fallback null-gate)"
+
+# [DSH-PATCH-73 20261211] finalizer must not throw out of a destruction path
+# Root cause (proven by tjs2dec disassembly of system/Menus.tjs + engine dump):
+#   menus.tjs KAGMenuItem.finalize (object 5) is:
+#     00000000 deld %0, %-2.*0  // "owner"
+#     00000004 deld %0, %-2.*1  // "command"
+#     00000008 global %1
+#     00000010 gpd %2, %1.*2   // "MenuItem"
+#     00000014 calld %0, %2.*3(...)  // "finalize"
+#   In session 2, a session-1 KAGMenuItem is released while session-2 startup
+#   is inside KAGWindow_createMyMenus, so BeforeDestruction -> _Finalize ->
+#   this script finalize runs. Its Block belongs to session 1's TJS instance,
+#   whose Global was released at stop (VM_GLOBAL = Block->GetTJS()->
+#   GetGlobalNoAddRef() == null), so `global %1` yields null and the gpd at
+#   ip=10 throws "Accessing to nullptr object" (eTJSError via TJSThrowNullAccess).
+#   The throw propagates through createMyMenus -> startup fails with status=7.
+#   Session 1 has no such release during startup, so it succeeds.
+# Fix (one catch, nothing else): a script finalizer runs on a destruction path;
+#   its TJS errors must not escape into the unrelated frame that triggered the
+#   release, and must not skip the native Invalidate/DeleteAllMembers below.
+#   Catch eTJS (base of eTJSError/eTJSScriptException/eTJSVariantError) next to
+#   the existing eTJSSilent catch. Non-TJS exceptions still propagate.
+#   The dead-session finalizer cannot do anything meaningful anyway (any
+#   `global` access is null); swallowing its error loses nothing.
+# Rollback: delete this block (the build re-applies from a clean checkout) and rebuild.
+# Verification: after rebuild, REOPEN_LOOP=1 session 2 must open() OK; the
+#   session-1 behaviour is unchanged (no finalizer runs during its startup).
+python3 - "${SRC_DIR}/cpp/core/tjs2/tjsObject.cpp" << 'PY_DSH73'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-PATCH-73" in t:
+    if "catch(const eTJS &)" not in t:
+        raise SystemExit("DSH-PATCH-73 present but eTJS catch missing (stale/partial patch?)")
+    print("finalizer eTJS catch already present (anchor verified)")
+    raise SystemExit(0)
+anchor = """            } catch(const eTJSSilent &) {
+                // VM cancellation stops script finalizers, not native ownership
+                // teardown. Every native instance still receives Invalidate.
+            }"""
+if t.count(anchor) != 1:
+    raise SystemExit("anchor count=%d" % t.count(anchor))
+new = """            } catch(const eTJSSilent &) {
+                // VM cancellation stops script finalizers, not native ownership
+                // teardown. Every native instance still receives Invalidate.
+            } catch(const eTJS &) {
+                // [DSH-PATCH-73] a script finalizer must not throw out of a
+                // destruction path: the exception would abort whatever TJS frame
+                // happened to trigger the release, and skip the native
+                // Invalidate/DeleteAllMembers below. Swallow TJS errors here;
+                // a dead-session finalizer (global==null) cannot do anything
+                // meaningful anyway.
+            }"""
+t = t.replace(anchor, new, 1)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched finalizer exception guard: DSH-PATCH-73")
+PY_DSH73
+grep -q 'DSH-PATCH-73' "${SRC_DIR}/cpp/core/tjs2/tjsObject.cpp" || { echo "::error::[DSH-PATCH-73] not applied" >&2; exit 1; }
+grep -q 'catch(const eTJS &)' "${SRC_DIR}/cpp/core/tjs2/tjsObject.cpp" || { echo "::error::[DSH-PATCH-73] eTJS catch missing" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-73 (finalizer exception guard)"
+
 
 # [DSH-PATCH-70 20261210] seed an empty ShortCutInitialPadKeyMap (gamepad shim)
 # [Muse 2026-12-11] 保留并改为 startup 期白名单循环供给（方案 B 兜底，非根治），见 helper 内注释；.count 链对象身份未定，不列入白名单。
