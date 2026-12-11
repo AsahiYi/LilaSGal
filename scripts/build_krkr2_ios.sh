@@ -3321,6 +3321,12 @@ grep -q 'DSH-PATCH-30' "${SRC_DIR}/shinki/native/NativeSession.cpp" || { echo ":
 echo "[krkr2] Verified DSH-PATCH-30 (VM-only teardown)"
 
 # [DSH-PATCH-31 20261209] clear the at-exit registry at session start (no duplicate handlers)
+# [DSH-PATCH-75 20261211] REVERTED the clear() below: the premise was wrong. All 30
+# at-exit handlers are registered once by static construction at load time; no
+# session ever registers its own, so clearing the registry at boot destroyed every
+# teardown from session 2 on (orphaned event queue / timer list / windows / audio
+# streams). The #31 comment lines are kept verbatim as history and because #36
+# anchors on the first one. Verified by the #74 lifecycle probe (LOOP3).
 python3 - "${SRC_DIR}/cpp/core/base/SysInitIntf.cpp" << 'PY_DSH31'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
@@ -3337,15 +3343,20 @@ new = ('void TVPBeginSystemSession() {\n'
        '    // [DSH-PATCH-31] Each session registers its own at-exit handlers during init.\n'
        '    // Keeping the previous session\'s entries makes them run twice and doubles every\n'
        '    // teardown (double free), which corrupts the engine on the second boot.\n'
-       '    if(TVPAtExitInfos) TVPAtExitInfos->clear();\n'
+       '    // [DSH-PATCH-75] WRONG (see header): the 30 handlers are static-constructed once\n'
+       '    // at load; nothing re-registers per session, and every handler is idempotent\n'
+       '    // (null-guarded delete / clear / lazy re-init) except Susie, whose list is\n'
+       '    // always empty on iOS. The registry is now kept across sessions so that\n'
+       '    // TVPSystemUninit() runs all 30 teardowns every session.\n'
        '}')
 assert t.count(old) == 1, ("anchor", t.count(old))
 t = t.replace(old, new, 1)
 p.write_text(t, encoding="utf-8")
-print("[krkr2] Patched at-exit registry reset: DSH-PATCH-31")
+print("[krkr2] Patched at-exit registry reset: DSH-PATCH-31 (clear reverted by DSH-PATCH-75)")
 PY_DSH31
 grep -q 'DSH-PATCH-31' "${SRC_DIR}/cpp/core/base/SysInitIntf.cpp" || { echo "::error::[DSH-PATCH-31] not applied" >&2; exit 1; }
-echo "[krkr2] Verified DSH-PATCH-31 (at-exit registry reset)"
+grep -q 'DSH-PATCH-75' "${SRC_DIR}/cpp/core/base/SysInitIntf.cpp" || { echo "::error::[DSH-PATCH-75] not applied" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-31 (at-exit registry reset -- clear() REVERTED by DSH-PATCH-75, registry kept)"
 
 # [DSH-PATCH-32 20261209] allow audio re-init per session
 python3 - "${SRC_DIR}/cpp/core/sound/win32/WaveImpl.cpp" << 'PY_DSH32'
@@ -4235,6 +4246,312 @@ grep -q 'DSH-PATCH-73' "${SRC_DIR}/cpp/core/tjs2/tjsObject.cpp" || { echo "::err
 grep -q 'catch(const eTJS &)' "${SRC_DIR}/cpp/core/tjs2/tjsObject.cpp" || { echo "::error::[DSH-PATCH-73] eTJS catch missing" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-73 (finalizer exception guard)"
 
+# [DSH-PATCH-74 20261211] lifecycle probe: cross-session survivor snapshot (diagnostic only)
+# Why: LOOP5 fails from session 5 with `Accessing to nullptr object` (trace=event).
+# The audit says the framework image is never really unloaded (it carries ObjC
+# classes) and #31's clear() in TVPBeginSystemSession destroys the at-exit
+# registry, so from session 2 on TVPSystemUninit() runs almost no teardown:
+# event queue, timer-thread list, windows, continuous handlers, audio streams
+# and storage caches survive as orphans whose TJS Global is already released.
+# This probe takes one snapshot at the end of each session (STOP: after the 2x
+# GC, before TVPSystemUninit) and one after the next session boots (BOOT), so
+# the survivor list can be read off the numbers instead of guessed from
+# single-point probes. Default OFF: only writes when LILAS_PROBE_LIFECYCLE=1.
+# Output: $HOME/Documents/dumped/lifecycle.txt (append, one line per snapshot).
+# Rollback: delete this block (clean checkout each build) and rebuild.
+# Verification: with LILAS_PROBE_LIFECYCLE=1 + REOPEN_LOOP=3, lifecycle.txt must
+# contain STOP/BOOT lines for boots 1..4 with atexit/event/timer/window/audio counts.
+python3 - "${SRC_DIR}/cpp/core/base/SysInitIntf.cpp" << 'PY_DSH74A'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-PATCH-74" in t:
+    if "TVPGetBeginSystemSessionCount" in t and "TVPGetAtExitHandlerCounts" in t:
+        print("lifecycle probe already present (anchor verified)")
+        raise SystemExit(0)
+    raise SystemExit("DSH-PATCH-74 present but accessors missing (stale/partial patch?)")
+old = 'static std::vector<tTVPAtExitInfo> *TVPAtExitInfos = nullptr;\n'
+new = ('static std::vector<tTVPAtExitInfo> *TVPAtExitInfos = nullptr;\n'
+       '// [DSH-PATCH-74] framework-static boot counter: dlclose() never really unloads\n'
+       '// this image (it carries ObjC classes), so this counter must keep incrementing\n'
+       '// across sessions; if it ever reads 1 on a re-open, the image really was reloaded.\n'
+       'static int dshBeginSystemSessionCount = 0;\n')
+assert t.count(old) == 1, ("anchor1", t.count(old))
+t = t.replace(old, new, 1)
+old = ('    // session has joined its producers and released its application.\n'
+       '    TVPSystemUninitCalled = false;\n')
+new = ('    // session has joined its producers and released its application.\n'
+       '    TVPSystemUninitCalled = false;\n'
+       '    ++dshBeginSystemSessionCount; // [DSH-PATCH-74]\n')
+assert t.count(old) == 1, ("anchor2", t.count(old))
+t = t.replace(old, new, 1)
+old = ('void TVPAddAtExitHandler(tjs_int pri, void (*handler)()) {\n'
+       '    if(!TVPAtExitInfos)\n'
+       '        TVPAtExitInfos = new std::vector<tTVPAtExitInfo>();\n'
+       '    TVPAtExitInfos->emplace_back(pri, handler);\n'
+       '}\n')
+new = (old +
+       '\n'
+       '//---------------------------------------------------------------------------\n'
+       '// [DSH-PATCH-74] lifecycle probe accessors (diagnostic only, no behaviour change)\n'
+       'int TVPGetBeginSystemSessionCount() { return dshBeginSystemSessionCount; }\n'
+       'void TVPGetAtExitHandlerCounts(int *total, int *prepare, int *shutdown, int *release, int *cleanup) {\n'
+       '    int t = 0, p = 0, s = 0, r = 0, c = 0;\n'
+       '    if(TVPAtExitInfos) {\n'
+       '        for(const auto &entry : *TVPAtExitInfos) {\n'
+       '            ++t;\n'
+       '            if(entry.Priority < TVP_ATEXIT_PRI_SHUTDOWN) ++p;\n'
+       '            else if(entry.Priority < TVP_ATEXIT_PRI_RELEASE) ++s;\n'
+       '            else if(entry.Priority < TVP_ATEXIT_PRI_CLEANUP) ++r;\n'
+       '            else ++c;\n'
+       '        }\n'
+       '    }\n'
+       '    if(total) *total = t;\n'
+       '    if(prepare) *prepare = p;\n'
+       '    if(shutdown) *shutdown = s;\n'
+       '    if(release) *release = r;\n'
+       '    if(cleanup) *cleanup = c;\n'
+       '}\n')
+assert t.count(old) == 1, ("anchor3", t.count(old))
+t = t.replace(old, new, 1)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched lifecycle probe: DSH-PATCH-74 (SysInitIntf)")
+PY_DSH74A
+grep -q 'TVPGetBeginSystemSessionCount' "${SRC_DIR}/cpp/core/base/SysInitIntf.cpp" || { echo "::error::[DSH-PATCH-74] not applied (SysInitIntf boot counter)" >&2; exit 1; }
+grep -q 'TVPGetAtExitHandlerCounts' "${SRC_DIR}/cpp/core/base/SysInitIntf.cpp" || { echo "::error::[DSH-PATCH-74] not applied (SysInitIntf atexit counts)" >&2; exit 1; }
+python3 - "${SRC_DIR}/cpp/core/base/EventIntf.cpp" << 'PY_DSH74B'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-PATCH-74" in t:
+    if "TVPGetEventQueueCounts" in t and "TVPGetEventQueueTopNames" in t and "TVPGetContinuousHandlerCounts" in t:
+        print("lifecycle probe already present (anchor verified)")
+        raise SystemExit(0)
+    raise SystemExit("DSH-PATCH-74 present but accessors missing (stale/partial patch?)")
+for inc in ("#include <map>", "#include <cstdio>"):
+    if inc not in t:
+        lines = t.split("\n")
+        for i, l in enumerate(lines):
+            if l.startswith("#include"):
+                lines.insert(i, inc + " // [DSH-PATCH-74]")
+                break
+        t = "\n".join(lines)
+old = ('static tTVPAtExit\n'
+       '    TVPDestroyContinuousHandlerVectorAtExit(TVP_ATEXIT_PRI_PREPARE,\n'
+       '                                            TVPDestroyContinuousHandlerVector);\n')
+new = (old +
+       '\n'
+       '//---------------------------------------------------------------------------\n'
+       '// [DSH-PATCH-74] lifecycle probe accessors (diagnostic only, no behaviour change)\n'
+       'void TVPGetEventQueueCounts(int *events, int *input, int *winupdate) {\n'
+       '    if(events) *events = static_cast<int>(TVPEventQueue.size());\n'
+       '    if(input) *input = static_cast<int>(TVPInputEventQueue.size());\n'
+       '    if(winupdate) *winupdate = static_cast<int>(TVPWinUpdateEventQueue.size());\n'
+       '}\n'
+       'void TVPGetEventQueueTopNames(char *buf, std::size_t len) {\n'
+       '    if(!buf || len == 0) return;\n'
+       '    buf[0] = 0;\n'
+       '    std::map<std::string, int> counts;\n'
+       '    for(auto *ev : TVPEventQueue) {\n'
+       '        if(!ev) continue;\n'
+       '        counts[ev->GetEventName().AsStdString()]++;\n'
+       '    }\n'
+       '    std::vector<std::pair<std::string, int>> ranked(counts.begin(), counts.end());\n'
+       '    std::sort(ranked.begin(), ranked.end(), [](const auto &a, const auto &b) { return a.second > b.second; });\n'
+       '    std::size_t used = 0;\n'
+       '    for(std::size_t i = 0; i < ranked.size() && i < 5; ++i) {\n'
+       '        int w = std::snprintf(buf + used, len - used, "%s%s=%d", i ? ";" : "", ranked[i].first.c_str(), ranked[i].second);\n'
+       '        if(w < 0 || static_cast<std::size_t>(w) >= len - used) break;\n'
+       '        used += static_cast<std::size_t>(w);\n'
+       '    }\n'
+       '}\n'
+       'void TVPGetContinuousHandlerCounts(int *handlers, int *callbacks) {\n'
+       '    if(handlers) *handlers = static_cast<int>(TVPContinuousHandlerVector.size());\n'
+       '    if(callbacks) *callbacks = static_cast<int>(TVPContinuousEventVector.size());\n'
+       '}\n')
+assert t.count(old) == 1, ("anchor", t.count(old))
+t = t.replace(old, new, 1)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched lifecycle probe: DSH-PATCH-74 (EventIntf)")
+PY_DSH74B
+grep -q 'TVPGetEventQueueCounts' "${SRC_DIR}/cpp/core/base/EventIntf.cpp" || { echo "::error::[DSH-PATCH-74] not applied (EventIntf queue counts)" >&2; exit 1; }
+grep -q 'TVPGetEventQueueTopNames' "${SRC_DIR}/cpp/core/base/EventIntf.cpp" || { echo "::error::[DSH-PATCH-74] not applied (EventIntf top names)" >&2; exit 1; }
+grep -q 'TVPGetContinuousHandlerCounts' "${SRC_DIR}/cpp/core/base/EventIntf.cpp" || { echo "::error::[DSH-PATCH-74] not applied (EventIntf continuous counts)" >&2; exit 1; }
+python3 - "${SRC_DIR}/cpp/core/utils/impl/TimerImpl.cpp" << 'PY_DSH74C'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-PATCH-74" in t:
+    if "DshProbeCounts" in t and "TVPGetTimerThreadCounts" in t:
+        print("lifecycle probe already present (anchor verified)")
+        raise SystemExit(0)
+    raise SystemExit("DSH-PATCH-74 present but accessor missing (stale/partial patch?)")
+old = ('    static void Init();\n'
+       '\n'
+       '    static void Uninit();\n')
+new = ('    static void Init();\n'
+       '\n'
+       '    static void Uninit();\n'
+       '\n'
+       '    static void DshProbeCounts(int *list, int *pending); // [DSH-PATCH-74]\n')
+assert t.count(old) == 1, ("anchor1", t.count(old))
+t = t.replace(old, new, 1)
+old = ('void tTVPTimerThread::Uninit() {\n'
+       '    if(TVPTimerThread) {\n'
+       '        delete TVPTimerThread;\n'
+       '        TVPTimerThread = nullptr;\n'
+       '    }\n'
+       '}\n')
+new = (old +
+       '\n'
+       '//---------------------------------------------------------------------------\n'
+       '// [DSH-PATCH-74] lifecycle probe accessor (diagnostic only, no behaviour change)\n'
+       'void tTVPTimerThread::DshProbeCounts(int *list, int *pending) {\n'
+       '    if(!TVPTimerThread) {\n'
+       '        if(list) *list = -1;\n'
+       '        if(pending) *pending = -1;\n'
+       '        return;\n'
+       '    }\n'
+       '    tTJSCriticalSectionHolder holder(TVPTimerThread->TVPTimerCS);\n'
+       '    if(list) *list = static_cast<int>(TVPTimerThread->List.size());\n'
+       '    if(pending) *pending = static_cast<int>(TVPTimerThread->Pending.size());\n'
+       '}\n'
+       'void TVPGetTimerThreadCounts(int *list, int *pending) {\n'
+       '    tTVPTimerThread::DshProbeCounts(list, pending);\n'
+       '}\n')
+assert t.count(old) == 1, ("anchor2", t.count(old))
+t = t.replace(old, new, 1)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched lifecycle probe: DSH-PATCH-74 (TimerImpl)")
+PY_DSH74C
+grep -q 'TVPGetTimerThreadCounts' "${SRC_DIR}/cpp/core/utils/impl/TimerImpl.cpp" || { echo "::error::[DSH-PATCH-74] not applied (TimerImpl)" >&2; exit 1; }
+python3 - "${SRC_DIR}/cpp/core/sound/win32/WaveMixer.cpp" << 'PY_DSH74D'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-PATCH-74" in t:
+    if "TVPGetAudioRendererStreamState" in t:
+        print("lifecycle probe already present (anchor verified)")
+        raise SystemExit(0)
+    raise SystemExit("DSH-PATCH-74 present but accessor missing (stale/partial patch?)")
+old = ('void TVPReleaseAudioRenderer() {\n'
+       '    if(!TVPAudioRenderer) return;\n'
+       '    if(TVPAudioRenderer->HasStreams()) {\n'
+       '        spdlog::warn("SHINKI_EMU_KRKR_AUDIO_RELEASE_LEAKED_STREAMS releasing renderer safely");\n'
+       '    }\n'
+       '    delete TVPAudioRenderer;\n'
+       '    TVPAudioRenderer = nullptr;\n'
+       '}\n')
+new = (old +
+       '\n'
+       '//---------------------------------------------------------------------------\n'
+       '// [DSH-PATCH-74] lifecycle probe accessor (diagnostic only, no behaviour change)\n'
+       '// -1: no renderer (yet/anymore), 0: renderer alive with no streams,\n'
+       '// 1: renderer alive with live streams (leaked audio streams).\n'
+       'int TVPGetAudioRendererStreamState() {\n'
+       '    if(!TVPAudioRenderer) return -1;\n'
+       '    return TVPAudioRenderer->HasStreams() ? 1 : 0;\n'
+       '}\n')
+assert t.count(old) == 1, ("anchor", t.count(old))
+t = t.replace(old, new, 1)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched lifecycle probe: DSH-PATCH-74 (WaveMixer)")
+PY_DSH74D
+grep -q 'TVPGetAudioRendererStreamState' "${SRC_DIR}/cpp/core/sound/win32/WaveMixer.cpp" || { echo "::error::[DSH-PATCH-74] not applied (WaveMixer)" >&2; exit 1; }
+python3 - "${SRC_DIR}/shinki/native/NativeSession.cpp" << 'PY_DSH74E'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-PATCH-74" in t:
+    if "dshLifecycleDump" in t:
+        print("lifecycle probe already present (anchor verified)")
+        raise SystemExit(0)
+    raise SystemExit("DSH-PATCH-74 present but dump function missing (stale/partial patch?)")
+# 0. extern decls MUST stay at global scope (before the namespace opens):
+# the accessors are defined in the krkr2 core at global namespace, and an
+# extern decl written inside `namespace shinki::krkr` would declare
+# shinki::krkr::TVPGet... instead, which does not exist (link error).
+old = ('    } catch(...) {\n'
+       '    }\n'
+       '}\n'
+       '\n'
+       'namespace shinki::krkr {\n')
+new = ('    } catch(...) {\n'
+       '    }\n'
+       '}\n'
+       '\n'
+       '// [DSH-PATCH-74] lifecycle probe accessors (defined at global scope in the\n'
+       '// krkr2 core; declared here at global scope so the calls below resolve to ::TVPGet...).\n'
+       'extern int TVPGetBeginSystemSessionCount();\n'
+       'extern void TVPGetAtExitHandlerCounts(int *total, int *prepare, int *shutdown, int *release, int *cleanup);\n'
+       'extern void TVPGetEventQueueCounts(int *events, int *input, int *winupdate);\n'
+       'extern void TVPGetEventQueueTopNames(char *buf, std::size_t len);\n'
+       'extern void TVPGetContinuousHandlerCounts(int *handlers, int *callbacks);\n'
+       'extern void TVPGetTimerThreadCounts(int *list, int *pending);\n'
+       'extern int TVPGetAudioRendererStreamState();\n'
+       'extern tjs_int TVPGetAutoLoadPluginCount();\n'
+       '\n'
+       'namespace shinki::krkr {\n')
+assert t.count(old) == 1, ("anchor0", t.count(old))
+t = t.replace(old, new, 1)
+# 1. dump function, before NativeSession::tick
+old = 'void NativeSession::tick(float seconds) {\n'
+new = ('// [DSH-PATCH-74] lifecycle probe: snapshot the cross-session survivors.\n'
+       '// STOP = end of a session (after the 2x GC, before TVPSystemUninit);\n'
+       '// BOOT = after the next session finished booting. Only runs when\n'
+       '// LILAS_PROBE_LIFECYCLE=1; appends one line per snapshot to\n'
+       '// $HOME/Documents/dumped/lifecycle.txt. Read-only otherwise.\n'
+       'static void dshLifecycleDump(const char *phase) {\n'
+       '    if(!std::getenv("LILAS_PROBE_LIFECYCLE")) return;\n'
+       '    try {\n'
+       '        const char *home = std::getenv("HOME");\n'
+       '        std::string dir = std::string(home ? home : ".") + "/Documents/dumped";\n'
+       '        std::filesystem::create_directories(dir);\n'
+       '        FILE *f = std::fopen((dir + "/lifecycle.txt").c_str(), "a");\n'
+       '        if(!f) return;\n'
+       '        int boot = TVPGetBeginSystemSessionCount();\n'
+       '        int atTotal = 0, atPrep = 0, atShut = 0, atRel = 0, atClean = 0;\n'
+       '        TVPGetAtExitHandlerCounts(&atTotal, &atPrep, &atShut, &atRel, &atClean);\n'
+       '        int evQ = 0, evIn = 0, evWin = 0;\n'
+       '        TVPGetEventQueueCounts(&evQ, &evIn, &evWin);\n'
+       '        char topNames[512];\n'
+       '        topNames[0] = 0;\n'
+       '        TVPGetEventQueueTopNames(topNames, sizeof(topNames));\n'
+       '        int contH = 0, contCb = 0;\n'
+       '        TVPGetContinuousHandlerCounts(&contH, &contCb);\n'
+       '        int tList = 0, tPend = 0;\n'
+       '        TVPGetTimerThreadCounts(&tList, &tPend);\n'
+       '        int wins = TVPGetWindowCount();\n'
+       '        int audio = TVPGetAudioRendererStreamState();\n'
+       '        int plugins = TVPGetAutoLoadPluginCount();\n'
+       '        std::fprintf(f, "[%s] boot=%d atexit=%d(prep=%d shut=%d rel=%d clean=%d) evq=%d input=%d winupd=%d top={%s} contH=%d contCb=%d timers=list=%d pend=%d wins=%d audio=%d plugins=%d\\n",\n'
+       '            phase, boot, atTotal, atPrep, atShut, atRel, atClean, evQ, evIn, evWin, topNames, contH, contCb, tList, tPend, wins, audio, plugins);\n'
+       '        std::fclose(f);\n'
+       '    } catch(...) {\n'
+       '    }\n'
+       '}\n'
+       'void NativeSession::tick(float seconds) {\n')
+assert t.count(old) == 1, ("anchor1", t.count(old))
+t = t.replace(old, new, 1)
+old = '    if(installed_ && !TVPSystemUninitCalled && !dshSkipUninit) {\n'
+new = ('    dshLifecycleDump("STOP"); // [DSH-PATCH-74]\n'
+       '    if(installed_ && !TVPSystemUninitCalled && !dshSkipUninit) {\n')
+assert t.count(old) == 1, ("anchor2", t.count(old))
+t = t.replace(old, new, 1)
+old = ('    spdlog::info("SHINKI_EMU_KRKR_NATIVE_READY raster={}x{} stage={}x{} stride={} focused={} renderer={}",\n'
+       '        info.width, info.height, info.logical_width, info.logical_height, info.stride,\n'
+       '        ::Application->GetActivating(), rm_name ? rm_name : "unknown");\n')
+new = (old +
+       '    dshLifecycleDump("BOOT"); // [DSH-PATCH-74]\n')
+assert t.count(old) == 1, ("anchor3", t.count(old))
+t = t.replace(old, new, 1)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched lifecycle probe: DSH-PATCH-74 (NativeSession)")
+PY_DSH74E
+grep -q 'dshLifecycleDump' "${SRC_DIR}/shinki/native/NativeSession.cpp" || { echo "::error::[DSH-PATCH-74] not applied (NativeSession dump)" >&2; exit 1; }
+grep -q 'dshLifecycleDump("STOP")' "${SRC_DIR}/shinki/native/NativeSession.cpp" || { echo "::error::[DSH-PATCH-74] STOP call site missing" >&2; exit 1; }
+grep -q 'dshLifecycleDump("BOOT")' "${SRC_DIR}/shinki/native/NativeSession.cpp" || { echo "::error::[DSH-PATCH-74] BOOT call site missing" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-74 (lifecycle probe)"
 
 # [DSH-PATCH-70 20261210] seed an empty ShortCutInitialPadKeyMap (gamepad shim)
 # [Muse 2026-12-11] 保留并改为 startup 期白名单循环供给（方案 B 兜底，非根治），见 helper 内注释；.count 链对象身份未定，不列入白名单。
