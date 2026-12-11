@@ -588,3 +588,11 @@ DSH 在 D53–D56 一度认定「会话 2 的失败对象带陈旧 `debugWindowE
 - 回归（0.2.7 模拟器）：SELFTEST 六引擎 6/6；krkr A1 open OK ip741=26；LOOP5 6 会话 ip741=156、FAILED/UnhandledExc/KRKR_FINISHED/startup_error/异常转储全 0、timers 恒 31、atexit=23、STOP evq=0。
 - IPA 0.2.7 (18)：`LilaSGal-0.2.7-unsigned.ipa`，89,430,540 字节，SHA-256 009ad16b6d5adbc731d88bd213c48e581c482f6ada08797677eaba8b705532de；六引擎与主二进制均 arm64，包内版本 0.2.7/18、Bundle ID com.lilasgal.app，codesign --verify --strict --deep 通过（ad-hoc，侧载需重签）；旧包未动。注：VM 重启后 Metal Toolchain 组件丢失，xcodebuild -downloadComponent MetalToolchain 重下后构建成功。
 - 仍待 Yi 真机确认：ONS 声音是否还卡、日志浮层是否可见、横屏/存读档/重进、krkr 弹窗闪现。manifest ons commit 仍 PENDING（fork 未建）。
+
+### 15.19 Yi 的 UI 想法：CD 光盘视觉为核心（2026-12-11 深夜，Muse 记录，未改代码）
+
+- Yi 原话要点（2026-12-11 23:46 CST，重点）：①启动器首页布局与市面太雷同，要有自己的辨识度，Yi 自认想不出新布局、请 Muse 提构想；②**CD 光盘样式是核心视觉、很重要**——Yi 特别喜欢 CD 专辑，galgame 有实体盘，封面搜索出来合成 CD 盘面，要做好看；③Liquid Glass 玻璃效果多一点且统一，现在有些有有些没有。
+- 设计文档：`docs/UI-DESIGN-CD.md`（Yi 原文引用 + 提炼三点；Muse 首页构想 A CD 架/唱片墙、B 唱机模式、C 音乐 App 式，推荐 A+B 混合：顶部唱机放最近游玩、下方 CD 架陈列全部；CD 合成规格提案：Bangumi/VNDB 封面或程序化封面兜底、圆形盘面印刷+银圈+彩虹衍射光泽+中心透明环轴孔、jewel case 与书脊、状态表现、合成图缓存性能；Liquid Glass 统一清单：悬浮/操作层上玻璃、内容/阅读层不上、回退一致性）。构想均为提案、待 Yi 拍板，不是已定方案。
+- 与 UI 审查报告（2026-12-11 晚，本地 `~/workspace/your_files/LilaSGal-UI审查报告.md`）的关系：可用性硬伤先行，CD 视觉不冲突；推进顺序为先修不依赖拍板的 P0、Yi 拍板构想与审查 A/B/C、先打磨单张盘面合成、再换首页形态并统一玻璃、最后补无障碍欠账。
+- 待 Yi 拍板：首页构想 A/B/C/A+B、点盘/点盒语义（审查 A）、Hero/唱机高度（审查 B）、播放器菜单钮自动半透明（审查 C）、CD 状态表现（未拆封条/通关贴纸）要不要。
+- 标注约定重申：UI 原为 Neon 负责，Muse 改动保留原代码注释 + `[Muse 日期]` + 原因。
