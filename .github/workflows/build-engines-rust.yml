@@ -27,6 +27,19 @@ jobs:
       - name: Checkout LilaSGal
         uses: actions/checkout@v4
 
+      - name: Check free disk space (need >= 20 GB)
+        # [Muse 2026-12-11] 与 scripts 入口的 df 检查一致：余量 <20GB 拒绝构建，
+        # 避免磁盘满伪装成 vcpkg/rustc 报错（见 docs/PROJECT-MANUAL.md §5.4）。
+        # df -k 第 4 列在 macOS 与 Linux 上都是 Available(KiB)，NR==2 取数据行。
+        run: |
+          FREE_KB=$(df -k . | awk 'NR==2 {print $4}')
+          FREE_GB=$((FREE_KB / 1024 / 1024))
+          echo "Free disk space: ${FREE_GB} GB"
+          if [ "${FREE_GB}" -lt 20 ]; then
+            echo "::error::Free disk space is ${FREE_GB} GB (< 20 GB). Free space before building (e.g. clear build/engines/*/cargo-target, ~/.cache/vcpkg)."
+            exit 1
+          fi
+
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
