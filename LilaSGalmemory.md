@@ -503,3 +503,12 @@ DSH 在 D53–D56 一度认定「会话 2 的失败对象带陈旧 `debugWindowE
 - 路线图 5（f5cb0b7）：defaultEncoding 加 UserDefaults 持久化（key `lilas.defaultEncoding`）；M6 补丁迁移 E10——用 GitHub 连接器读工具在 pin 的 siglus_rs commit（3cdd4a80）上核对真实文件（old 文本全文件恰好 1 处），/tmp 临时仓库 `git apply --check` 通过后才入库 `patches/siglus/0010-wgpu-limits-adapter.patch`，构建脚本改成 check 后应用、失败 exit 1；新建 `docs/TEST-GAMES.md`（只记 1 款已知 CafeStella，其余全标未验证）；MinimumOSVersion 全仓扫过，无残留。
 - 自检：`cargo test -p lilas-core` 35 单测 + 1 集成全部通过；bash -n、yaml 校验、E10 的 git apply --check 与模拟验证通过；Swift 仍未编译验证（Linux 无 Xcode），等真机/模拟器测试。
 - 还剩什么：krkr 根因仍停在 `.count` ip=741；四引擎 A1–A8 全未验证（缺真游戏）；E1/E2/E5/E8/E9 补丁迁移待 VM；ZIP64/流式解压、存档快照回滚是 M4 Rust 迁移范围；“退出当前游戏”是否改走保活、VNDB sexual 标记过滤待产品决定；LilaONS fork 待有组织权限的人建（fork Yuri @ c8d053c），建好后把 `engines/ons/` 移入 fork 再 pin commit。
+
+### 15.10 krkr2 重进根因修好（2026-12-11 下午，Muse 在 VM 上验证通过）
+
+- 新基线（冷启动）：CafeStella 首次进入也失败在 `.count ip=741`，与证据包“会话 1 OK、会话 2 失败”不符——证据包会话 1 是暖状态，冷启动第一次进就失败。
+- #71 探针（`LILAS_PROBE_RA=1`，radump.txt）：两次测试完全一致，`ip=741 member=count code2=-80 ty=1`。code2 是字节偏移，sizeof(tTJSVariant)=20，所以 -80 对应 %-4，不是证据包片段里的 %-7；ty=1 是 tvtObject，不是 null。
+- #72（根因，`scripts/build_krkr2_ios.sh`）：反汇编证明 ip=741 在游戏 `system/Initiallze.tjs` 顶层，`new Array()` 装 25 个归档名后循环 `Storages.addArchive`；元凶是 #69 本身——条件太宽，对任何负号槽位里的对象都换成 global，真实 Array 被换成没有 count 的 global → hr=-1001。修复只改一个条件：只有槽位真的没有对象（`clo.Object == nullptr`）时才回退 global。重编后冷启动 `open() OK raster=1920x1080`。新 framework MD5 5793edc5，tarball SHA ba512a61。
+- #73（重进，同一脚本）：第二会话仍失败在 `MenuItem` 空读，radump 最后命中 `ip=10 member=MenuItem code2=20 obj=0x0`。反汇编证明致命点在 `system/Menus.tjs` 的 `KAGMenuItem.finalize`（object 5）：`global %1`（ip=8）后 `gpd %2, %1.MenuItem`（ip=10）；被 finalize 的是上一局的孤儿对象，其 TJS 实例的 Global 已在 stop() 时释放，`global %1` 得 null，抛 `Accessing to nullptr object`，异常外泄到正在执行的 `createMyMenus` 帧（`tTJSCustomObject::Finalize()` 只 catch `eTJSSilent`）。修复只加一个 catch：在 `tjsObject.cpp` 的 `Finalize()` 里 catch `eTJS`（`eTJSError`/`eTJSScriptException`/`eTJSVariantError` 的基类），finalizer 抛错不再 abort 触发释放的无关帧，也不再跳过其后的原生 `Invalidate()` + `DeleteAllMembers()`。重编后 `REOPEN_LOOP=1` 第二会话 `open() OK`（237 次 ip=10 空读全被接住，全菜单建成），首次进入不受影响。新 framework MD5 61834a71，tarball SHA 7fd6771d。
+- 残留非致命：两会话各一次 `readfail.txt` 的 `member=ShortCutInitialPadKeyMap ip=2 hr=-1001`（#70 播种未覆盖该读取路径），不阻断 open，待单独立项。
+- 构建注意：裸 SSH 环境 PATH 缺 `~/tools/bin` 会撞上 bison 2.3（要求 >= 3.8.2）失败，重编时固定 `PATH=$HOME/.cargo/bin:$HOME/tools/bin:...`；构建输出放 /Volumes/Build（120GB 盘），系统盘只剩 ~8.5GB。
