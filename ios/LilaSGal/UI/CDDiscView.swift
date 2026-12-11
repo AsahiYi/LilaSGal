@@ -138,7 +138,7 @@ struct CDDiscView: View {
             // 中心透明环（透出环境光感）+ 厂牌小字
             Circle()
                 .fill(.ultraThinMaterial)
-                .frame(width: diameter * 0.34, height: diameter * 0.34)
+                .frame(width: diameter * 0.30, height: diameter * 0.30)
                 .overlay {
                     Circle().strokeBorder(.white.opacity(0.35), lineWidth: 0.7)
                 }
@@ -286,7 +286,7 @@ struct CDTurntableView: View {
                 // 唱机面板（Liquid Glass，docs §4.1 悬浮/操作层）
                 RoundedRectangle(cornerRadius: 30, style: .continuous)
                     .fill(.clear)
-                    .lilasGlassCard(cornerRadius: 30, tint: accent.opacity(0.55), interactive: false)
+                    .lilasGlassCard(cornerRadius: 30, tint: accent.opacity(0.28), interactive: false)
 
                 // 转盘
                 Circle()
@@ -297,13 +297,13 @@ struct CDTurntableView: View {
                             center: .center, startRadius: 10, endRadius: 150
                         )
                     )
-                    .frame(width: 252, height: 252)
+                    .frame(width: 240, height: 240)
                     .overlay {
                         Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.8)
                     }
                     .shadow(color: .black.opacity(0.30), radius: 16, x: 0, y: 10)
 
-                CDDiscView(game: game, image: image, diameter: 238,
+                CDDiscView(game: game, image: image, diameter: 224,
                            rotationDegrees: spin && !reduceMotion ? 360 : 0,
                            sheenDegrees: -35)
                     .animation(
@@ -370,7 +370,7 @@ struct CDTurntableView: View {
                 }
             }
         }
-        .padding(.top, 64) // 让开导航栏/搜索区（原型值，真机再调）
+        .padding(.top, 108) // 让开导航栏+搜索框（原型值，真机再调）
     }
 
     private var tonearm: some View {
