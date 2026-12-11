@@ -11,7 +11,8 @@ struct LibraryView: View {
     @ObservedObject var store: GameLibraryStore
     @Environment(\.colorScheme) private var colorScheme
 
-    @AppStorage("lilas.libraryLayout.cd") // [Muse 2026-12-11] 换 key：CD 原型默认网格 CD 架，旧持久化的列表模式不带过来 private var layoutRaw: String = LibraryLayoutMode.grid.rawValue
+    // [Muse 2026-12-11] 换 key（原 lilas.libraryLayout）：CD 原型默认网格 CD 架，旧持久化的列表模式不带过来
+    @AppStorage("lilas.libraryLayout.cd") private var layoutRaw: String = LibraryLayoutMode.grid.rawValue
     @State private var showFolderImporter = false
     @State private var showZipImporter = false
     @State private var selectedGameForDetail: GameItem?
