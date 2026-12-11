@@ -556,3 +556,4 @@ DSH 在 D53–D56 一度认定「会话 2 的失败对象带陈旧 `debugWindowE
 - 关键修复（详见 engines/ons/MODIFICATIONS.md）：exit()→lilaons_exit 抛异常+game_main catch；SDL_SetMainReady；SDL iOS 平台桩（IsIPad/OpenFP/JoystickDriver 全槽 no-op）；SDL_config Linux 宏 undef；lua os.execute 桩；SDL_IMAGE_USE_COMMON_BACKEND；audio_run 初始化竞态守卫；AudioClose join 线程。
 - 验证：模拟器合成 GBK 游戏画面/中文文字/3 次点击推进/end 干净回库、同进程 stop+restart 重进通过；真 NScripter 游戏（Yi 提供，710MB）detector 识别 onscripter、1024x768 标题画面、START 进对话、点击推进文字通过。模拟器竖屏下画面旋转 90°（宿主要求横屏、模拟器 VC 仅竖屏），真机横屏待 Yi 验证。
 - manifest ons enabled=true、reentrant=true（模拟器同进程重进验证；真机待测）；commit 仍 PENDING（fork 未建，源码=pin 上游+构建脚本补丁）。真机 arm64 LilaONS.framework 已编成（仅导出 _shinki_emu_query，含 GPL/NOTICE/MODIFICATIONS）。
+- IPA 0.2.5 (16)：LilaSGal-0.2.5-unsigned.ipa，89,412,607 字节，SHA-256 debe75c0d1b939df323579347757555cf135e687f9e31537864342c109f1db5b；含六引擎 arm64（krkr2 #76 版 + LilaONS 新内置，包内 GPL/NOTICE/MODIFICATIONS），ad-hoc 签名（侧载需重签）；旧包未动。待 Yi 真机测：ONS 横屏方向、真游戏对话/存读档、重进、弹窗闪现是否消失。
