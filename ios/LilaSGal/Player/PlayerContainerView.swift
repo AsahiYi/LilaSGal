@@ -692,7 +692,22 @@ struct PlayerContainerView: View {
 
     private func adoptKeptSessionIfAvailable() {
         guard adoptedSession != nil else { return }
-        _ = GameSessionKeeper.shared.take(key: sessionKeepKey)
+        // [Muse 2026-12-11] 原文：_ = GameSessionKeeper.shared.take(key: sessionKeepKey)
+        // 原因：take() 返回的 Entry 里带有旧的 security-scoped releaseScope（上次退出时
+        // keepSessionForLater() 把 stopScopeHandler 存进 keeper 的唯一句柄）；原代码用 _ 丢弃
+        // 返回值，旧 scope 从此再也停不掉——而 onAppear 刚又为同一目录新取了一个 scope
+        // （stopScopeHandler），于是每次重进同一原地导入游戏就漏一次 start/stop 配对。
+        // 修法：取回旧 releaseScope 恢复为 stopScopeHandler，同时释放刚新取的多余 scope
+        // （保活会话本来就跑在旧 scope 之下，两个 scope 指向同一目录，留旧的即可）。
+        // 保守点：只有旧 Entry 真带 releaseScope 时才释放新 scope；若旧会话本就没有 scope
+        // （如上次 onAppear 时 resolve 失败），保留新 scope 不动，避免会话进行中失访。
+        // _ = GameSessionKeeper.shared.take(key: sessionKeepKey)
+        guard let entry = GameSessionKeeper.shared.take(key: sessionKeepKey) else { return }
+        if let keptScope = entry.releaseScope {
+            let freshScope = stopScopeHandler
+            stopScopeHandler = keptScope
+            freshScope?()
+        }
         hasStartedEngine = true
         shinkiSession.setPaused(false)
         LaunchDiagnostics.log("[DSH-KEEPALIVE] adopted session for \(game.title)")

@@ -3559,51 +3559,14 @@ PY_DSH42
 grep -q 'DSH-DUMP-ONCE' "${SRC_DIR}/shinki/native/NativeSession.cpp" || { echo "::error::[DSH-PATCH-42] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-42 (storage dump)"
 
-# [DSH-PATCH-43 20261209] probe script-global identity + debugWindowEnabled presence
-python3 - "${SRC_DIR}/shinki/native/NativeSession.cpp" << 'PY_DSH43'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-t = p.read_text(encoding="utf-8")
-if "DSH-PROBE-GLOBAL" in t:
-    raise SystemExit(0)
-tick = "void NativeSession::tick(float seconds) {"
-if t.count(tick) != 1:
-    raise SystemExit("tick anchor count=%d" % t.count(tick))
-probe = "\n".join([
-    "// [DSH-PROBE-GLOBAL] one-shot: who is the script global, and does it already own",
-    "// debugWindowEnabled? Compared between the first and the second session.",
-    "static void dshProbeGlobalOnce() {",
-    "    static int calls = 0;",
-    "    ++calls;",
-    "    if(calls == 5) spdlog::warn(\"SHINKI_EMU_KRKR_DBG DSH-PROBE-TICK calls=5 env={}\", std::getenv(\"LILAS_PROBE_GLOBAL\") ? 1 : 0);",
-    "    if(calls != 60) return;",
-    "    if(!std::getenv(\"LILAS_PROBE_GLOBAL\")) return;",
-    "    try {",
-    "        tTJS *vm = TVPGetScriptEngine();",
-    "        if(!vm) { spdlog::warn(\"SHINKI_EMU_KRKR_DBG DSH-PROBE-GLOBAL no-vm\"); return; }",
-    "        iTJSDispatch2 *g = vm->GetGlobalNoAddRef();",
-    "        tTJSVariant v;",
-    "        const tjs_error er = g->PropGet(0, TJS_W(\"debugWindowEnabled\"), nullptr, &v, g);",
-    "        spdlog::warn(\"SHINKI_EMU_KRKR_DBG DSH-PROBE-GLOBAL vm={} global={} dbgwin_er={} type={}\",",
-    "            static_cast<const void *>(vm), static_cast<const void *>(g), static_cast<int>(er), static_cast<int>(v.Type()));",
-    "    } catch(...) { spdlog::warn(\"SHINKI_EMU_KRKR_DBG DSH-PROBE-GLOBAL failed\"); }",
-    "}",
-    "",
-])
-t = t.replace(tick, probe + tick, 1)
-t = t.replace(tick, tick + "\n    dshProbeGlobalOnce();", 1)
-if '#include "tjs.h"' not in t and "#include \"tjs2/tjs.h\"" not in t:
-    lines = t.split("\n")
-    for i, l in enumerate(lines):
-        if l.startswith("#include"):
-            lines.insert(i, '#include "tjs.h" // [DSH-PROBE-GLOBAL]')
-            break
-    t = "\n".join(lines)
-p.write_text(t, encoding="utf-8")
-print("[krkr2] Patched global probe: DSH-PROBE-GLOBAL")
-PY_DSH43
-grep -q 'DSH-PROBE-GLOBAL' "${SRC_DIR}/shinki/native/NativeSession.cpp" || { echo "::error::[DSH-PATCH-43] not applied" >&2; exit 1; }
-echo "[krkr2] Verified DSH-PATCH-43 (global probe)"
+# [Muse 2026-12-11] 已删除：DSH-PATCH-43（script-global 身份 + debugWindowEnabled 探针）。
+# 原因：QK-REVIEW §5 阶段 0 第 1 步明确要求删除 #43；该探针在 NativeSession::tick 热路径上每帧调一次
+# dshProbeGlobalOnce()，而它要回答的问题（objthis/global 身份之争）已在 QK-REVIEW §3 定论——是 #46 在
+# D52 重写了取值方式，现场未变；M1 改走 spdlog 文件 sink 拿被吞的 startup.tjs 异常，不再需要本探针。
+# 探针默认关（LILAS_PROBE_GLOBAL），删的是诊断代码，不改游戏逻辑；如 M1 又需要 global 身份数据，
+# 从 git 历史恢复本块即可。被删块原文摘要：python3 heredoc PY_DSH43，向 shinki/native/NativeSession.cpp
+# 的 tick() 插 dshProbeGlobalOnce()（calls==5 记一次 env，calls==60 且 LILAS_PROBE_GLOBAL=1 时读
+# GetGlobalNoAddRef() 的 debugWindowEnabled 并写 spdlog），随后 grep 校验 'DSH-PROBE-GLOBAL'。
 
 # [DSH-PATCH-45 20261209] file-based probe (log pipeline unreliable, see D45)
 # [Muse 2026-12-11] 只读化：8 次 PropSet 写改为 PropGet 读（与 #47 同款只读探针）；门控仍为 LILAS_PROBE_GLOBAL，默认关。
@@ -4787,6 +4750,11 @@ if [[ -f "${SRC_DIR}/MODIFICATIONS.md" ]]; then
   cp "${SRC_DIR}/MODIFICATIONS.md" "${FW_DIR}/MODIFICATIONS.md"
 fi
 
+# [Muse 2026-12-11] M6 版本核对：本模板的 MinimumOSVersion 原文是 16.0，App 的部署目标是 iOS 17.0
+# （ios/project.yml 全局与 target 两处 deploymentTarget 均为 "17.0"），framework 随 App 打包、
+# App 本身装不到 iOS 16 上，所以 16.0 的下限实际永远够不着，统一改成 17.0；CFBundleShortVersionString
+# 的 1.5.0 是 krkr2 framework 自身的版本，有意不与 App 版本（0.2.2）同步——App 版本唯一来源是
+# ios/project.yml 的 MARKETING_VERSION / CURRENT_PROJECT_VERSION，经 $(...) 进 Info.plist。
 cat > "${FW_DIR}/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -4809,7 +4777,7 @@ cat > "${FW_DIR}/Info.plist" << EOF
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>MinimumOSVersion</key>
-    <string>16.0</string>
+    <string>17.0</string>
     <key>CFBundleSupportedPlatforms</key>
     <array>
         <string>${SUPPORTED_PLATFORM}</string>

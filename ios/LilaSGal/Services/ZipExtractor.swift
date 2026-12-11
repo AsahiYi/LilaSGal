@@ -15,6 +15,10 @@ enum ZipExtractorError: LocalizedError {
     case exceedsEntrySizeLimit(String, Int64)
     case exceedsFileCountLimit(Int)
     case crcMismatch(String)
+    // [Muse 2026-12-11] 新增：加密条目拒绝；原因：QK-REVIEW 服务层“ZipExtractor 未处理加密条目”（高）——
+    // 加密条目没有口令根本解不开，原先会把密文当明文解（stored 直接写出密文、deflate 解压失败或 CRC 不符），
+    // 报错含糊且可能落盘垃圾文件；现在 general-purpose flag bit 0 置位即明确拒掉，提示用户用原地导入或先解密。
+    case encryptedEntry(String)
 
     var errorDescription: String? {
         switch self {
@@ -27,6 +31,7 @@ enum ZipExtractorError: LocalizedError {
         case .exceedsEntrySizeLimit(let name, let limit): return "单个文件过大（\(name)，超过 \(limit / 1024 / 1024) MB），已停止解压。"
         case .exceedsFileCountLimit(let limit): return "压缩包文件数超过上限（\(limit) 个），已停止解压。"
         case .crcMismatch(let name): return "解压校验失败（CRC 不符）：\(name)"
+        case .encryptedEntry(let name): return "压缩包条目已加密，暂不支持解密：\(name)，请先解密或用原地导入。"
         }
     }
 }
@@ -111,6 +116,12 @@ enum ZipExtractor {
             if normalizedName.hasSuffix("/") {
                 try fm.createDirectory(at: targetURL, withIntermediateDirectories: true)
                 continue
+            }
+
+            // [Muse 2026-12-11] 新增：拒绝加密条目（general-purpose bit flag bit 0）；原因见 encryptedEntry 注释。
+            // 位置在目录分支之后、大小算账之前：加密条目不计入解压预算，直接拒掉。
+            if (flags & 0x0001) != 0 {
+                throw ZipExtractorError.encryptedEntry(normalizedName)
             }
 
             // [Muse 2026-12-11] 新增：zip bomb 上限检查（用 central directory 声明的未压缩大小先算账，膨胀前拦截）；原因：原先无上限，恶意包可在 inflate 时撑爆内存/磁盘。

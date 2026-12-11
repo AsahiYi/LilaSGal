@@ -124,24 +124,41 @@ fi
 # 原因：该外层 if 曾把 E2/E5/E8/E9/E10 全部包住，core-ci.py 缺失时六个补丁静默跳过；
 #   各补丁现已移出嵌套、各自独立判断，E1 自己的守卫移到 E1 heredoc 之前（文本未变，仅移动位置）
 # [DSH-PATCH-E10 20261209] siglus: clamp wgpu limits to the adapter's advertised limits
+# [Muse 2026-12-11] M6 迁移：heredoc 改成 patches/siglus/0010-wgpu-limits-adapter.patch，
+#   先 git apply --check 再应用，失败报错退出（与 E1/E9 的严格做法一致）。
+#   patch 生成依据：GitHub 连接器在 manifest pin 的 siglus_rs commit
+#   3cdd4a80a2247ef61a24bd86a907af0213067a0c 上读到的
+#   crates/siglus_scene_vm/src/render/mod.rs 真实内容（blob sha caaf727…，
+#   锚点 "required_limits: wgpu::Limits::default()," 全文件恰好 1 处），
+#   在 /tmp 临时 git 仓库里生成并跑 git apply --check 验证通过后才入库。
+#   原文（被替换掉的 heredoc）：
+#   python3 - "${SRC_DIR}/crates/siglus_scene_vm/src/render/mod.rs" <<'PY_E10'
+#   import pathlib, sys
+#   p = pathlib.Path(sys.argv[1])
+#   t = p.read_text(encoding="utf-8")
+#   old = "                required_limits: wgpu::Limits::default(),\n"
+#   new = ("                // [DSH-PATCH-E10] iOS simulator Metal exposes max_inter_stage_shader_variables=15;\n"
+#          "                // requesting the generic defaults aborts device creation, so ask for exactly\n"
+#          "                // what this adapter advertises.\n"
+#          "                required_limits: adapter.limits(),\n")
+#   if t.count(old) != 1:
+#       print("::error::[engine] siglus limits anchor not found; cannot apply DSH-PATCH-E10")
+#       raise SystemExit(1)
+#   p.write_text(t.replace(old, new, 1), encoding="utf-8")
+#   print("[engine] siglus wgpu limits clamped to adapter (DSH-PATCH-E10)")
+#   PY_E10
 if [[ -f "${SRC_DIR}/crates/siglus_scene_vm/src/render/mod.rs" ]]; then
-python3 - "${SRC_DIR}/crates/siglus_scene_vm/src/render/mod.rs" <<'PY_E10'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-t = p.read_text(encoding="utf-8")
-old = "                required_limits: wgpu::Limits::default(),\n"
-new = ("                // [DSH-PATCH-E10] iOS simulator Metal exposes max_inter_stage_shader_variables=15;\n"
-       "                // requesting the generic defaults aborts device creation, so ask for exactly\n"
-       "                // what this adapter advertises.\n"
-       "                required_limits: adapter.limits(),\n")
-if t.count(old) != 1:
-    # [Muse 2026-12-11] 原文：print("[engine] siglus limits anchor not found; skipping E10") / raise SystemExit(0)
-    # 原因：锚点不匹配时静默跳过会产出未打补丁的引擎，改为报错退出（与 E1 的严格做法一致）
-    print("::error::[engine] siglus limits anchor not found; cannot apply DSH-PATCH-E10")
-    raise SystemExit(1)
-p.write_text(t.replace(old, new, 1), encoding="utf-8")
-print("[engine] siglus wgpu limits clamped to adapter (DSH-PATCH-E10)")
-PY_E10
+  _E10_PATCH="${ROOT_DIR}/patches/siglus/0010-wgpu-limits-adapter.patch"
+  if [[ ! -f "${_E10_PATCH}" ]]; then
+    echo "::error::[engine] E10 patch missing: ${_E10_PATCH}" >&2
+    exit 1
+  fi
+  (cd "${SRC_DIR}" && git apply --check "${_E10_PATCH}" && git apply "${_E10_PATCH}") || {
+    echo "::error::[engine] cannot apply DSH-PATCH-E10 (patches/siglus/0010-wgpu-limits-adapter.patch)" >&2
+    exit 1
+  }
+  unset _E10_PATCH
+  echo "[engine] siglus wgpu limits clamped to adapter (DSH-PATCH-E10)"
 fi
 
 # [DSH-PATCH-E9 20261209] cross-build guard: some engines compare host != expected_host only
@@ -355,6 +372,11 @@ for doc in LICENSE LICENSE-MPL-2.0 LICENSE-MIT LICENSE-APACHE MODIFICATIONS.md T
   fi
 done
 
+# [Muse 2026-12-11] M6 版本核对：本模板的 MinimumOSVersion 原文是 16.0，App 的部署目标是 iOS 17.0
+# （ios/project.yml 全局与 target 两处 deploymentTarget 均为 "17.0"），framework 随 App 打包、
+# App 本身装不到 iOS 16 上，所以 16.0 的下限实际永远够不着，统一改成 17.0；CFBundleShortVersionString
+# 的 1.0.0 是本引擎 framework 自身的版本，有意不与 App 版本（0.2.2）同步——App 版本唯一来源是
+# ios/project.yml 的 MARKETING_VERSION / CURRENT_PROJECT_VERSION，经 $(...) 进 Info.plist。
 cat > "${FW_DIR}/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -377,7 +399,7 @@ cat > "${FW_DIR}/Info.plist" << EOF
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>MinimumOSVersion</key>
-    <string>16.0</string>
+    <string>17.0</string>
     <key>CFBundleSupportedPlatforms</key>
     <array>
         <string>${PLATFORM_NAME}</string>

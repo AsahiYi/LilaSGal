@@ -37,7 +37,12 @@ enum LilaSCoreBridge {
             title: directoryURL.lastPathComponent,
             entryFile: "",
             coverRelPath: "",
-            recommendedEncoding: TextEncodingOption.gbk.rawValue,
+            // [Muse 2026-12-11] 原文：recommendedEncoding: TextEncodingOption.gbk.rawValue
+            // 原因：编码统一（M4 / QK-REVIEW 服务层“编码规则三处冲突”）——这是 Rust 检测完全失败
+            // （JSON 为空/解码失败）时的兜底，没有任何 Rust 识别结果，不应冒充一次“gbk 推荐”；
+            // 按统一规则“Rust 结果优先、用户设置兜底、最后默认 sjis（日文游戏占多数）”落到 sjis。
+            // GameLibraryStore.makeGameItem 遇到 unknown + confidence==0 时还会再用用户设置兜底。
+            recommendedEncoding: TextEncodingOption.sjis.rawValue,
             needsStartupTjs: false,
             signals: [],
             candidates: []

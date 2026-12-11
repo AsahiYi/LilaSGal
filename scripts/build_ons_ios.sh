@@ -186,6 +186,11 @@ cp "${SRC_DIR}/shinki/licenses/GPL-2.0.txt" "${FW_DIR}/LICENSE-GPL-2.0.txt"
 cp "${SRC_DIR}/shinki/NOTICE" "${FW_DIR}/NOTICE"
 cp "${SRC_DIR}/shinki/MODIFICATIONS.md" "${FW_DIR}/MODIFICATIONS.md"
 
+# [Muse 2026-12-11] M6 版本核对：本模板的 MinimumOSVersion 原文是 16.0，App 的部署目标是 iOS 17.0
+# （ios/project.yml 全局与 target 两处 deploymentTarget 均为 "17.0"），framework 随 App 打包、
+# App 本身装不到 iOS 16 上，所以 16.0 的下限实际永远够不着，统一改成 17.0；CFBundleShortVersionString
+# 的 0.1.0 是 ONS framework 自身的版本，有意不与 App 版本（0.2.2）同步——App 版本唯一来源是
+# ios/project.yml 的 MARKETING_VERSION / CURRENT_PROJECT_VERSION，经 $(...) 进 Info.plist。
 cat > "${FW_DIR}/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -208,7 +213,7 @@ cat > "${FW_DIR}/Info.plist" << EOF
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>MinimumOSVersion</key>
-    <string>16.0</string>
+    <string>17.0</string>
     <key>CFBundleSupportedPlatforms</key>
     <array>
         <string>${SUPPORTED_PLATFORM}</string>

@@ -102,11 +102,19 @@ struct EngineMeta {
 
 fn engine_meta(id: &str) -> EngineMeta {
     match id {
-        "ethornell" => EngineMeta { id: "ethornell", name: "BGI / Ethornell", mode: RenderMode::NativeView, stage: 1 },
-        "siglus" => EngineMeta { id: "siglus", name: "SiglusEngine", mode: RenderMode::NativeView, stage: 1 },
+        // [Muse 2026-12-11] 原文：mode: RenderMode::NativeView。原因：宿主实测所有已安装引擎都走
+        // cpu_rgba8 的 Metal 纹理上传（PlayerContainerView.swift 的 [Muse 2026-12-11] 注释），
+        // native_view 分支只是未接线的占位；manifest.json 与 engines/README.md 已同步为 cpu_rgba8。
+        // "ethornell" => EngineMeta { id: "ethornell", name: "BGI / Ethornell", mode: RenderMode::NativeView, stage: 1 },
+        "ethornell" => EngineMeta { id: "ethornell", name: "BGI / Ethornell", mode: RenderMode::CpuRgba8, stage: 1 },
+        // [Muse 2026-12-11] 原文：mode: RenderMode::NativeView（同 ethornell 一条的理由，见上）。
+        // "siglus" => EngineMeta { id: "siglus", name: "SiglusEngine", mode: RenderMode::NativeView, stage: 1 },
+        "siglus" => EngineMeta { id: "siglus", name: "SiglusEngine", mode: RenderMode::CpuRgba8, stage: 1 },
         "reallive" => EngineMeta { id: "reallive", name: "RealLive / AVG32 / UK2", mode: RenderMode::CpuRgba8, stage: 1 },
         "softpal" => EngineMeta { id: "softpal", name: "SoftPAL", mode: RenderMode::CpuRgba8, stage: 1 },
-        "fvp" => EngineMeta { id: "fvp", name: "FVP (Favorite)", mode: RenderMode::NativeView, stage: 1 },
+        // [Muse 2026-12-11] 原文：mode: RenderMode::NativeView（同 siglus 一条的理由，见上）。
+        // "fvp" => EngineMeta { id: "fvp", name: "FVP (Favorite)", mode: RenderMode::NativeView, stage: 1 },
+        "fvp" => EngineMeta { id: "fvp", name: "FVP (Favorite)", mode: RenderMode::CpuRgba8, stage: 1 },
         "tyrano" => EngineMeta { id: "tyrano", name: "TyranoScript", mode: RenderMode::WebView, stage: 1 },
         "krkr" => EngineMeta { id: "krkr", name: "KiriKiri 2 / Z", mode: RenderMode::CpuRgba8, stage: 2 },
         "cmvs" => EngineMeta { id: "cmvs", name: "CMVS / CVNS", mode: RenderMode::CpuRgba8, stage: 3 },
@@ -146,21 +154,73 @@ fn add_score(
     }
 }
 
+// [Muse 2026-12-11] 原文：
+// fn looks_chinese_hint(name_lower: &str) -> bool {
+//     let keywords = ["chs", "cht", "cn", "zh", "汉化", "中文", "简体", "繁體", "补丁", "gbk"];
+//     if keywords.iter().any(|k| name_lower.contains(k)) {
+//         return true;
+//     }
+//     // Check CJK Unified Ideographs in folder/file names (very common in Chinese hard-disk packs)
+//     name_lower.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+// }
+// 原因：最后一行“任一汉字即中文提示”是错的——日文游戏标题/文件名里同样满是汉字
+// （如「千恋万花」「月姫」），旧逻辑会把它们误判为简中、建议 gbk。
+// 改为按语言分信号：日文（假名/日文关键词）→ sjis；简体（关键词/简体特有字）→ gbk；
+// 繁体（关键词/繁体特有字）→ big5；无任何语言信号的汉字串默认 sjis（本目录以日文游戏为主，
+// 且旧默认分支本就是 sjis）。注意：中日共用字（如 国/学/体/万/点/发）刻意不在任一特有字表里，
+// 简体特有字只取日文用繁体写法（或无对应汉字）的字，繁体特有字只取现代日文基本不用的字；
+// 九州体/旧字体标题等边界情况仍可能误判，见各表注释。
 fn looks_chinese_hint(name_lower: &str) -> bool {
     let keywords = ["chs", "cht", "cn", "zh", "汉化", "中文", "简体", "繁體", "补丁", "gbk"];
     if keywords.iter().any(|k| name_lower.contains(k)) {
         return true;
     }
-    // Check CJK Unified Ideographs in folder/file names (very common in Chinese hard-disk packs)
-    name_lower.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+    // 简体特有字：日文对应写法是繁体字（或无对应汉字），如 汉→漢、语→語、说→説。
+    // 刻意排除中日共用字（国/学/体/万/点/发/乐/龙等，日文新字体写法与简体相同）。
+    name_lower.chars().any(|c| SIMPLIFIED_ONLY_CHARS.contains(&c))
+}
+
+/// 简体特有字表（与 SIMPLIFIED_ONLY_CHARS 对照：同一字的繁体写法见下表）。
+const SIMPLIFIED_ONLY_CHARS: &[char] = &[
+    '汉', '语', '说', '读', '让', '认', '识', '试', '视', '话', '谢', '谁', '们', '为', '头',
+    '对', '关', '义', '仅', '网', '录', '铁', '钱', '镜', '长', '门', '问', '间', '还', '过',
+    '达', '运', '动', '这', '岁', '写', '卖', '么', '吗', '呢', '馆',
+];
+
+/// 日文提示：假名（平假名/片假名）是最强信号；另加日文关键词。
+/// 注意 "ja" 不作关键词（子串太泛，如 "jan"、"major" 都会误中）。
+fn looks_japanese_hint(name_lower: &str) -> bool {
+    let keywords = ["日本語", "日本", "japanese", "sjis", "shift-jis", "shift_jis", "cp932"];
+    if keywords.iter().any(|k| name_lower.contains(k)) {
+        return true;
+    }
+    name_lower.chars().any(|c| {
+        ('\u{3040}'..='\u{309F}').contains(&c) // 平假名
+            || ('\u{30A0}'..='\u{30FF}').contains(&c) // 片假名
+    })
 }
 
 // [Muse 2026-12-11] 新增：繁体提示与简体提示分开跟踪，繁体建议 big5 而非 gbk。
 fn looks_traditional_hint(name_lower: &str) -> bool {
-    ["cht", "繁體", "繁体", "big5"]
+    if ["cht", "繁體", "繁体", "big5"]
         .iter()
         .any(|k| name_lower.contains(k))
+    {
+        return true;
+    }
+    // 繁体特有字：现代日文基本不用的繁体写法（如 體→体、學→学）。
+    // 刻意排除日文仍用的字（如 龍「龍が如く」、機、館、過/達/運/動「過去/友達/運動/動物」）。
+    name_lower
+        .chars()
+        .any(|c| TRADITIONAL_ONLY_CHARS.contains(&c))
 }
+
+/// 繁体特有字表（与 SIMPLIFIED_ONLY_CHARS 一一对应，如 讀↔读、說↔说）。
+const TRADITIONAL_ONLY_CHARS: &[char] = &[
+    '體', '學', '讀', '說', '讓', '認', '識', '試', '視', '話', '謝', '誰', '頭', '對', '關',
+    '義', '僅', '網', '錄', '鐵', '錢', '鏡', '長', '門', '問', '間', '靈', '廣', '觸', '觀',
+    '龜', '歲', '寫', '賣', '麼', '嗎', '呢', '這', '與',
+];
 
 fn is_cover_ext(ext: &str) -> bool {
     matches!(ext, "png" | "jpg" | "jpeg" | "webp" | "bmp")
@@ -235,6 +295,9 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
     let mut has_chinese_hint = looks_chinese_hint(&title.to_lowercase());
     // [Muse 2026-12-11] 新增：繁体提示单独跟踪，用于编码建议 big5（简体仍 gbk）。
     let mut has_traditional_hint = looks_traditional_hint(&title.to_lowercase());
+    // [Muse 2026-12-11] 新增：日文提示单独跟踪（假名/日文关键词），用于编码建议 sjis；
+    // 旧逻辑里任一汉字都会置 has_chinese_hint，导致日文游戏被误判为 gbk，见 looks_chinese_hint 注释。
+    let mut has_japanese_hint = looks_japanese_hint(&title.to_lowercase());
     let mut has_krkr_xp3 = false;
     let mut has_krkr_data_xp3 = false;
     let mut has_startup_tjs = false;
@@ -278,6 +341,10 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
 
             if looks_chinese_hint(&lower) {
                 has_chinese_hint = true;
+            }
+            // [Muse 2026-12-11] 新增：日文提示单独跟踪（假名/日文关键词），见上。
+            if looks_japanese_hint(&lower) {
+                has_japanese_hint = true;
             }
             // [Muse 2026-12-11] 新增：繁体提示单独跟踪，用于编码建议 big5。
             if looks_traditional_hint(&lower) {
@@ -569,12 +636,26 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
         ),
     };
 
+    // [Muse 2026-12-11] 原文：
+    // let recommended_encoding = if engine_id == "tyrano" || engine_id == "renpy" || engine_id == "krkr" {
+    //     "utf8".to_string()
+    // } else if has_traditional_hint {
+    //     "big5".to_string()
+    // } else if has_chinese_hint {
+    //     "gbk".to_string()
+    // } else {
+    //     "sjis".to_string()
+    // };
+    // 原因：旧 has_chinese_hint 由“任一汉字”置位，日文游戏必中 gbk；现按语言分信号判断，
+    // 顺序：繁体（关键词/繁体特有字）> 日文（假名/日文关键词）> 简体（关键词/简体特有字）>
+    // 默认 sjis。繁体优先于日文：繁体中文标题基本不含假名；日文优先于简体：含假名的标题必为日文，
+    // 而简体特有字不会出现在日文标题里。无任何信号的汉字串默认 sjis（日文游戏占多数）。
     let recommended_encoding = if engine_id == "tyrano" || engine_id == "renpy" || engine_id == "krkr" {
         "utf8".to_string()
     } else if has_traditional_hint {
-        // [Muse 2026-12-11] 原文：繁体提示也落入下面的 has_chinese_hint 分支返回 "gbk"。
-        // 原因：繁体应建议 big5（lilas_text_encoding_t BIG5=3，见 lilas_core.h），简体仍 gbk。
         "big5".to_string()
+    } else if has_japanese_hint {
+        "sjis".to_string()
     } else if has_chinese_hint {
         "gbk".to_string()
     } else {
@@ -700,7 +781,203 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    // .pdt 循环后补偿：Gameexe.ini + foo.pdt 应得 reallive 70，与 read_dir 顺序无关。
+    // [Muse 2026-12-11] 新增：固定名临时目录（标题即目录名，编码启发式按标题判断时需要）。
+    // 名字带 lilas_enc_ / lilas_eng_ 前缀、测试后删除；与 unique_tmp_dir 的并行目录不冲突。
+    fn named_tmp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(name);
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    // ---- 编码启发式（2026-12-11）：日文 → sjis，简中 → gbk，繁中 → big5 ----
+    // 日文正例：标题含假名。
+    #[test]
+    fn japanese_kana_title_recommends_sjis() {
+        let dir = named_tmp_dir("lilas_enc_ja_kana_カフェ・ステラと死神の蝶");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.recommended_encoding, "sjis");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // 日文反例（旧逻辑必错）：纯汉字日文标题「千恋万花」，旧 looks_chinese_hint
+    // 因“任一汉字”即置中文提示、建议 gbk；现无日文/简体/繁体信号，默认 sjis。
+    #[test]
+    fn japanese_kanji_only_title_recommends_sjis() {
+        let dir = named_tmp_dir("lilas_enc_ja_kanji_千恋万花");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.recommended_encoding, "sjis");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // 日文反例 2：共用字标题「学園」（学/園中日同形），旧逻辑建议 gbk，现建议 sjis。
+    #[test]
+    fn japanese_shared_kanji_title_recommends_sjis() {
+        let dir = named_tmp_dir("lilas_enc_ja_shared_学園");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.recommended_encoding, "sjis");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // 简中正例（字形信号）：标题含简体特有字「馆」（日文写法是 館），建议 gbk。
+    #[test]
+    fn simplified_chars_title_recommends_gbk() {
+        let dir = named_tmp_dir("lilas_enc_chs_星光咖啡馆与死神之蝶");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.recommended_encoding, "gbk");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // 繁中正例（字形信号）：标题含繁体特有字「與」（日文写法是 与），建议 big5。
+    #[test]
+    fn traditional_chars_title_recommends_big5() {
+        let dir = named_tmp_dir("lilas_enc_cht_星光咖啡館與死神之蝶");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.recommended_encoding, "big5");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // 繁中反例：日文标题「龍が如く」含繁体形汉字「龍」，但「龍」刻意不在繁体特有字表里
+    // （日文仍用，如「龍が如く」），且含平假名「が」→ 日文信号胜出，建议 sjis 而非 big5。
+    #[test]
+    fn japanese_title_with_traditional_looking_kanji_recommends_sjis() {
+        let dir = named_tmp_dir("lilas_enc_ja_ryu_龍が如く");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.recommended_encoding, "sjis");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ---- 引擎验收 detector 证据（2026-12-11，任务 8）：siglus / ethornell / fvp / sena ----
+    // 注意：这些测试只证明“目录识别”，不证明 A1–A8（启动/重进/存档等仍需真游戏，见 ENGINE-ACCEPTANCE.md）。
+
+    // siglus_rs 正例：Scene.pck（Siglus 场景包）命中 siglus 规则 70 分。
+    #[test]
+    fn detects_siglus_scene_pck() {
+        let dir = unique_tmp_dir("siglus_pck");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        write_file(&dir.join("Scene.pck"), b"\x00\x01\x02\x03");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.engine_id, "siglus");
+        assert_eq!(rep.confidence, 70);
+        assert_eq!(rep.entry_file, "Scene.pck");
+        assert_eq!(rep.render_mode, RenderMode::CpuRgba8);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ethornell_rs 正例 2：PackFile 魔数（BGI .arc 的第二种魔数）命中 ethornell 90 分。
+    #[test]
+    fn detects_ethornell_packfile_magic() {
+        let dir = unique_tmp_dir("ethornell_pack");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        write_file(&dir.join("data.arc"), b"PackFile    \x00\x00\x00\x00");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.engine_id, "ethornell");
+        assert_eq!(rep.confidence, 90);
+        assert_eq!(rep.render_mode, RenderMode::CpuRgba8);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ethornell_rs 反例：.arc 文件无 BGI 魔数，不得误判为 ethornell。
+    #[test]
+    fn arc_without_bgi_magic_is_not_ethornell() {
+        let dir = unique_tmp_dir("ethornell_neg");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        write_file(&dir.join("data.arc"), b"NOPE....");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.engine_id, "unknown");
+        assert_eq!(rep.confidence, 0);
+        assert!(rep.candidates.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // rfvp 正例：.hcb 扩展名命中 fvp 规则 85 分。
+    #[test]
+    fn detects_fvp_hcb() {
+        let dir = unique_tmp_dir("fvp_hcb");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        write_file(&dir.join("movie.hcb"), b"\x00\x01\x02\x03");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.engine_id, "fvp");
+        assert_eq!(rep.confidence, 85);
+        assert_eq!(rep.entry_file, "movie.hcb");
+        assert_eq!(rep.render_mode, RenderMode::CpuRgba8);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // rfvp 正例 2：.bch 扩展名同样命中 fvp 规则 85 分。
+    #[test]
+    fn detects_fvp_bch() {
+        let dir = unique_tmp_dir("fvp_bch");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        write_file(&dir.join("movie.bch"), b"\x00\x01\x02\x03");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.engine_id, "fvp");
+        assert_eq!(rep.confidence, 85);
+        assert_eq!(rep.entry_file, "movie.bch");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // rfvp 反例：movie.hcb.txt（扩展名不是 .hcb）不得误判为 fvp。
+    #[test]
+    fn hcb_txt_suffix_is_not_fvp() {
+        let dir = unique_tmp_dir("fvp_neg");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        write_file(&dir.join("movie.hcb.txt"), b"not a game");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.engine_id, "unknown");
+        assert_eq!(rep.confidence, 0);
+        assert!(rep.candidates.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // sena_rs (SoftPAL) 正例：.pac + "PAC " 魔数命中 softpal 规则 85 分。
+    #[test]
+    fn detects_softpal_pac_magic() {
+        let dir = unique_tmp_dir("softpal_pac");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        write_file(&dir.join("data.pac"), b"PAC \x00\x00\x00\x00");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.engine_id, "softpal");
+        assert_eq!(rep.confidence, 85);
+        assert_eq!(rep.entry_file, "data.pac");
+        assert_eq!(rep.render_mode, RenderMode::CpuRgba8);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // sena_rs (SoftPAL) 正例 2：script.src 弱信号命中 softpal 规则 40 分。
+    #[test]
+    fn detects_softpal_script_src() {
+        let dir = unique_tmp_dir("softpal_src");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        write_file(&dir.join("script.src"), b"// softpal script");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.engine_id, "softpal");
+        assert_eq!(rep.confidence, 40);
+        assert_eq!(rep.render_mode, RenderMode::CpuRgba8);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // sena_rs (SoftPAL) 反例：.pac 文件无 SoftPAL 魔数，不得误判为 softpal。
+    #[test]
+    fn pac_without_magic_is_not_softpal() {
+        let dir = unique_tmp_dir("softpal_neg");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        write_file(&dir.join("data.pac"), b"NOPE....");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.engine_id, "unknown");
+        assert_eq!(rep.confidence, 0);
+        assert!(rep.candidates.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
     #[test]
     fn pdt_scores_with_gameexe_regardless_of_order() {
         let dir = unique_tmp_dir("pdt_pair");
@@ -746,7 +1023,9 @@ mod tests {
         f.write_all(b"BURIKO ARC20\x00\x00\x00\x00").unwrap();
         let rep = detect_game_dir(&dir).unwrap();
         assert_eq!(rep.engine_id, "ethornell");
-        assert_eq!(rep.render_mode, RenderMode::NativeView);
+        // [Muse 2026-12-11] 原文：assert_eq!(rep.render_mode, RenderMode::NativeView)。
+        // 原因：detector 的 ethornell render_mode 已同步为 cpu_rgba8（宿主实测，见 engine_meta 注释）。
+        assert_eq!(rep.render_mode, RenderMode::CpuRgba8);
         assert_eq!(rep.recommended_encoding, "gbk");
         let _ = fs::remove_dir_all(&dir);
     }

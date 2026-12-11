@@ -493,3 +493,13 @@ DSH 在 D53–D56 一度认定「会话 2 的失败对象带陈旧 `debugWindowE
 - Codemagic：先把本分支 commit + push（本分支未 push），在控制台选分支 `muse/fixes-20261211`、workflow `ios-simulator` 手动触发；看 Preflight 日志核对 Xcode / rustup / Metal Toolchain / 磁盘；变绿后在 Artifacts 区下载 .app，用 `xcrun simctl install booted` 装模拟器。
 
 *本文件随项目演进。最新状态以 `docs/DSH-CHANGELOG.md` 末尾条目与 `docs/OPEN-ISSUE-KRKR2-REENTRY.md` 为准。*
+
+### 15.9 第二阶段（2026-12-11 凌晨，Muse 续做：推送 + ONS + 路线图 3/4/5）
+
+- 推送：Codemagic 的 GitHub App 是给 Codemagic 读仓库的 OAuth，不是 VM 终端 git push 的凭证；VM remote 是 https、无 credential helper、无 token，所以 `git push` 报 `could not read Username`。改走 GitHub 连接器 snapshot-push（只推改动文件，全 UTF-8）：第一阶段 23 个文件 → 远程 f50a394；ONS 11 个文件 → 远程 6cb9839（已核对分支头与 codemagic.yaml SHA）。第三、四、五阶段（20 个文件）截至本节写作时尚未推送，等用户醒后在批准卡片上点一下再统一推一次；若点了“始终允许”以后不用再点。
+- ONS（本地 ea48138，已推 6cb9839）：上游选 Onscripter-Yuri（2026-11-21 最后提交 v0.7.7，GPL-2.0，唯一仍在维护的分叉；Jh 是停滞镜像、原版低活跃），已浅 clone 核实布局：根 CMakeLists.txt，无 iOS 构建目标，上游引用的 iOS ObjC 辅助文件不在仓库里。骨架在 `engines/ons/`（GPL-2.0 全文、NOTICE、MODIFICATIONS.md、README、593 行 ABI v3 shim；`open` 未链接时诚实返回 CORE_ERROR，`frame` 无生产者时恒报 UNCHANGED）；`build_ons_ios.sh` phase 3 留 TODO + exit 2。manifest 只补了真实 upstream_repo/commit（c8d053c），commit 仍 PENDING、enabled=false，未建 fork、未伪造 pin。detector 补 5 个 ONS 测试。
+- 路线图 3（9004cfe、2e5c898）：LICENSE 改为诚实的状况说明文件（根目录原先无 LICENSE，lilas-core 是 Proprietary，各引擎许可证逐字抄 manifest，不凭空贴 MIT/Apache）；detector 编码改语言启发式（繁体→big5、日文→sjis、简中→gbk，特有字表排除中日共用字）；重进 security-scoped 泄漏修复（adopt 时丢弃了旧 Entry 的 releaseScope）；render_mode 三处统一为 cpu_rgba8（以实测为准）；`lilas_core.h` big5 注释同步；三个 CI workflow 加 df 磁盘检查；log() 加 `LILAS_LOG_BUFFERED=1` 缓冲开关（默认关）；ENGINE-ACCEPTANCE 补 9 个 detector 测试，A1–A8 仍全是未测、未伪造。
+- 路线图 4（d708317）：Swift 三处编码冲突统一（Rust 识别优先→用户设置兜底→默认 sjis）；log() 默认开启缓冲 + willTerminate/didEnterBackground 刷盘 + 2 秒定时刷盘（`LILAS_LOG_BUFFERED=0` 可关回）；framework MinimumOSVersion 三处 16.0→17.0；删 krkr #43 探针；Zip 加密条目明确拒绝；书签 stale 刷新；UA 版本取自 Bundle。
+- 路线图 5（f5cb0b7）：defaultEncoding 加 UserDefaults 持久化（key `lilas.defaultEncoding`）；M6 补丁迁移 E10——用 GitHub 连接器读工具在 pin 的 siglus_rs commit（3cdd4a80）上核对真实文件（old 文本全文件恰好 1 处），/tmp 临时仓库 `git apply --check` 通过后才入库 `patches/siglus/0010-wgpu-limits-adapter.patch`，构建脚本改成 check 后应用、失败 exit 1；新建 `docs/TEST-GAMES.md`（只记 1 款已知 CafeStella，其余全标未验证）；MinimumOSVersion 全仓扫过，无残留。
+- 自检：`cargo test -p lilas-core` 35 单测 + 1 集成全部通过；bash -n、yaml 校验、E10 的 git apply --check 与模拟验证通过；Swift 仍未编译验证（Linux 无 Xcode），等真机/模拟器测试。
+- 还剩什么：krkr 根因仍停在 `.count` ip=741；四引擎 A1–A8 全未验证（缺真游戏）；E1/E2/E5/E8/E9 补丁迁移待 VM；ZIP64/流式解压、存档快照回滚是 M4 Rust 迁移范围；“退出当前游戏”是否改走保活、VNDB sexual 标记过滤待产品决定；LilaONS fork 待有组织权限的人建（fork Yuri @ c8d053c），建好后把 `engines/ons/` 移入 fork 再 pin commit。

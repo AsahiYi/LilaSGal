@@ -34,6 +34,29 @@ enum LaunchDiagnostics {
     private static let backtraceCapacity: Int32 = 32
     fileprivate static var fatalSignalHandled: Int32 = 0
 
+    // [Muse 2026-12-11] 完整改造：log() 默认走缓冲（满 32 行或 2 秒刷一次，[CRASH] 行永远立即刷）。
+    // 原文（第三阶段开关版，默认关）：
+    // // [Muse 2026-12-11] 新增：log() 的可配置缓冲开关（默认关，行为与原来完全一致）。
+    // // 背景：log() 原来每行 open + write + fsync + close，崩溃诊断时写盘频繁；
+    // // 全量改批量 flush 有丢日志风险（App 被强杀/SIGKILL 时缓冲里的最后几行来不及落盘，
+    // // 而本文件正是用来查崩溃的），所以只做开关版：默认仍逐行 fsync；仅当环境变量
+    // // LILAS_LOG_BUFFERED=1 时走缓冲（满 32 行或 2 秒刷一次，[CRASH] 行永远立即刷）。
+    // // 信号处理路径不走 log()（异步信号安全的直接写盘，见 writeFatalSignalAndBacktraceAsyncSafe），
+    // // 不受本开关影响。完整改造（默认缓冲 + 退出时刷盘）见未做清单，需真机验证后再定。
+    // 改动：默认开启缓冲，反向开关 LILAS_LOG_BUFFERED=0 可关回逐行 fsync（诊断时怀疑缓冲丢日志
+    // 可用它对照）；退出时刷盘见 installCrashHandlersIfNeeded 里注册的 willTerminate /
+    // didEnterBackground 观察者 + 2 秒定时刷盘（logFlushTimer）。信号处理路径仍直接写盘不动。
+    // 未验证的风险（需真机验证）：强杀（SIGKILL / jetsam）时缓冲里未落盘的最后几行仍会丢——
+    // [CRASH] 行立即刷只能保崩溃日志，不能保强杀前最后几行普通日志；崩溃复现时若尾部缺行，
+    // 先用 LILAS_LOG_BUFFERED=0 跑一遍对照。
+    private static let logBufferedMode: Bool =
+        ProcessInfo.processInfo.environment["LILAS_LOG_BUFFERED"] != "0"
+    private static var logBuffer: [String] = []
+    private static var logBufferLastFlushUptime: TimeInterval = 0
+    private static let logBufferMaxLines = 32
+    private static let logBufferMaxDelay: TimeInterval = 2.0
+    private static var logFlushTimer: DispatchSourceTimer? = nil
+
     static var logsDirectory: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let dir = docs.appendingPathComponent("Logs", isDirectory: true)
@@ -89,6 +112,37 @@ enum LaunchDiagnostics {
             let mb = LaunchDiagnostics.currentMemoryFootprintMB()
             LaunchDiagnostics.log(String(format: "[WARN][MEM] iOS MemoryWarning received! physFootprint=%.1f MB", mb))
         }
+
+        // [Muse 2026-12-11] 新增：退出时刷盘（log() 默认缓冲的配套）。willTerminate 在 iOS 上是
+        // best-effort（挂起后被系统杀掉时通常不回调），所以同时注册 didEnterBackground：App 进后台
+        // 是“可能再也回不来”的最后一个可靠时机，先落盘再挂起。两个观察者与上面内存警告观察者一样，
+        // token 不保留——App 生命周期内一直有效，进程结束即失效；flushLog() 在缓冲为空或未缓冲模式
+        // 下是空操作，多调无害。信号崩溃路径不走这里（直接写盘，见 writeFatalSignalAndBacktraceAsyncSafe）。
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            LaunchDiagnostics.flushLog()
+        }
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            LaunchDiagnostics.flushLog()
+        }
+
+        // [Muse 2026-12-11] 新增：2 秒定时刷盘，让“满 32 行或 2 秒刷一次”在日志稀疏时也成立——
+        // 光靠 log() 到达时判断超时，最后一行可能久置到下一行日志才落盘。仅缓冲模式建 timer；
+        // 挂起时 timer 不跑（由上面的 didEnterBackground 兜底），只在前台每 2 秒空转一次 flushLog()。
+        if logBufferedMode && logFlushTimer == nil {
+            let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+            timer.schedule(deadline: .now() + logBufferMaxDelay, repeating: logBufferMaxDelay)
+            timer.setEventHandler { LaunchDiagnostics.flushLog() }
+            timer.resume()
+            logFlushTimer = timer
+        }
     }
 
     static func currentMemoryFootprintMB() -> Double {
@@ -106,6 +160,9 @@ enum LaunchDiagnostics {
     static func beginLaunchSession(gameTitle: String, engineId: String, frameworkName: String, gamePath: String) {
         installCrashHandlersIfNeeded()
         clearCrashMarker()
+        // [Muse 2026-12-11] 新增：新会话写头之前先刷掉缓冲（缓冲模式下旧行的去向：先落盘，
+        // 再由下面的 readPreviousTailLocked 读进新文件头部的 Previous Session Tail；未缓冲模式（LILAS_LOG_BUFFERED=0）是空操作）。
+        flushLog()
         LaunchDiagnosticsFeed.shared.reset()
 
         let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
@@ -146,6 +203,65 @@ enum LaunchDiagnostics {
         let line = formatted + "\n"
 
         lock.lock()
+        if logBufferedMode {
+            // [Muse 2026-12-11] 新增：缓冲模式——攒够行数/超时才一次写盘 + fsync；
+            // [CRASH] 行不进缓冲，立即连同待刷行一起落盘（崩溃时尽量不丢最后几行）。
+            // 原文（默认模式仍走这条路）：每次 open + write + fsync + close，见下。
+            if message.contains("[CRASH]") {
+                flushLogLocked()
+                writeLineLocked(line)
+            } else {
+                // [Muse 2026-12-11] 计时起点：缓冲由空变非空时才起算 2 秒，避免 lastFlush 初始 0
+                // 导致缓冲模式下的首行立即刷盘（那就失去缓冲意义）；单行久置的风险见文件头注释。
+                let wasEmpty = logBuffer.isEmpty
+                let now = ProcessInfo.processInfo.systemUptime
+                if wasEmpty {
+                    logBufferLastFlushUptime = now
+                }
+                logBuffer.append(line)
+                if logBuffer.count >= logBufferMaxLines
+                    || (!wasEmpty && now - logBufferLastFlushUptime >= logBufferMaxDelay) {
+                    flushLogLocked()
+                }
+            }
+        } else {
+            writeLineLocked(line)
+        }
+        lock.unlock()
+
+        LaunchDiagnosticsFeed.shared.append(formatted)
+    }
+
+    /// 把缓冲里待刷的行一次写盘 + fsync。未缓冲模式（LILAS_LOG_BUFFERED=0）下缓冲恒为空，本函数是空操作。
+    static func flushLog() {
+        lock.lock()
+        defer { lock.unlock() }
+        flushLogLocked()
+    }
+
+    /// 调用方须已持 lock。缓冲为空时不碰文件。
+    private static func flushLogLocked() {
+        guard !logBuffer.isEmpty else { return }
+        let path = lastLaunchLogURL.path
+        let fd = Darwin.open(path, O_WRONLY | O_CREAT | O_APPEND, mode_t(0o644))
+        if fd >= 0 {
+            for pending in logBuffer {
+                pending.withCString { ptr in
+                    let len = strlen(ptr)
+                    if len > 0 {
+                        _ = Darwin.write(fd, ptr, len)
+                    }
+                }
+            }
+            Darwin.fsync(fd)
+            Darwin.close(fd)
+        }
+        logBuffer.removeAll(keepingCapacity: true)
+        logBufferLastFlushUptime = ProcessInfo.processInfo.systemUptime
+    }
+
+    /// 调用方须已持 lock。原文的逐行写盘路径（open + write + fsync + close），未缓冲模式（LILAS_LOG_BUFFERED=0）专用。
+    private static func writeLineLocked(_ line: String) {
         let path = lastLaunchLogURL.path
         let fd = Darwin.open(path, O_WRONLY | O_CREAT | O_APPEND, mode_t(0o644))
         if fd >= 0 {
@@ -158,14 +274,13 @@ enum LaunchDiagnostics {
             Darwin.fsync(fd)
             Darwin.close(fd)
         }
-        lock.unlock()
-
-        LaunchDiagnosticsFeed.shared.append(formatted)
     }
 
     /// Reads at most the head (8 KB) + tail (56 KB) of `last_launch.log` so displaying logs in SwiftUI
     /// is always instantaneous and never freezes the main thread even if a log file is large.
     static func readLastLaunchLog(maxBytes: Int = 64 * 1024) -> String {
+        // [Muse 2026-12-11] 新增：读之前先刷缓冲，否则 UI 里看不到缓冲模式下未落盘的行；未缓冲模式是空操作。
+        flushLog()
         lock.lock()
         defer { lock.unlock() }
 
@@ -227,6 +342,8 @@ enum LaunchDiagnostics {
     static func clearLog() {
         lock.lock()
         defer { lock.unlock() }
+        // [Muse 2026-12-11] 新增：清日志时直接丢弃缓冲（文件本身要删，刷了也是白刷）；未缓冲模式缓冲恒为空。
+        logBuffer.removeAll(keepingCapacity: true)
         try? FileManager.default.removeItem(at: lastLaunchLogURL)
         try? FileManager.default.removeItem(at: crashMarkerURL)
         LaunchDiagnosticsFeed.shared.reset()

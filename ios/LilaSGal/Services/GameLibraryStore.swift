@@ -16,7 +16,15 @@ struct SaveSnapshotInfo: Identifiable, Hashable {
 @MainActor
 final class GameLibraryStore: ObservableObject {
     @Published var games: [GameItem] = []
-    @Published var defaultEncoding: TextEncodingOption = .gbk
+    // [Muse 2026-12-11] 原文：@Published var defaultEncoding: TextEncodingOption = .gbk
+    // 原因：默认编码只存在内存里，重启后丢失；加 didSet 持久化到 UserDefaults
+    // （key lilas.defaultEncoding，与 lilas.defaultFontFileName 风格一致），init() 里读回。
+    // 未编译验证（Swift 在 Linux 上编不了），等真机测试。
+    @Published var defaultEncoding: TextEncodingOption = .gbk {
+        didSet {
+            UserDefaults.standard.set(defaultEncoding.rawValue, forKey: "lilas.defaultEncoding")
+        }
+    }
     @Published var defaultFontFileName: String? = nil
     @Published var installedFonts: [InstalledFontInfo] = []
     @Published var statusBanner: String?
@@ -101,6 +109,11 @@ final class GameLibraryStore: ObservableObject {
         _ = fontsDir
         _ = coversDir
         defaultFontFileName = UserDefaults.standard.string(forKey: "lilas.defaultFontFileName")
+        // [Muse 2026-12-11] 新增：启动时读回持久化的默认编码；存过非法值时保持默认 .gbk
+        if let raw = UserDefaults.standard.string(forKey: "lilas.defaultEncoding"),
+           let saved = TextEncodingOption(rawValue: raw) {
+            defaultEncoding = saved
+        }
         loadCatalog()
         refreshManagedDocumentsGames()
         refreshInstalledFonts()
@@ -497,6 +510,21 @@ final class GameLibraryStore: ObservableObject {
                 return nil
             }
             let accessed = baseURL.startAccessingSecurityScopedResource()
+            // [Muse 2026-12-11] 新增：书签过期时刷新并存回（QK-REVIEW 服务层“书签 stale 未处理”，中）。
+            // 原文：stale 读出后从未使用，过期书签一直沿用，目录移动/重命名后可能某天突然解不出来。
+            // 修法：按 Apple 建议，stale 时用解出的 URL 重新生成 bookmark 数据并 updateGame 存回；
+            // 生成失败（try? 为空）则保留旧数据不动，本次仍用解出的 URL 继续，不中断游玩。
+            if stale {
+                if let freshBookmark = try? baseURL.bookmarkData(
+                    options: .minimalBookmark,
+                    includingResourceValuesForKeys: nil,
+                    relativeTo: nil
+                ) {
+                    var refreshed = item
+                    refreshed.bookmarkData = freshBookmark
+                    updateGame(refreshed)
+                }
+            }
             let finalURL: URL
             if let sub = item.relativeSubpath, !sub.isEmpty {
                 finalURL = baseURL.appendingPathComponent(sub, isDirectory: true)
@@ -653,9 +681,23 @@ final class GameLibraryStore: ObservableObject {
         relativeSubpath: String?,
         bookmark: Data?
     ) -> GameItem {
-        let enc: TextEncodingOption = (report.parsedEncoding == .sjis && defaultEncoding == .gbk)
-            ? defaultEncoding
-            : report.parsedEncoding
+        // [Muse 2026-12-11] 编码统一规则（M4 / QK-REVIEW 服务层“编码规则三处冲突”）：
+        // Rust 识别结果优先 → 用户设置（设置页“默认编码”）兜底 → 最后默认 sjis（日文游戏占多数）。
+        // 原文：let enc: TextEncodingOption = (report.parsedEncoding == .sjis && defaultEncoding == .gbk)
+        //     ? defaultEncoding
+        //     : report.parsedEncoding
+        // 原文把 detector 建议的 sjis 在用户默认 gbk 时强改成 gbk，与 Rust 侧“tyrano/renpy/krkr→utf8、
+        // 繁体→big5、日文→sjis、简体→gbk、否则→sjis”（detector.rs）直接冲突；且 defaultEncoding
+        // 目前是未持久化的会话内设置（每次启动回落 .gbk，见 GameLibraryStore init 与 SettingsView），
+        // 等于几乎所有日文游戏都被静默改成 gbk。改后：只有识别完全失败（unknown 且 confidence==0）
+        // 才用用户设置；用户设置是 .auto（无偏好）时再落到 .sjis。单游戏仍可在详情页改编码
+        // （GameDetailSheet 的“文本编码”Picker），不受本规则影响。
+        let enc: TextEncodingOption = {
+            if report.engineId != "unknown" || report.confidence > 0 {
+                return report.parsedEncoding
+            }
+            return defaultEncoding == .auto ? .sjis : defaultEncoding
+        }()
 
         return GameItem(
             id: UUID(),

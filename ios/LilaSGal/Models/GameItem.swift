@@ -1,5 +1,11 @@
 import Foundation
 
+/// [Muse 2026-12-11] 注释：nativeView 目前无引擎声明——detector 已把 siglus / ethornell / fvp
+/// 的 render_mode 从 native_view 同步为 cpu_rgba8（见 rust/lilas-core/src/detector.rs 的
+/// engine_meta 注释），manifest.json 六引擎也全是 cpu_rgba8；宿主实测所有已安装引擎都走
+/// cpu_rgba8 的 Metal 帧画布（PlayerContainerView.swift 的 [Muse 2026-12-11] 注释）。
+/// 本 case 仅为 ABI 兼容保留（lilas_core.h 仍定义 LILAS_RENDER_NATIVE_VIEW），对应分支是
+/// 未接线的占位，不代表任一已接入引擎的实际渲染路径。本次只加注释，不改行为。
 enum RenderModeKind: String, Codable, Sendable {
     case nativeView = "native_view"
     case cpuRgba8 = "cpu_rgba8"
@@ -94,7 +100,12 @@ struct EngineDetectionResult: Codable, Sendable {
     }
 
     var parsedEncoding: TextEncodingOption {
-        TextEncodingOption(rawValue: recommendedEncoding) ?? .gbk
+        // [Muse 2026-12-11] 原文：TextEncodingOption(rawValue: recommendedEncoding) ?? .gbk
+        // 原因：编码统一（M4 / QK-REVIEW 服务层“编码规则三处冲突”）——Rust 识别结果优先、用户设置兜底、
+        // 最后默认 sjis（日文游戏占多数）而不是 gbk；未知/非法值（detector 正常只返回 utf8/big5/sjis/gbk，
+        // 见 rust/lilas-core/src/detector.rs）不再静默落到 gbk。detectGame 失败兜底与 makeGameItem
+        // 的同款改动见 LilaSCoreBridge.swift 与 GameLibraryStore.swift 的 [Muse 2026-12-11] 注释。
+        TextEncodingOption(rawValue: recommendedEncoding) ?? .sjis
     }
 }
 

@@ -139,7 +139,10 @@ void lilas_string_free(char *ptr);
  *   "title": "...",
  *   "entry_file": "...",
  *   "cover_rel_path": "...",
- *   "recommended_encoding": "gbk" | "sjis" | "utf8",
+ *   "recommended_encoding": "gbk" | "sjis" | "utf8" | "big5",
+ *   // [Muse 2026-12-11] 原文："recommended_encoding": "gbk" | "sjis" | "utf8"。
+ *   // 原因：detector 对繁体游戏实际返回 "big5"（见 rust/lilas-core/src/detector.rs），
+ *   // 旧注释漏了 big5；只改注释，行为不变。Swift 侧 TextEncodingOption 已有 big5。
  *   "needs_startup_tjs": true | false,
  *   "signals": ["..."],
  *   "candidates": [{"engine_id":"...", "engine_name":"...", "confidence":90}]

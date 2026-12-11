@@ -1,0 +1,75 @@
+<!-- [Muse 2026-12-11] 新建，依据：本阶段任务 1（LICENSE 文件）。
+     核实经过（2026-12-11，本地仓库内核查，未编造）：
+     - 此前仓库根目录无 LICENSE 文件；Swift 应用代码与脚本里无 SPDX/许可证声明头
+       （grep SPDX / "Licensed under" / "MIT License" / "All rights reserved" 全仓仅命中
+       build_shinki_rust_engine_ios.sh 复制上游 LICENSE 进 framework 的那一段，
+       以及 lilas_core.h 里 license_spdx_utf8 这个 ABI 字段名）。
+     - rust/Cargo.toml [workspace.package] 写明 license = "Proprietary"
+       （lilas-core 自研核心的 workspace 声明）。
+     - 各引擎许可证以 engines/manifest.json 为准（下表逐字抄自 manifest），
+       上游 LICENSE 原文不在本仓库内（ONS 的 GPL-2.0 全文除外，见下），
+       构建脚本在打包时把上游 LICENSE/MODIFICATIONS.md 拷进 framework 内。
+     本文件是一份诚实的许可证状况说明，不是许可证授予：
+     未声明许可证的部分不补发任何许可证文本，不把整个项目贴上 MIT/Apache。 -->
+
+# LilaSGal — 许可证状况说明 (LICENSE)
+
+> 状态：2026-12-11 核实。本文件只说明现状，不授予、不变更任何许可证。
+> 各引擎的权威登记在 `engines/manifest.json`（repo / commit / license 字段）；
+> 与上游的合规红线见 `docs/QK-ROADMAP.md §0`。
+
+## 1. 本项目自有代码
+
+| 部分 | 许可证状况 |
+|---|---|
+| Rust 自研核心 `rust/lilas-core` | `rust/Cargo.toml` `[workspace.package]` 声明 `license = "Proprietary"` |
+| Swift 应用外壳 `ios/LilaSGal`、构建脚本 `scripts/`、文档 `docs/` | **未声明**：仓库内无 LICENSE 文件、无 SPDX 头、无许可证声明。未声明即未授权——不要假设它是 MIT/Apache，也不要对外分发时替它贴许可证。如需开源，请由项目方另行决定并补正式 LICENSE 文本 |
+
+## 2. 各引擎（随 IPA 打包的 framework）
+
+许可证逐字抄自 `engines/manifest.json`；上游仓库与 pin 的 commit 见同一文件。
+
+| 引擎 framework | 上游 | 许可证（manifest 原文） |
+|---|---|---|
+| `krkr2` (KiriKiri2/Z) | Project-Shinkirou/krkr2 | `(MIT OR Apache-2.0) AND LicenseRef-KiriKiri2` |
+| `siglus_rs` (Siglus / RealLive / AVG32 / UK2) | Project-Shinkirou/siglus_rs | `MPL-2.0` |
+| `ethornell_rs` (BGI / Ethornell) | Project-Shinkirou/ethornell-rs | `MPL-2.0` |
+| `rfvp` (FVP / Favorite) | Project-Shinkirou/rfvp | `MPL-2.0` |
+| `sena_rs` (SoftPAL) | Project-Shinkirou/sena-rs | `MPL-2.0` |
+| `LilaONS` (NScripter / ONScripter) | 拟 fork Project-Shinkirou/LilaONS，上游 YuriSizuku/OnscripterYuri | `GPL-2.0-or-later`（**有记录的唯一例外**，见 §3；`enabled: false`，尚未接入） |
+
+补充：
+
+- MPL-2.0 引擎：对上游源码的任何修改，须按 `engines/README.md §2`
+  在对应引擎的 `MODIFICATIONS.md` 及公开补丁仓库中保留修改记录
+  （MPL-2.0 文件级义务）。构建脚本 `scripts/build_shinki_rust_engine_ios.sh`
+  会把上游的 `LICENSE` / `LICENSE-MPL-2.0` / `MODIFICATIONS.md` 等文件
+  拷进 framework 包内。
+- `manifest.json` 的 `policy.allowed_licenses` 为
+  MIT、Apache-2.0、BSD-2-Clause、BSD-3-Clause、ISC、MPL-2.0、
+  LicenseRef-KiriKiri2；`policy.zero_gpl` 为 true，ONS 是唯一例外。
+
+## 3. ONS / GPL 例外（有记录，三个条件缺一不可）
+
+依据 `docs/QK-ROADMAP.md §0` 与 `docs/ONS-PLAN.md`：
+
+1. ONS 只做独立 framework（`LilaONS.framework`），不与其他引擎或 App
+   主体共享 GPL 代码；出事时只拿掉这一个模块。
+2. ONS 部分的源码和我们的修改完整公开，仓库地址写进 App 的「关于」页。
+3. IPA 里带上 GPL-2.0 全文，以及 Ogapee、jh10001、YuriSizuku 的版权声明。
+
+本仓库内已有的 GPL 文本与声明（骨架阶段，随 fork 迁移）：
+
+- `engines/ons/LICENSES/GPL-2.0.txt`（GPL-2.0 官方文本）
+- `engines/ons/NOTICE`（Ogapee / jh10001 / YuriSizuku 版权声明）
+- `engines/ons/MODIFICATIONS.md`（对上游的改动记录）
+
+除 ONS 外，禁止引入任何新的 GPL 依赖；System4 / System3.x
+（xsystem4 / xsystem35，GPL-2.0）明确不能用。
+
+## 4. 未在本仓库存放的东西
+
+- 各引擎上游的 LICENSE 原文（ONS 除外）不在本仓库内，以上游仓库为准；
+  不要把上游 LICENSE 文本凭空抄进本文件。
+- GPL 参考源码（Aether、xsystem4、xsystem35-sdl2）及其反编译产物只读
+  不存（见 `docs/QK-ROADMAP.md §3.3`）；`research/` 已移出仓库。

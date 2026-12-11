@@ -20,6 +20,13 @@ enum CoverMetadataService {
         return URLSession(configuration: cfg)
     }()
 
+    // [Muse 2026-12-11] 新增：UA 版本号取自 App 的 CFBundleShortVersionString（唯一来源 ios/project.yml），
+    // 不再写死 "0.2.2"；原因：QK-REVIEW 服务层“UA 版本写死”（低）+ M6 版本号单一来源。Bundle 读不到时
+    // 回落 "0.2.2"，UA 格式本身不变（Bangumi 带官网后缀，VNDB/图片下载用短格式）。
+    private static var appVersionString: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.2"
+    }
+
     static func sanitizeSearchQuery(_ rawTitle: String) -> String {
         var s = rawTitle
         // Remove common bracketed release tags and Chinese repack suffixes
@@ -116,7 +123,7 @@ enum CoverMetadataService {
         req.httpBody = body
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue("LilaSGal/0.2.2 (https://github.com/AsahiYi/LilaSGal)", forHTTPHeaderField: "User-Agent")
+        req.setValue("LilaSGal/\(appVersionString) (https://github.com/AsahiYi/LilaSGal)", forHTTPHeaderField: "User-Agent")
 
         guard let (data, resp) = try? await session.data(for: req),
               let http = resp as? HTTPURLResponse,
@@ -173,7 +180,7 @@ enum CoverMetadataService {
         req.httpBody = body
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue("LilaSGal/0.2.2", forHTTPHeaderField: "User-Agent")
+        req.setValue("LilaSGal/\(appVersionString)", forHTTPHeaderField: "User-Agent")
 
         guard let (data, resp) = try? await session.data(for: req),
               let http = resp as? HTTPURLResponse,
@@ -206,7 +213,7 @@ enum CoverMetadataService {
         guard let url = URL(string: normalized) else { return nil }
 
         var req = URLRequest(url: url)
-        req.setValue("LilaSGal/0.2.2", forHTTPHeaderField: "User-Agent")
+        req.setValue("LilaSGal/\(appVersionString)", forHTTPHeaderField: "User-Agent")
         guard let (data, resp) = try? await session.data(for: req),
               let http = resp as? HTTPURLResponse,
               (200..<300).contains(http.statusCode),

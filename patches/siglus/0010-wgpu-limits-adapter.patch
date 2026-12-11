@@ -1,0 +1,16 @@
+diff --git a/crates/siglus_scene_vm/src/render/mod.rs b/crates/siglus_scene_vm/src/render/mod.rs
+index caaf727..0f4bb46 100644
+--- a/crates/siglus_scene_vm/src/render/mod.rs
++++ b/crates/siglus_scene_vm/src/render/mod.rs
+@@ -597,7 +597,10 @@ impl Renderer {
+                 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+                 required_limits: wgpu::Limits::downlevel_webgl2_defaults(),
+                 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+-                required_limits: wgpu::Limits::default(),
++                // [DSH-PATCH-E10] iOS simulator Metal exposes max_inter_stage_shader_variables=15;
++                // requesting the generic defaults aborts device creation, so ask for exactly
++                // what this adapter advertises.
++                required_limits: adapter.limits(),
+                 ..Default::default()
+             })
+             .await

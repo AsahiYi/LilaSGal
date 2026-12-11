@@ -37,6 +37,32 @@
 
 > 打包、签名、`dlopen`、ABI 导出（五引擎 `dlopen=ok abi=true`）**不计入**这八项——那是「能加载」，不是「能用」。
 
+## 2b. detector 识别证据（2026-12-11，不计入 A1–A8）
+
+> [Muse 2026-12-11] 新增本节。依据：`cargo test -p lilas-core` 2026-12-11 实测
+> **35 个单测 + 1 个集成测试全部通过**（见下表测试名，可复现）。
+> 这些测试只证明“给定目录特征能识别出引擎”，**不证明 A1–A8**：
+> 上表四行的 A1–A8 仍全部是 ❓ 未测，没有真游戏、没有模拟器/真机结果，
+> 本节不改上表任何一格。下面“还缺什么”列出每个引擎补 A1–A8 需要的真游戏文件。
+
+| 引擎 | detector 测试（`rust/lilas-core/src/detector.rs`） | 证明内容 | 还缺什么（补 A1–A8 用） |
+|---|---|---|---|
+| **siglus_rs**（Siglus） | `detects_siglus_scene_pck`（正例）、`detects_siglus_gameexe_scene`（既有正例）、`siglus_reallive_conflict_prefers_reallive`（既有反例：RealLive 目录不得判为 Siglus） | `Scene.pck` → siglus 70 分；`Gameexe.ini + Scene/*.x` → siglus 60 分；`render_mode` 为 `cpu_rgba8` | 1 款真 Siglus 游戏（带 `Scene.pck` 或 `Gameexe.ini + Scene/*.x` 的目录）；A1–A8 全未验证 |
+| siglus_rs（RealLive / AVG32 / UK2） | `pdt_scores_with_gameexe_regardless_of_order`、`siglus_reallive_conflict_prefers_reallive`（既有） | `Gameexe.ini + Seen.txt` → reallive 90 分；`Gameexe.ini + .pdt` → reallive 70 分，与 `read_dir` 顺序无关 | 1 款真 RealLive/AVG32/UK2 游戏（带 `Gameexe.ini + Seen.txt + 若干 .pdt`）；A1–A8 全未验证 |
+| **ethornell_rs**（BGI） | `detects_bgi_and_chinese_hint`（既有正例）、`detects_ethornell_packfile_magic`（新增正例 2）、`arc_without_bgi_magic_is_not_ethornell`（新增反例） | `BURIKO ARC20` / `PackFile` 魔数的 `.arc` → ethornell 90 分；无魔数的 `.arc` 不得误判；`render_mode` 为 `cpu_rgba8` | 1 款真 BGI 游戏（带 `.arc` 归档的目录）；A1–A8 全未验证 |
+| **rfvp**（FVP） | `detects_fvp_hcb`（新增正例）、`detects_fvp_bch`（新增正例 2）、`hcb_txt_suffix_is_not_fvp`（新增反例） | `.hcb` / `.bch` → fvp 85 分；`movie.hcb.txt` 不得误判；`render_mode` 为 `cpu_rgba8` | 1 款真 FVP 游戏（带 `.hcb` / `.bch` 的目录）；A1–A8 全未验证 |
+| **sena_rs**（SoftPAL） | `detects_softpal_pac_magic`（新增正例）、`detects_softpal_script_src`（新增正例 2）、`pac_without_magic_is_not_softpal`（新增反例） | `PAC ` 魔数的 `.pac` → softpal 85 分；`script.src` → softpal 40 分；无魔数的 `.pac` 不得误判；`render_mode` 为 `cpu_rgba8` | 1 款真 SoftPAL 游戏（带 `PAC ` 魔数 `.pac` 或 `script.src` 的目录）；A1–A8 全未验证 |
+
+编码启发式（同批测试，不计入 A1–A8）：`japanese_kana_title_recommends_sjis`、
+`japanese_kanji_only_title_recommends_sjis`（「千恋万花」纯汉字标题旧逻辑误判 gbk，现 sjis）、
+`japanese_shared_kanji_title_recommends_sjis`（「学園」）、
+`simplified_chars_title_recommends_gbk`（「星光咖啡馆与死神之蝶」含简体特有字「馆」）、
+`traditional_chars_title_recommends_big5`（「星光咖啡館與死神之蝶」含繁体特有字「與」）、
+`japanese_title_with_traditional_looking_kanji_recommends_sjis`（「龍が如く」不得误判 big5）。
+旧的 `traditional_hint_recommends_big5` / `simplified_hint_still_recommends_gbk` 仍通过。
+
+复现：`cargo test -p lilas-core`（`rust/` 目录下，Linux/host 可跑，无需真机）。
+
 ---
 
 ## 3. 每项的测试命令（可直接复制）
