@@ -30,8 +30,8 @@
       "upstream_sync_commit": "681a92cb2716363bbfb24c6f28870aa903569e1d",
       "asset_name": "krkr2-ios-arm64.tar.gz",
       "enabled": true,
-      "reentrant": false,
-      "reentrant_notes": "Same-process stop()+start() is not reliable yet: session 2's startup.tjs throws 'Accessing to nullptr object' inside KAGWindow_createMyMenus. Host must resume a kept session instead of restarting. See D57-D59."
+      "reentrant": true,
+      "reentrant_notes": "Verified 2026-12-11: simulator REOPEN_LOOP=5 (6 sessions) passes after #72/#73/#75/#76, and Yi's real-device retest of 0.2.4 (15) on 天使纷扰 confirmed stop()+start() re-entry no longer crashes on either exit path. Same-process restart is reliable."
     },
     {
       "id": "siglus",
@@ -109,7 +109,7 @@
       "asset_name": "LilaONS-ios-arm64.tar.gz",
       "enabled": false,
       "reentrant": false,
-      "notes": "Upstream selected 2026-12-11: Onscripter-Yuri @ c8d053c1 (2026-11-21). Fork Project-Shinkirou/LilaONS not created yet, so commit stays PENDING. Skeleton (GPL text, NOTICE, MODIFICATIONS.md, ABI v3 shim) lives in engines/ons/; see docs/ONS-PLAN.md §7."
+      "notes": "Upstream selected 2026-12-11: Onscripter-Yuri @ c8d053c1 (2026-11-21). Fork Project-Shinkirou/LilaONS not created yet, so commit stays PENDING. Skeleton (GPL text, NOTICE, MODIFICATIONS.md, ABI v3 shim) lives in engines/ons/; see docs/ONS-PLAN.md §7. 2026-12-11: ONS added to the in-app engine list (EngineRegistry, detector id 'onscripter'), shown as 开发中 until LilaONS.framework is actually built and bundled; enabled stays false."
     }
   ]
 }

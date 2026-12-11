@@ -178,7 +178,9 @@ struct SettingsView: View {
 
                         Spacer()
 
-                        Text(eng.isInstalled ? "已内置就绪" : "规划中")
+                        // [Muse 2026-12-11] 未内置引擎（含开发中的 ONS）如实标「开发中」，
+                        // 原文是「规划中」；框架随包内置后自动变「已内置就绪」。
+                        Text(eng.isInstalled ? "已内置就绪" : "开发中")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(eng.isInstalled ? Color.green : .secondary)
                             .padding(.horizontal, 9)

@@ -539,3 +539,13 @@ DSH 在 D53–D56 一度认定「会话 2 的失败对象带陈旧 `debugWindowE
 - 模拟器验证（2026-12-11 16:15–16:22 CST，证据本地 `~/workspace/fulltest-krkr76/`）：krkr2 模拟器重编 SUCCESS（Verified #72/#73/#76/#74），Vendor MD5 d36487fc，tarball SHA 52d96a61；.app 版本 0.2.4 (15)。SELFTEST 五引擎 5/5；A1 open OK、ip741=26；LOOP5（6 会话）ip741=156、FAILED/UnhandledExc/KRKR_FINISHED/startup_error 全 0、timers 恒 31、atexit=23、STOP evq=0；LOOP1 ip741=52。**finalize 异常转储 80→0**（修复前 LOOP1/LOOP5 日志各 80 条，截断上限；修复后 0 条），证明死会话 finalizer 已被跳过。
 - IPA 0.2.4 (15)：版本 bump `ios/project.yml` 0.2.3→0.2.4、14→15；krkr2 真机 arm64 重编（日志 `/Volumes/Build/krkr2-device76-20261211.log`，Verified #72/#73/#76/#74 + SUCCESS），Vendor MD5 0f2c6cdb，tarball SHA 362e5df5；其余四引擎沿用现成 arm64 框架。`LilaSGal-0.2.4-unsigned.ipa` 88,106,743 字节，SHA-256 5848e34e7d6cb980a0f3564d4d8fdd902ade3fb447e0b560f6af68fc9bcb4b3a；Payload 174 条目/147 文件（与 0.2.3 一致），主二进制与五引擎均 arm64，包内版本 0.2.4/15、Bundle ID com.lilasgal.app，codesign --verify --strict --deep 通过（ad-hoc，未签名需侧载重签）；内嵌 krkr2 MD5 52b3c048（codesign 后不同属正常）。旧 0.2.3/0.2.2 包未动。
 - 仍待：Yi 真机复测（模拟器无《天使纷扰》，无法原样复现；真机确认前不要宣称已修好，reentrant 保持 false）；A3/A4/A5/A7 手动项；#58 收窄候选；ShortCutInitialPadKeyMap 残留。
+
+### 15.14 退出弹窗闪现修复 + krkr reentrant=true + ONS 进列表（2026-12-11 下午，Muse）
+
+- Yi standing 规则（2026-12-11 16:44）：本项目每次改动都要写进本文件，只记关键点。
+- 0.2.4 (15) 真机复测通过：重进不再闪退（#76 生效）。残留小 bug：游戏内「退出游戏」时「游戏已结束」弹窗闪现一小会，宿主右上角按钮退出不闪。原因：phase 变 .finished 的同一帧 overlay 先渲染卡片、onChange 的 dismiss 后到。修复（`PlayerContainerView.swift`）：.finished 不再渲染卡片（EmptyView），只等 onChange dismiss 回游戏库；仅 SIM-LOOP 测试保留卡片兜底；异常 .failed 卡片不变。模拟器回归与真机确认待 VM 构建后进行（本节写作时 VM 密码未随任务下发，未能登录 VM 验证/出包）。
+- krkr 收尾：`engines/manifest.json` krkr `reentrant` false→true。理由：模拟器 LOOP5（6 会话）通过 + Yi 真机 0.2.4《天使纷扰》两种退出后重进均不再闪退，同进程 stop()+start() 已可靠。
+- ONS 进引擎列表：`EngineRegistry` 新增 ONS 条目（framework LilaONS，detector id `onscripter` 与 manifest id `ons` 都映射），设置页未内置引擎统一标「开发中」（原文「规划中」）；框架未编成前 isInstalled=false 如实显示，内置后自动变「已内置就绪」。manifest ons `enabled` 仍 false。
+- ONS 构建推进：`scripts/build_ons_ios.sh` phase 3 由 TODO 改为真实构建路径——走上游 libretro 端口 SDL 桩驱动（deps 子模块静态编入），新增 `engines/ons/shim/lilaons_engine_entry.cpp`（lilaons_run_engine 替代 onscripter_main 的 main，照 libretro.cpp 全局定义，setVideoOff + openScript/init/executeLabel）；依赖门槛（Darwin/cmake/deps 子模块）不满足 exit 2 并列明缺项。本地 Linux 实测：phase 0-2 正常、phase 3 按预期 exit 2（需 macOS）。未在 VM 上编译验证：deps 子模块未初始化且 VM 直连 GitHub 此前被 reset，帧/输入与 shim 接线（lilaons_host.h）未完成——即使编出 framework 也只证明链接与 ABI 导出，不能宣称能玩。
+- detector：ONS 规则已有（0.txt/nscript.dat/nscr_sec.dat 80 分），`cargo test -p lilas-core onscripter` 5/5 通过；合成最小 ONS 游戏（0.txt）已备，待框架编成后冒烟。
+- 版本 bump 0.2.5 (16)（ios/project.yml）；IPA 待 VM 可用后构建（含弹窗修复 + reentrant + ONS 列表条目，ONS 框架未编成则不内置、列表标开发中）。

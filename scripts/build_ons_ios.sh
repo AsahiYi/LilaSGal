@@ -10,9 +10,8 @@
 #
 # Status 2026-12-11 (honest):
 #   - Phase 0-2 REAL: target parsing, manifest read, source checkout/copy, shim staging.
-#   - Phase 3 TODO: CMake iOS configure + build. Upstream has NO iOS target
-#     (config_platform covers Linux/Windows/Emscripten/Android/Darwin-macOS
-#     only) and NO SDL stub yet. The script stops here with exit 2.
+#   - Phase 3 IMPLEMENTED 2026-12-11 (untested on macOS yet): libretro SDL
+#     stub deps + lilaons_engine_entry.cpp; exits 2 listing missing deps/tools.
 #   - Phase 4 REAL (code, unreachable until phase 3 lands): framework
 #     packaging (krkr2-style), no-SDL-symbols check, nm shinki_emu_query
 #     check, tar.gz + sha256 into out/engines/.
@@ -133,6 +132,7 @@ mkdir -p "${SRC_DIR}/shinki"
 cp "${ROOT_DIR}/engines/ons/shim/shinki_ons_shim.h" "${SRC_DIR}/shinki/"
 cp "${ROOT_DIR}/engines/ons/shim/shinki_ons_shim.cpp" "${SRC_DIR}/shinki/"
 cp "${ROOT_DIR}/engines/ons/shim/lilaons_host.h" "${SRC_DIR}/shinki/"
+cp "${ROOT_DIR}/engines/ons/shim/lilaons_engine_entry.cpp" "${SRC_DIR}/shinki/"
 cp "${ROOT_DIR}/ios/LilaSGal/Engine/shinki_emu_abi_v3.h" "${SRC_DIR}/shinki/"
 mkdir -p "${SRC_DIR}/shinki/licenses"
 cp "${ROOT_DIR}/engines/ons/LICENSES/GPL-2.0.txt" "${SRC_DIR}/shinki/licenses/"
@@ -141,28 +141,82 @@ cp "${ROOT_DIR}/engines/ons/MODIFICATIONS.md" "${SRC_DIR}/shinki/MODIFICATIONS.m
 echo "[ons] Staged shim + ABI header + GPL files into ${SRC_DIR}/shinki/"
 
 # ---------------------------------------------------------------------------
-# Phase 3: CMake iOS configure + build — TODO, exit 2 (do NOT fake success)
+# Phase 3: CMake iOS configure + build
+# [Muse 2026-12-11] 实现（原文 TODO 块保留在 git 历史 f2e7ae5 及以前）：
+# 路线改走上游 libretro 端口的 SDL 桩驱动——src/onsyuri_libretro/
+# SDL_libretro.c + deps 子模块（SDL/SDL_image/SDL_mixer/SDL_ttf/bzip2/lua
+# 全部静态编入，不链接系统 SDL），引擎入口用 engines/ons/shim/
+# lilaons_engine_entry.cpp 的 lilaons_run_engine() 替代 onscripter_main.cpp。
+# 帧/输入与 shim 的接线（lilaons_host.h）尚未完成：编出 framework 只证明
+# 链接与 ABI 导出，不证明能玩；manifest enabled 保持 false 直到冒烟通过。
+# 依赖门槛不满足就 exit 2 并列明缺什么，绝不假装成功。
 # ---------------------------------------------------------------------------
-# What is missing (docs/ONS-PLAN.md §7, engines/ons/MODIFICATIONS.md):
-#   1. A config_ios() function in the fork's CMakeLists.txt (upstream has
-#      config_linux/windows/web/android/darwin only; Darwin is macOS desktop).
-#      It must build ONSYURI_CODE minus onscripter_main.cpp (replaced by the
-#      lilaons_run_engine() library entry) as a shared library for
-#      iphoneos/iphonesimulator, -fvisibility=hidden except shinki_emu_query.
-#   2. The SDL stub (step 2): a minimal SDL2/SDL_ttf/SDL_image/SDL_mixer
-#      implementation over the lilaons_host.h callbacks + an offscreen GLES
-#      FBO, following the upstream libretro precedent
-#      (src/onsyuri_libretro/SDL_libretro.c). The exact SDL call inventory
-#      comes from the undefined-symbol list at first link time.
-#   3. macOS + Xcode (xcrun / iOS SDK). On Linux this phase cannot run.
 if [[ "$(uname -s)" != "Darwin" ]]; then
-  echo "[ons] TODO phase 3: iOS build requires macOS + Xcode (running on $(uname -s))." >&2
-  echo "[ons] TODO phase 3: add config_ios() to the fork CMakeLists.txt and implement the SDL stub (see above)." >&2
+  echo "[ons] phase 3: iOS build requires macOS + Xcode (running on $(uname -s))." >&2
   exit 2
 fi
-echo "[ons] TODO phase 3: config_ios() + SDL stub are not implemented yet (see script header)." >&2
-echo "[ons] TODO phase 3: implement them in the fork, then re-run this script." >&2
-exit 2
+for tool in cmake xcrun; do
+  if ! command -v "${tool}" >/dev/null 2>&1; then
+    echo "[ons] phase 3: missing tool: ${tool}" >&2
+    exit 2
+  fi
+done
+# deps 子模块必须已初始化（浅 clone 默认是空目录）。
+MISSING_DEPS=""
+for dep in SDL SDL_image SDL_mixer SDL_ttf bzip2 lua; do
+  if [[ ! -f "${SRC_DIR}/src/onsyuri_libretro/deps/${dep}/CMakeLists.txt" && \
+        -z "$(ls -A "${SRC_DIR}/src/onsyuri_libretro/deps/${dep}" 2>/dev/null)" ]]; then
+    MISSING_DEPS="${MISSING_DEPS} ${dep}"
+  fi
+done
+if [[ -n "${MISSING_DEPS}" ]]; then
+  echo "[ons] phase 3: upstream deps submodules not initialized:${MISSING_DEPS}" >&2
+  echo "[ons] phase 3: run: git -C \"${SRC_DIR}\" submodule update --init --depth 1" >&2
+  echo "[ons] phase 3: (needs network access to github.com; VM direct access was reset on 2026-12-11)" >&2
+  exit 2
+fi
+
+case "${ONS_TARGET}" in
+  aarch64-apple-ios)     SDK_NAME="iphoneos";        CMAKE_ARCH="arm64" ;;
+  x86_64-apple-ios)      SDK_NAME="iphonesimulator"; CMAKE_ARCH="x86_64" ;;
+  aarch64-apple-ios-sim) SDK_NAME="iphonesimulator"; CMAKE_ARCH="arm64" ;;
+esac
+SDK_PATH="$(xcrun --sdk "${SDK_NAME}" --show-sdk-path)"
+BUILD_DIR="${WORK_DIR}/build-${ONS_TARGET}"
+mkdir -p "${BUILD_DIR}"
+echo "[ons] phase 3: cmake configure (${ONS_TARGET}, SDK ${SDK_PATH})"
+cmake -S "${SRC_DIR}/src/onsyuri_libretro" -B "${BUILD_DIR}" \
+  -DCMAKE_SYSTEM_NAME=iOS \
+  -DCMAKE_OSX_SYSROOT="${SDK_PATH}" \
+  -DCMAKE_OSX_ARCHITECTURES="${CMAKE_ARCH}" \
+  -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DLIBRETRO_STATIC=ON
+echo "[ons] phase 3: cmake build (static libs)"
+cmake --build "${BUILD_DIR}" -j "$(sysctl -n hw.ncpu)"
+
+# 链接 shim + 引擎入口 + 上游静态库成 dylib，只导出 shinki_emu_query。
+DYLIB_PATH="${BUILD_DIR}/libLilaONS.dylib"
+CXX="$(xcrun --sdk "${SDK_NAME}" --find clang++)"
+echo "[ons] phase 3: linking ${DYLIB_PATH}"
+"${CXX}" -dynamiclib -arch "${CMAKE_ARCH}" -isysroot "${SDK_PATH}" \
+  -mios-version-min=17.0 -fvisibility=hidden \
+  -DLILAONS_HAVE_ONS -D__LIBRETRO__ -DUSE_BUILTIN_LAYER_EFFECTS \
+  -DUSE_LUA -DENABLE_1BYTE_CHAR \
+  -I "${SRC_DIR}/shinki" -I "${SRC_DIR}/src/onsyuri" \
+  -I "${SRC_DIR}/src/onsyuri_libretro" -I "${SRC_DIR}/src/onsyuri_libretro/deps" \
+  -I "${SRC_DIR}/src/onsyuri_libretro/deps/SDL/include" \
+  "${SRC_DIR}/shinki/shinki_ons_shim.cpp" \
+  "${SRC_DIR}/shinki/lilaons_engine_entry.cpp" \
+  -Wl,-force_load,"${BUILD_DIR}/libonsyuri_libretro.a" \
+  "${BUILD_DIR}/libsdl2.a" "${BUILD_DIR}/libsdl2_image.a" \
+  "${BUILD_DIR}/libsdl2_mixer.a" "${BUILD_DIR}/libsdl2_ttf.a" \
+  "${BUILD_DIR}/libbzip2.a" "${BUILD_DIR}/liblua.a" \
+  -framework OpenGLES -framework Foundation -framework UIKit \
+  -framework CoreGraphics -framework QuartzCore \
+  -Wl,-exported_symbol,_shinki_emu_query \
+  -o "${DYLIB_PATH}"
+echo "[ons] phase 3: built ${DYLIB_PATH}"
 
 # ---------------------------------------------------------------------------
 # Phase 4: framework packaging + verification — REAL code, reachable once

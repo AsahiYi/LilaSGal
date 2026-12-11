@@ -586,17 +586,37 @@ struct PlayerContainerView: View {
             .padding(.horizontal, 24)
 
         case .finished:
-            VStack(spacing: 14) {
-                Text("游戏已结束")
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                Button("返回游戏库") {
-                    dismiss()
+            // [Muse 2026-12-11] 干净退出零闪现：phase 变 .finished 的同一帧
+            // overlay 先渲染、onChange 的 dismiss 后到，卡片会闪现一小会
+            // （Yi 0.2.4 真机复测发现，游戏内退出可见、宿主按钮退出不闪）。
+            // .finished 不再渲染卡片，直接等 onChange dismiss 回游戏库；
+            // 仅 SIM-LOOP 测试（守卫不 dismiss、原地重启）保留卡片兜底。
+            // 异常仍走 .failed 卡片，不受影响。
+            // 原文卡片保留如下（SIM-LOOP 分支内仍是同一份）：
+            // VStack(spacing: 14) {
+            //     Text("游戏已结束") ...
+            //     Button("返回游戏库") { dismiss() } ...
+            // }
+            // .padding(24).lilasGlassCard(cornerRadius: 24)
+            #if targetEnvironment(simulator)
+            if ProcessInfo.processInfo.environment["LILAS_SIM_REOPEN_LOOP"] != nil {
+                VStack(spacing: 14) {
+                    Text("游戏已结束")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                    Button("返回游戏库") {
+                        dismiss()
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
-                .buttonStyle(.borderedProminent)
+                .padding(24)
+                .lilasGlassCard(cornerRadius: 24)
+            } else {
+                EmptyView()
             }
-            .padding(24)
-            .lilasGlassCard(cornerRadius: 24)
+            #else
+            EmptyView()
+            #endif
 
         case .running, .paused:
             EmptyView()

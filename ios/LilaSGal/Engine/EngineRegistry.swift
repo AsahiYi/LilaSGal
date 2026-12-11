@@ -51,6 +51,17 @@ enum EngineRegistry {
             displayName: "SoftPAL (Sena)",
             licenseSummary: "MPL-2.0"
         ),
+        // [Muse 2026-12-11] ONS 进引擎列表（Yi 要求）：框架未编成/未内置前
+        // isInstalled=false，设置页如实显示「开发中」，不假装就绪；
+        // LilaONS.framework 一旦随包内置，状态自动变「已内置就绪」。
+        // detector 的 engine_id 是 "onscripter"（rust detector.rs），
+        // manifest 里 id 是 "ons"，两个都映射到 LilaONS。
+        KnownEngine(
+            engineId: "onscripter",
+            frameworkName: "LilaONS",
+            displayName: "NScripter / ONScripter",
+            licenseSummary: "GPL-2.0-or-later"
+        ),
     ]
 
     static func frameworkBinaryURL(named frameworkName: String) -> URL? {
@@ -86,6 +97,9 @@ enum EngineRegistry {
             return "rfvp"
         case "softpal":
             return "sena_rs"
+        // [Muse 2026-12-11] ONS：detector 给 "onscripter"，manifest 给 "ons"。
+        case "onscripter", "ons":
+            return "LilaONS"
         default:
             return nil
         }
