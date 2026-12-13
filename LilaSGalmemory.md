@@ -604,3 +604,10 @@ DSH 在 D53–D56 一度认定「会话 2 的失败对象带陈旧 `debugWindowE
 - **验证**：VM 模拟器编译运行，首页截图 `~/workspace/cd-ui-ev/home3.png`（唱机+CD 架，星光咖啡馆封面为其 savedata 继续图、非正式封面，裁切偏躯干）；六引擎自检 6/6 dlopen=ok；krkr A1 open() OK（插件 dll 失败为已知非致命）。真机未测。
 - **效果图（Yi 考完选，选定再定稿）**：`~/workspace/your_files/` 下——盘面样式对比 A 全幅印刷/B 银盘小标签/C jewel case（合成图，同封面）；首页布局 A+B 混合（模拟器真实截图）/纯 CD 架（合成）/唱机全屏沉浸（合成）。合成图已注明非真实截图。
 - **待 Yi 反馈**：盘面样式 A/B/C、首页布局三选一、唱机高度、封面裁切焦点、状态表现（封条/贴纸）要不要；已知粗糙：唱臂位置/面板留白为原型值、列表模式仍是旧行样式、详情页未换盘面大图。
+
+### 15.21 改名决定：LilaS Arias；UI 停工交 Neon（2026-12-13，Yi 拍板，Muse 记录+审计，未执行改名）
+
+- **UI 停工**：Yi 评价 Muse 的 CD 首页原型（0.2.8，§15.20）不好看，决定 UI 先停、以后让 Neon 做。备份分支 `backup/pre-cd-ui-20261211` 保留可回退；CD 方向与效果图留档供 Neon 参考，Muse 不再推进 UI。
+- **新名字 LilaS Arias（Yi 拍板）**：LilaS 是 Yi 的品牌名（法文 lilas = 丁香，与丁香紫品牌色呼应），原后缀 Gal（Galgame）Yi 觉得 low，要换。候选走过法文（Disque/Atelier/Nocturne/Rêverie 等）、日文罗马音（Kageki 歌劇/Shiori 栞/Kanade 奏 等）、音乐系（Opus/Aria）。Yi 看中 Aria（意大利语，歌剧咏叹调，接 CD 专辑情结），但不喜欢四字母本体、想加 s；在变形 Arietta（小咏叹调）/Arioso/Ariane/Arias 中选定 **Arias**，理由含 Lila**S** Aria**s** 首尾 s 对称。
+- **改名影响审计（2026-12-13，Muse，只审计未执行）**：仓库内 `LilaSGal` 出现在 52 文件/235 行、`lilasgal` 13 文件/25 行。要点：①App 显示名 `ios/LilaSGal/Info.plist` CFBundleDisplayName=LilaSGal，改显示名零风险、已装用户无感（图标下名字变）；②**Bundle ID `com.lilasgal.app`（ios/project.yml）不要改**——改了等于全新 App，已装用户的游戏库/存档/设置不迁移；③GitHub 仓库 AsahiYi/LilaSGal 改名有自动重定向，旧链接与 clone 地址继续可用，但本地 remote/VM/文档链接需同步更新，建议与显示名改动同批；④代码内模块/目录名（ios/LilaSGal/、LilaSGalApp、bridging header、NSError domain、User-Agent）属内部名，改动面大且有构建风险，推荐保留；⑤引擎框架名（krkr2/LilaONS 等）与启动器名无关，不动；⑥IPA 文件名（scripts/build_ipa_macos.sh 的 LilaSGal-unsigned.ipa 及版本包命名）可随显示名改，纯文件名无风险；⑦域名 yililas.com 是品牌域名，与启动器后缀无关，不动；⑧文档/记忆 md 历史记录保留旧名不回改，仅新增记录用新名，README/PROJECT-BRIEF 等对外文档随改名更新。
+- **推荐方案（待 Yi 确认）**：只改对外层——显示名 LilaS Arias + IPA 文件名 + 仓库改名（可选）+ 对外文档；Bundle ID 与内部代码名全部保留。改名执行时机与仓库是否改名，待 Yi 确认后再做。
