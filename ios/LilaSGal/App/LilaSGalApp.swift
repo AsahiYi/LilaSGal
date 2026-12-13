@@ -253,6 +253,8 @@ struct LilaSGalApp: App {
         WindowGroup {
             RootTabView(store: store)
                 .task {
+                    // [Codex 2026-12-14] 原自检和重扫入口未区分平台，真机包不编入。
+                    #if targetEnvironment(simulator)
                     // [DSH-SIM-RESCAN 20261209] test hook: force a library rescan so a freshly
                     // copied game folder becomes visible without any UI interaction.
                     // [DSH-ENGINE-SELFTEST] prove every bundled engine loads and exports the ABI
@@ -263,6 +265,7 @@ struct LilaSGalApp: App {
                         store.refreshManagedDocumentsGames()
                         LaunchDiagnostics.log("[DSH-SIM-RESCAN] forced library rescan")
                     }
+                    #endif
                 }
                 // [Muse 2026-12-11] 新增：App 真正进后台时释放保活会话；原因：同内存警告注释；keeper 为空时 drop() 是空操作，正在玩的会话不受影响。
                 .onChange(of: scenePhase) { _, newPhase in

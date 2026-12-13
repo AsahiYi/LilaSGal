@@ -643,3 +643,15 @@ DSH 在 D53–D56 一度认定「会话 2 的失败对象带陈旧 `debugWindowE
 
 - 选择 Shinki v3 + cmvs-rs 7887d98425ad15e22f993111d293fbc7a41ab54c 自带 Apple 桥。仅在 git archive 构建副本打补丁，标题增加精确 [ver.1.03] 匹配，保留已安装启动脚本。Mac 独立目录转换实测 88 条脚本记录、114 张图、6 部 CMV 首中尾帧解码。新旧 start.ps3 入口 0，代码长度 4778，两处 update.cpz 路径均在，窗口标题已变中文。
 - update.cpz 还有五个优先脚本，intcode 是 ASCII 更新版，另四个与汉化同名。手机端还要处理覆盖顺序。离线转换通过不代表手机运行通过。原游戏只读，测试、缓存、截图不入库。
+
+### 15.26 [Codex 2026-12-14] 0.2.12 (23) 第七引擎 CMVS 接入
+
+- 新增 LilaCMVS.framework，沿用 Shinki ABI v3、dlopen、CPU RGBA8 和宿主生命周期。独立播放器、串行输入、不可变帧租约、iOS 原生音频。修正右键为 3、中键为 2，补滚轮脉冲、按键取消和暂停期间退出唤醒。构建及回退见 engines/cmvs/README.md 和 scripts/build_cmvs_ios.sh。上游只修改临时归档副本。模拟器和设备均只导出 _shinki_emu_query，附带许可证与 Noto Sans CJK SC 2.004 字体，解决系统字体解析和“鸡”缺字。
+- 天津罪按 script.cpz 和 start.ps3 头识别，实测 100 分、stage 1。整合版按哈希校验，保留 v1.03 两处 update.cpz 挂载与更新版 intcode，intproc、omake、sn2504、sn4014n 使用汉化代码与对应文本。优先读取 Pk 的字幕视频和同文件音轨。游戏目录只读。导入要带根目录的 amatsutsumi.ico 等资源，缺失会触发 0x208f 错误。未知整合补丁版本不保证支持。
+- Library/Caches/AriaS/CMVS/<UUID> 独立转换缓存，发布前检查 114 张 PB3、start.ps3、script.cpz。Release 模拟器清缓存重建后 556 MiB，和首轮结果逐文件比较一致。冷启 open 约 21 秒，缓存命中约 1 至 3 秒。存档与偏好在 Library/Application Support/AriaS/CMVS/<UUID>，重导入更换 UUID 会改变存档目录。存档备注沿用默认值。
+
+### 15.27 [Codex 2026-12-14] CMVS 模拟器验收和回归
+
+- iPhone 17 模拟器 iOS 26.5 显示 1280×720 RGBA8、stride 5120，中文标题、从头开始、剧情、对白正常。游戏内 001 槽保存并重启读回相同对白，save000.dat 222008 字节。开发期 200 次推进记录 24 次语音、3 次 BGM、4 次 SE 与非零 PCM，c1.cmv 显示字幕。标题闲置自动播放 Pk/op.cmv，记录电影音轨恢复到标题 BGM 约 122 秒，已核对返回标题。Mac 单独逐帧解码 OP 2907 帧、OP2 3191 帧通过，OP2 未验剧情触发。
+- 移出临时音频、输入和点击探针，用正式脚本重新编译两端，无 TEST-AUDIO、TEST-VIDEO 或 trace.txt 标记。Debug 和 Release 模拟器同进程重入各一次，首局 close OK，第二局重新输出非黑帧。模拟器自检改为实际协商 ABI v3 并检查打开、出帧和关闭入口，七个框架全部通过，自检和强制重扫只编入模拟器。
+- Rust 37 单测、1 集成通过。Debug 与 Release 模拟器各跑一次 CMVS_SMOKE=1 bash ios/Smoke/run.sh，天津罪、星光咖啡馆、妹调教日记均从 874×402 退回 402×874，每局 open=1、close=1、exit=1、keep=0，未检出启动日志浮层。首页换盘、搜索、详情及设置通过。siglus、ethornell、fvp、softpal 本轮只验加载和 ABI，未跑真游戏。真机性能、音画同步、存读档、长时间重入和游戏内自行退出待 Yi 验收。未跑五结局。

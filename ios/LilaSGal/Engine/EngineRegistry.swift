@@ -51,6 +51,13 @@ enum EngineRegistry {
             displayName: "SoftPAL (Sena)",
             licenseSummary: "MPL-2.0"
         ),
+        // [Codex 2026-12-14] 独立 CPU 框架，由加载器检查是否已内置。
+        KnownEngine(
+            engineId: "cmvs",
+            frameworkName: "LilaCMVS",
+            displayName: "CMVS / CVNS",
+            licenseSummary: "MIT OR Apache-2.0"
+        ),
         // [Muse 2026-12-11] ONS 进引擎列表（Yi 要求）：框架未编成/未内置前
         // isInstalled=false，设置页如实显示「开发中」，不假装就绪；
         // LilaONS.framework 一旦随包内置，状态自动变「已内置就绪」。
@@ -95,6 +102,7 @@ enum EngineRegistry {
             return "ethornell_rs"
         case "fvp":
             return "rfvp"
+        case "cmvs": return "LilaCMVS"
         case "softpal":
             return "sena_rs"
         // [Muse 2026-12-11] ONS：detector 给 "onscripter"，manifest 给 "ons"。

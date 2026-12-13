@@ -34,6 +34,8 @@ final class Album: XCTestCase {
   }
 }
 extension Album {
+    // [Codex 2026-12-14] Optional fixture, includes first conversion on a cold cache.
+    @MainActor func testCMVSExit() { checkExit("天津罪") }
     @MainActor func testONSExit() { checkExit("妹调") }
     @MainActor func testKrkrExit() { checkExit("星光咖啡馆") }
 
@@ -48,7 +50,8 @@ extension Album {
         let search = app.searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 6))
         search.tap()
-        search.typeText(name == "妹调" ? "onscripter" : "krkr")
+        // 原 search.typeText(name == "妹调" ? "onscripter" : "krkr")
+        search.typeText(name == "天津罪" ? "cmvs" : name == "妹调" ? "onscripter" : "krkr")
         let play = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "启动" + name)).firstMatch
         XCTAssertTrue(play.waitForExistence(timeout: 8))
         play.tap()
@@ -56,7 +59,7 @@ extension Album {
         XCTAssertTrue(menu.waitForExistence(timeout: 20))
         let log = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "[INFO]", "DSH-RUN")).firstMatch
         let exposed = log.waitForExistence(timeout: 2)
-        sleep(4)
+        sleep(name == "天津罪" ? 15 : 4) // 原 sleep(4)
         print("player",app.frame,"exposed",exposed)
         XCTAssertGreaterThan(app.frame.width,app.frame.height)
         menu.tap()

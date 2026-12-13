@@ -688,6 +688,7 @@ struct PlayerContainerView: View {
             frameworkName: bundledDescriptor?.frameworkName ?? game.engineId,
             binaryURL: binaryURL,
             gameRootURL: rootURL,
+            gameID: game.id, // [Codex 2026-12-14] CMVS 独立存档。
             drawableSize: size,
             scaleFactor: scale,
             encoding: game.encoding,

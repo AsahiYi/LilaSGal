@@ -10,7 +10,10 @@ if [[ "$device" == booted ]]; then
   device="${device%%/*}"
 fi
 xcodegen generate
-for test in testKrkrExit testONSExit testAlbum; do
+# [Codex 2026-12-14] 原 for test in testKrkrExit testONSExit testAlbum。保留无 CMVS 数据的运行方式。
+tests=(testKrkrExit testONSExit testAlbum)
+if [[ "${CMVS_SMOKE:-0}" = 1 ]]; then tests=(testCMVSExit "${tests[@]}"); fi
+for test in "${tests[@]}"; do
   xcodebuild test -project Smoke.xcodeproj -scheme Smoke -destination "platform=iOS Simulator,id=$device" \
     -derivedDataPath "$PWD/DD" -parallel-testing-enabled NO "-only-testing:Tests/Album/$test"
   [[ "$test" != testAlbum ]] || continue

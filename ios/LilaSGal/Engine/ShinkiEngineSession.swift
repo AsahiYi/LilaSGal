@@ -671,6 +671,7 @@ final class ShinkiEngineSession: ObservableObject {
         frameworkName: String,
         binaryURL: URL,
         gameRootURL: URL,
+        gameID: UUID? = nil, // [Codex 2026-12-14] 存档与可清理缓存共用稳定游戏标识。
         drawableSize: CGSize,
         scaleFactor: CGFloat,
         encoding: TextEncodingOption = .gbk,
@@ -770,11 +771,16 @@ final class ShinkiEngineSession: ObservableObject {
                 }
 
                 // Match user encoding & font ONLY against fields explicitly declared by CoreApi.describe().
-                let matchedConfigPairs = self.buildMatchedConfigPairs(
+                // [Codex 2026-12-14] 原 let matchedConfigPairs。仅 CMVS 且声明该字段才追加。
+                var matchedConfigPairs = self.buildMatchedConfigPairs(
                     schema: loadedCore.configFields,
                     encoding: encoding,
                     customFontPath: customFontPath
                 )
+                if frameworkName == "LilaCMVS", let gameID,
+                   loadedCore.configFields.contains(where: { $0.id == "game_uuid" && $0.valueKind == UInt32(ShinkiEmuVALUE_STRING) }) {
+                    matchedConfigPairs.append(("game_uuid", UInt32(ShinkiEmuVALUE_STRING), gameID.uuidString))
+                }
                 LaunchDiagnostics.log("Step 5/5 open() start configCount=\(matchedConfigPairs.count) drawable=\(initialWidth)x\(initialHeight)@\(scale)")
 
                 let pathUTF8 = Array(gameRootURL.path.utf8)
@@ -1442,6 +1448,7 @@ final class ShinkiEngineSession: ObservableObject {
 
 
 extension ShinkiEngineSession {
+    #if targetEnvironment(simulator)
     /// [DSH-ENGINE-SELFTEST] dlopen every bundled engine framework and verify the ABI entry point.
     /// Used by the simulator hook `LILAS_SIM_ENGINE_SELFTEST=1` to prove packaging/signing is sane.
     static func runBundledEngineSelfTest() {
@@ -1451,7 +1458,17 @@ extension ShinkiEngineSession {
                 continue
             }
             if let handle = dlopen(url.path, RTLD_NOW | RTLD_LOCAL) {
-                let hasABI = dlsym(handle, "shinki_emu_query") != nil
+                // [Codex 2026-12-14] 原 let hasABI = dlsym(handle, "shinki_emu_query") != nil
+                // 实际协商 v3，避免只有同名符号的框架误通过。
+                let hasABI = dlsym(handle, "shinki_emu_query").map { symbol in
+                    let query = unsafeBitCast(symbol, to: ShinkiEmuQuery.self)
+                    var table: UnsafePointer<ShinkiEmuCoreApi>?
+                    let version = UInt32(ShinkiEmuABI_VERSION)
+                    guard query(version, &table) == ShinkiEmuOK, let api = table,
+                          api.pointee.header.version == version,
+                          api.pointee.header.size >= MemoryLayout<ShinkiEmuCoreApi>.size else { return false }
+                    return api.pointee.open != nil && api.pointee.frame != nil && api.pointee.close != nil
+                } ?? false
                 LaunchDiagnostics.log("[DSH-SELFTEST] \(descriptor.engineId) dlopen=ok abi=\(hasABI) path=\(url.lastPathComponent)")
                 dlclose(handle)
             } else {
@@ -1459,5 +1476,7 @@ extension ShinkiEngineSession {
                 LaunchDiagnostics.log("[DSH-SELFTEST] \(descriptor.engineId) dlopen=FAILED \(reason)")
             }
         }
+        LaunchDiagnostics.flushLog()
     }
+    #endif
 }

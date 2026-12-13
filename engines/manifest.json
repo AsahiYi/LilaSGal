@@ -94,6 +94,21 @@
       "reentrant": true
     },
     {
+      "id": "cmvs",
+      "framework_name": "LilaCMVS",
+      "display_name": "CMVS / CVNS",
+      "abi": "shinki_v3",
+      "render_mode": "cpu_rgba8",
+      "license": "MIT OR Apache-2.0",
+      "repo": "https://github.com/Shizuku-in/cmvs-rs",
+      "branch": "main",
+      "commit": "7887d98425ad15e22f993111d293fbc7a41ab54c",
+      "asset_name": "LilaCMVS-ios-arm64.tar.gz",
+      "enabled": true,
+      "reentrant": true,
+      "notes": "[Codex 2026-12-14] Isolated cmvs-apple handles, ABI v3 shim and build patches in engines/cmvs."
+    },
+    {
       "id": "ons",
       "framework_name": "LilaONS",
       "display_name": "NScripter / ONScripter (GPL exception)",

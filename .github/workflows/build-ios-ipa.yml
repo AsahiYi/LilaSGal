@@ -15,6 +15,7 @@ on:
     branches:
       - main
     paths:
+      - "engines/**" # [Codex 2026-12-14] CMVS 构建补丁和版本也影响安装包。
       - "rust/**"
       - "ios/**"
       - "scripts/**"
@@ -82,7 +83,8 @@ jobs:
           import json
           m = json.load(open("engines/manifest.json", encoding="utf-8"))
           for e in m["engines"]:
-              if e.get("enabled"):
+              # [Codex 2026-12-14] 原 if e.get("enabled")，CMVS 始终从固定源构建。
+              if e.get("enabled") and e["id"] != "cmvs":
                   print(e["asset_name"])
           ' | while IFS= read -r asset; do
               echo "Fetching engine asset: ${asset}"
@@ -96,6 +98,10 @@ jobs:
             echo "Note: engines-v1 release not created yet; building shell without embedded engines."
           fi
           ls -la ios/Vendor/Frameworks || true
+
+      # [Codex 2026-12-14] Build the pinned bridge even if the archive has not been published.
+      - name: Build CMVS framework
+        run: bash scripts/build_cmvs_ios.sh "${{ inputs.mode || 'device' }}"
 
       - name: Build AriaS iOS
         run: |

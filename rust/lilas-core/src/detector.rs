@@ -117,7 +117,9 @@ fn engine_meta(id: &str) -> EngineMeta {
         "fvp" => EngineMeta { id: "fvp", name: "FVP (Favorite)", mode: RenderMode::CpuRgba8, stage: 1 },
         "tyrano" => EngineMeta { id: "tyrano", name: "TyranoScript", mode: RenderMode::WebView, stage: 1 },
         "krkr" => EngineMeta { id: "krkr", name: "KiriKiri 2 / Z", mode: RenderMode::CpuRgba8, stage: 2 },
-        "cmvs" => EngineMeta { id: "cmvs", name: "CMVS / CVNS", mode: RenderMode::CpuRgba8, stage: 3 },
+        // [Codex 2026-12-14] LilaCMVS.framework, originally stage 3.
+        // "cmvs" => EngineMeta { id: "cmvs", name: "CMVS / CVNS", mode: RenderMode::CpuRgba8, stage: 3 },
+        "cmvs" => EngineMeta { id: "cmvs", name: "CMVS / CVNS", mode: RenderMode::CpuRgba8, stage: 1 },
         "musica" => EngineMeta { id: "musica", name: "Musica (minori)", mode: RenderMode::CpuRgba8, stage: 3 },
         "artemis" => EngineMeta { id: "artemis", name: "Artemis", mode: RenderMode::CpuRgba8, stage: 3 },
         "flash" => EngineMeta { id: "flash", name: "Flash (Ruffle)", mode: RenderMode::NativeView, stage: 3 },
@@ -312,6 +314,14 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
     let mut has_index_html = false;
     let mut best_cover: Option<(u8, String)> = None;
 
+    // [Codex 2026-12-14] Prioritize a verified boot pair before scanning arbitrary archives.
+    let archive = "data/pack/script.cpz";
+    if budget.read_header(&root.join(archive), 8).is_some_and(|v|
+        [b"CPZ3", b"CPZ5", b"CPZ6", b"CPZ7"].iter().any(|m| v.starts_with(*m)))
+        && budget.read_header(&root.join("data/pack/start.ps3"), 8)
+            .is_some_and(|v| v.starts_with(b"PS2A")) {
+        add_score(&mut scores, "cmvs", 100, "boot:script.cpz+start.ps3".into(), Some(archive.into()));
+    }
     let scan_dirs = collect_scan_dirs(root);
 
     for dir in scan_dirs {
@@ -652,7 +662,8 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
     // 顺序：繁体（关键词/繁体特有字）> 日文（假名/日文关键词）> 简体（关键词/简体特有字）>
     // 默认 sjis。繁体优先于日文：繁体中文标题基本不含假名；日文优先于简体：含假名的标题必为日文，
     // 而简体特有字不会出现在日文标题里。无任何信号的汉字串默认 sjis（日文游戏占多数）。
-    let recommended_encoding = if engine_id == "tyrano" || engine_id == "renpy" || engine_id == "krkr" {
+    let recommended_encoding = if (engine_id == "cmvs" && root.join("Pk/Scripts.pk").is_file())
+        || engine_id == "tyrano" || engine_id == "renpy" || engine_id == "krkr" {
         "utf8".to_string()
     } else if has_traditional_hint {
         "big5".to_string()
@@ -699,6 +710,25 @@ mod tests {
     fn write_file(path: &Path, bytes: &[u8]) {
         let mut f = File::create(path).unwrap();
         f.write_all(bytes).unwrap();
+    }
+
+    // [Codex 2026-12-14] Avoid picking the first random CPZ or guessing by folder title.
+    #[test]
+    fn cmvs_integrated_patch_prefers_boot_archive() {
+        let dir = unique_tmp_dir("amatsu");
+        let pack = dir.join("data/pack");
+        fs::create_dir_all(&pack).unwrap();
+        fs::create_dir_all(dir.join("Pk")).unwrap();
+        write_file(&pack.join("bg.cpz"), b"CPZ5xxxx");
+        write_file(&pack.join("script.cpz"), b"CPZ5xxxx");
+        write_file(&pack.join("start.ps3"), b"PS2A0\0\0\0");
+        write_file(&dir.join("Pk/Scripts.pk"), b"PKP");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.engine_id, "cmvs");
+        assert_eq!(rep.entry_file, "data/pack/script.cpz");
+        assert_eq!(rep.stage, 1);
+        assert_eq!(rep.recommended_encoding, "utf8");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     // (a) krkr XP3 魔数：XP3 魔数头 +85，startup.tjs +45，合计 130 封顶 100。

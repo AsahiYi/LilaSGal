@@ -3,7 +3,7 @@
     通过 SSH 联动本地 E:\Data\reims-go macOS 虚拟机编译 LilaSGal unsigned IPA。
 .NOTES
     编码：UTF-8 with BOM（适配 Windows PowerShell 5.1）。
-    禁写 C 盘：所有本地临时包仅使用 D:\deepseekhs\YiyiYi\tmp，结束后自动清理。
+    本地临时包使用项目 out 目录，结束后自动清理。
 #>
 param(
     [ValidateSet('device', 'simulator')]
@@ -23,9 +23,10 @@ $ErrorActionPreference = 'Stop'
 
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 $OutDir = Join-Path $ProjectRoot 'out'
-$TmpRoot = 'D:\deepseekhs\YiyiYi\tmp'
+# [Codex 2026-12-14] 原 $TmpRoot = 'D:\deepseekhs\YiyiYi\tmp'，跟随当前工作区。
+$TmpRoot = $OutDir
 if (-not (Test-Path -LiteralPath $OutDir)) { New-Item -ItemType Directory -Path $OutDir | Out-Null }
-if (-not (Test-Path -LiteralPath $TmpRoot)) { New-Item -ItemType Directory -Path $TmpRoot | Out-Null }
+# 原 $TmpRoot 单独建目录，现复用已创建的 $OutDir。
 
 $env:TEMP = $TmpRoot
 $env:TMP = $TmpRoot
@@ -70,10 +71,11 @@ try {
     # [Codex 2026-12-13] 优先随包框架，缺失时只读复用 fixes 的六框架。
     # $remoteCmd = 'set -e; export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; cd ' + $RemoteDir + ' && tar -xzf src.tar.gz && rm -f src.tar.gz && chmod +x scripts/build_rust_ios.sh scripts/build_ipa_macos.sh && ./scripts/build_ipa_macos.sh ' + $Mode
     $frameworks = if ($Mode -eq 'device') { 'Frameworks' } else { 'SimFrameworks' }
+    # [Codex 2026-12-14] 旧流程只复用六框架，新增 CMVS 从固定源构建。
     $remoteCmd = 'set -e; export PATH="$HOME/tools/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; cd ' + $RemoteDir +
         '; tar -xzf src.tar.gz; test -f scripts/build_ipa_macos.sh; mkdir -p ios/Vendor/' + $frameworks +
         '; for fw in krkr2 LilaONS siglus_rs ethornell_rs rfvp sena_rs; do rel=ios/Vendor/' + $frameworks +
-        '/$fw.framework; if [ ! -d $rel ]; then cp -R ~/LilaSGal-fixes/$rel $rel; fi; test -f $rel/$fw; done; bash scripts/build_ipa_macos.sh ' + $Mode
+        '/$fw.framework; if [ ! -d $rel ]; then cp -R ~/LilaSGal-fixes/$rel $rel; fi; test -f $rel/$fw; done; bash scripts/build_cmvs_ios.sh ' + $Mode + '; bash scripts/build_ipa_macos.sh ' + $Mode
     Write-Host "独立构建目录 $RemoteDir"
     & ssh -i $SshKey -p $SshPort $remoteTarget $remoteCmd
     if ($LASTEXITCODE -ne 0) { throw "macOS VM 构建失败，请查看上方日志。" }
