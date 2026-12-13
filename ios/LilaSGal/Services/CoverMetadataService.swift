@@ -123,7 +123,7 @@ enum CoverMetadataService {
         req.httpBody = body
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue("LilaSGal/\(appVersionString) (https://github.com/AsahiYi/LilaSGal)", forHTTPHeaderField: "User-Agent")
+        req.setValue("AriaS/\(appVersionString) (https://github.com/AsahiYi/LilaSGal)", forHTTPHeaderField: "User-Agent")
 
         guard let (data, resp) = try? await session.data(for: req),
               let http = resp as? HTTPURLResponse,
@@ -180,7 +180,7 @@ enum CoverMetadataService {
         req.httpBody = body
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue("LilaSGal/\(appVersionString)", forHTTPHeaderField: "User-Agent")
+        req.setValue("AriaS/\(appVersionString)", forHTTPHeaderField: "User-Agent")
 
         guard let (data, resp) = try? await session.data(for: req),
               let http = resp as? HTTPURLResponse,
@@ -213,7 +213,7 @@ enum CoverMetadataService {
         guard let url = URL(string: normalized) else { return nil }
 
         var req = URLRequest(url: url)
-        req.setValue("LilaSGal/\(appVersionString)", forHTTPHeaderField: "User-Agent")
+        req.setValue("AriaS/\(appVersionString)", forHTTPHeaderField: "User-Agent")
         guard let (data, resp) = try? await session.data(for: req),
               let http = resp as? HTTPURLResponse,
               (200..<300).contains(http.statusCode),

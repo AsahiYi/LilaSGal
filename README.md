@@ -1,6 +1,6 @@
-# LilaSGal
+# AriaS by LilaS
 
-原生 iOS / iPadOS 多引擎 Galgame 启动器（SwiftUI + Metal 外壳 · Rust 核心底座 · 隔离动态库引擎架构 · 严格零 GPL 合规）。
+AriaS（原 LilaSGal）是原生 iOS / iPadOS 多引擎视觉小说启动器（SwiftUI + Metal 外壳 · Rust 核心底座 · 隔离动态库引擎架构 · 严格零 GPL 合规）。
 
 👉 **下载最新及历史构建 IPA**：前往 [GitHub Releases](https://github.com/AsahiYi/LilaSGal/releases)（`latest-dev` 始终指向最新包，每次构建同时留存独立归档版本）。
 

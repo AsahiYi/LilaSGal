@@ -142,7 +142,7 @@ struct CDDiscView: View {
                 .overlay {
                     Circle().strokeBorder(.white.opacity(0.35), lineWidth: 0.7)
                 }
-            Text("LilaSGal · \(game.engineId.uppercased())")
+            Text("AriaS · \(game.engineId.uppercased())") // [Muse 2026-12-13] 原 LilaSGal，改名 AriaS
                 .font(.system(size: max(7, diameter * 0.032), weight: .semibold, design: .monospaced))
                 .tracking(1.2)
                 .foregroundStyle(.primary.opacity(0.55))

@@ -109,7 +109,9 @@ if [[ "${MODE}" == "device" ]]; then
   codesign --force --timestamp=none --sign - "${STAGE_DIR}/Payload/LilaSGal.app"
   codesign --verify --strict --deep "${STAGE_DIR}/Payload/LilaSGal.app"
 
-  IPA_PATH="${OUT_DIR}/LilaSGal-unsigned.ipa"
+  # [Muse 2026-12-13] 原 LilaSGal-unsigned.ipa；改名 AriaS，文件名带版本号 AriaS-<version>-unsigned.ipa
+  APP_VERSION="$(grep -m1 'MARKETING_VERSION' "${IOS_DIR}/project.yml" | sed -E 's/.*"([^"]+)".*/\1/')"
+  IPA_PATH="${OUT_DIR}/AriaS-${APP_VERSION:-0.0.0}-unsigned.ipa"
   rm -f "${IPA_PATH}" "${IPA_PATH}.sha256"
   (cd "${STAGE_DIR}" && zip -qry "${IPA_PATH}" Payload)
   shasum -a 256 "${IPA_PATH}" | tee "${IPA_PATH}.sha256"

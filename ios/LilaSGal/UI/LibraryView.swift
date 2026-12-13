@@ -108,7 +108,7 @@ struct LibraryView: View {
                         LilaSHaptics.light()
                         store.refreshManagedDocumentsGames()
                         store.refreshInstalledFonts()
-                        store.showToast("已重新扫描「文件 → LilaSGal」目录")
+                        store.showToast("已重新扫描「文件 → AriaS」目录") // [Muse 2026-12-13] 原 LilaSGal，改名 AriaS（文件 App 里容器名随显示名）
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -479,7 +479,7 @@ struct LibraryView: View {
 
                 // Editorial Welcome Title
                 VStack(spacing: 10) {
-                    Text("LilaSGal")
+                    Text("AriaS") // [Muse 2026-12-13] 原 LilaSGal；Yi 拍板 AriaS 为主名、LilaS 品牌衬托
                         .font(.system(size: 34, weight: .bold, design: .rounded))
                         .tracking(-0.5)
 
@@ -542,7 +542,7 @@ struct LibraryView: View {
                         icon: "folder.fill",
                         tint: LilaSTheme.lilac,
                         title: "文件 App 直通目录",
-                        subtitle: "把游戏拖入「我的 iPhone → LilaSGal → Games」下拉即可识别"
+                        subtitle: "把游戏拖入「我的 iPhone → AriaS → Games」下拉即可识别" // [Muse 2026-12-13] 原 LilaSGal，改名 AriaS
                     )
                     Divider().opacity(0.35)
                     quickTipRow(

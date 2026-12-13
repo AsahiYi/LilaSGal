@@ -5,7 +5,8 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>zh_CN</string>
     <key>CFBundleDisplayName</key>
-    <string>LilaSGal</string>
+    <!-- [Muse 2026-12-13] 原 LilaSGal；Yi 拍板改名 AriaS LilaS，图标下以 AriaS 为主名，LilaS 为品牌衬托（by LilaS） -->
+    <string>AriaS</string>
     <key>CFBundleExecutable</key>
     <string>$(EXECUTABLE_NAME)</string>
     <key>CFBundleIdentifier</key>

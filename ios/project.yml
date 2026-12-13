@@ -8,8 +8,8 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: "0.2.8" # [Muse 2026-12-11] CD 首页原型版，版本按类推
-    CURRENT_PROJECT_VERSION: "19"
+    MARKETING_VERSION: "0.2.9" # [Muse 2026-12-13] AriaS 改名版，版本按类推
+    CURRENT_PROJECT_VERSION: "20"
     SWIFT_VERSION: "5.9"
     TARGETED_DEVICE_FAMILY: "1,2"
     ENABLE_BITCODE: NO

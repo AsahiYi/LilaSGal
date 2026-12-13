@@ -198,7 +198,7 @@ struct SettingsView: View {
     // MARK: - 2. Live Chinese Font Workshop (Galgame Dialogue Preview)
 
     private var fontWorkshopCard: some View {
-        settingsCard(title: "中文字体工坊", subtitle: "将 .ttf / .otf / .ttc 放入「文件 → LilaSGal → Fonts」即可实时试看") {
+        settingsCard(title: "中文字体工坊", subtitle: "将 .ttf / .otf / .ttc 放入「文件 → AriaS → Fonts」即可实时试看" // [Muse 2026-12-13] 原 LilaSGal，改名 AriaS) {
             VStack(alignment: .leading, spacing: 14) {
                 // Miniature Visual Novel Dialogue Stage
                 ZStack(alignment: .bottomLeading) {
@@ -319,7 +319,7 @@ struct SettingsView: View {
                 gestureTile(icon: "hand.tap.fill", title: "单指轻点", desc: "推进剧情 / 左键")
                 gestureTile(icon: "hand.point.up.left.fill", title: "双指轻点", desc: "呼出游戏右键菜单")
                 gestureTile(icon: "arrow.up.and.down", title: "双指上下滑", desc: "滚轮 / 查看历史记录")
-                gestureTile(icon: "ellipsis.circle.fill", title: "三指轻点", desc: "呼出 LilaSGal 面板")
+                gestureTile(icon: "ellipsis.circle.fill", title: "三指轻点", desc: "呼出 AriaS 面板" // [Muse 2026-12-13] 原 LilaSGal，改名 AriaS)
             }
         }
     }
@@ -347,7 +347,7 @@ struct SettingsView: View {
     // MARK: - 4b. Engine Launch Diagnostics Log
 
     private var diagnosticsCard: some View {
-        settingsCard(title: "启动诊断日志", subtitle: "实时落盘至「文件 → LilaSGal → Logs」，遇闪退或报错可一键复制定位") {
+        settingsCard(title: "启动诊断日志", subtitle: "实时落盘至「文件 → AriaS → Logs」，遇闪退或报错可一键复制定位" // [Muse 2026-12-13] 原 LilaSGal，改名 AriaS) {
             Button {
                 LilaSHaptics.light()
                 showDiagnosticsLog = true
@@ -410,8 +410,14 @@ struct SettingsView: View {
                 Divider().opacity(0.35)
                 // [Muse 2026-12-11] 原文：「零 GPL / AGPL；后续接入的嵌入式引擎框架严格限定 MIT / Apache-2.0 / BSD / ISC / MPL-2.0」；
                 // 原因：ONS 已作为唯一 GPL 例外内置（独立框架、附 GPL 文本与上游声明），原文与事实矛盾（UI 审查事实错误项）。
-                Text("LilaSGal 外壳与 Rust 核心均为 100% 干净自研（Clean-room）；嵌入式引擎以 MIT / Apache-2.0 / BSD / ISC / MPL-2.0 合规开源实现为主，ONS 为唯一 GPL 例外（独立框架，包内附 GPL 文本与上游声明）。")
+                Text("AriaS 外壳与 Rust 核心均为 100% 干净自研（Clean-room）；嵌入式引擎以 MIT / Apache-2.0 / BSD / ISC / MPL-2.0 合规开源实现为主，ONS 为唯一 GPL 例外（独立框架，包内附 GPL 文本与上游声明）。")
                     .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 2)
+                // [Muse 2026-12-13] 改名署名：AriaS 为主名，LilaS 为品牌衬托（Yi 拍板，类似 by LilaS）
+                Text("AriaS by LilaS")
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.top, 2)
