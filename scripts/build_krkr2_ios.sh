@@ -4116,7 +4116,8 @@ grep -q 'DSH-READ-FAIL' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { ech
 echo "[krkr2] Verified DSH-PATCH-68 (read-fail probe)"
 
 # [DSH-PATCH-69 20261210] null frame slot + global-name read -> resolve against global
-# [Muse 2026-12-11] 保留：删掉则 ShortCutInitialPadKeyMap 在 ip=2 又读不到（0.2.2 失败点）；语义代价：空帧槽读任何同名全局都会落到 global，可能掩盖未初始化局部量——触发条件窄（code[2]<0 且 tvtNull），暂留。
+# [Muse 2026-12-11] 保留：删掉则 ShortCutInitialPadKeyMap 在 ip=2 又读不到（0.2.2 失败点）；语义代价：空帧槽读任何同名全局都会落到 global，可能掩盖未初始化局部量——触发条件窄，暂留。
+# [Muse 2026-12-13] 更正上行注释：原写「code[2]<0 且 tvtNull」有误，Type()==1 是 tvtObject（真对象）不是 null；#69 原条件因此过宽，已由 #72 加 clo.Object==nullptr 空门收窄。
 python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH69'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
@@ -4937,7 +4938,8 @@ grep -q 'DSH-PROXY-HEAP' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { ec
 echo "[krkr2] Verified DSH-PATCH-57 (proxy lifetime)"
 
 # [DSH-PATCH-58 20261210] null `%-2` (objthis-proxy) falls back to the global object on read (v2)
-# [Muse 2026-12-11] 保留：menuread 两会话各 696 行、ip 分布相同，无法证明 %-2 回退已死；删掉可能让目前成功的 %-2 MenuItem 读回归 null。语义代价：仅 code[2]==-2 且类型为 null 时回退 global。待 A/B 验证后再定去留。
+# [Muse 2026-12-11] 保留：menuread 两会话各 696 行、ip 分布相同，无法证明 %-2 回退已死；删掉可能让目前成功的 %-2 MenuItem 读回归 null。待 A/B 验证后再定去留。
+# [Muse 2026-12-13] 更正：原注释称「仅类型为 null 时回退」有误——#58 条件 Type()==1 是 tvtObject，对任何 %-2 真对象都回退 global，与 #69 修复前同款过宽；已由 #77 收窄为 tvtVoid 或 clo.Object==nullptr，待 VM 验证。
 python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH58'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
@@ -4974,6 +4976,47 @@ print("[krkr2] Patched proxy fallback v2: DSH-PROXY-FALLBACK")
 PY_DSH58
 grep -q 'DSH-PROXY-FALLBACK' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-58] not applied" >&2; exit 1; }
 echo "[krkr2] Verified DSH-PATCH-58 (proxy fallback)"
+
+# [DSH-PATCH-77 20261213] [Muse 2026-12-13] null-gate for #58 (same flaw as pre-#72 #69)
+# #58's condition `code[2] == -2 && (Type() == 1 || clo.Object == nullptr)` fires on
+# ANY %-2 read holding a real object: Type() 1 is tvtObject, not null (enum:
+# tvtVoid=0, tvtObject=1, tvtString=2, tvtOctet=3, tvtInteger=4, tvtReal=5).
+# It therefore replaces the real objthis proxy in %-2 with global on every read,
+# the same over-broad redirect #72 fixed for #69 (which broke Initiallze.tjs:741
+# %-4.count). Instance-member reads through %-2 only survived because the proxy's
+# own PropGet falls back to global on MEMBERNOTFOUND anyway.
+# Fix (one condition, nothing else): redirect only when %-2 really holds nothing --
+# cleared variant (tvtVoid) or no object pointer. A real proxy/object keeps its
+# own members; global-name reads still resolve via the proxy fallback.
+# Rollback: delete this block and rebuild (clean checkout restores #58 exactly).
+# Verification (VM, pending): rebuild krkr2, LOOP5 6/6 + A1 open OK + menuread
+# ip distribution unchanged; device retest by Yi before claiming fixed.
+python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH77'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+if "DSH-PATCH-77" in t:
+    if "static_cast<int>(ra_code2->Type()) == 0 || clo.Object == nullptr" not in t:
+        raise SystemExit("DSH-PATCH-77 present but null-gate condition missing (stale/partial patch?)")
+    print("proxy fallback null-gate already present (anchor verified)")
+    raise SystemExit(0)
+anchor = "        if(code[2] == -2 && (static_cast<int>(ra_code2->Type()) == 1 || clo.Object == nullptr)) {"
+if t.count(anchor) != 1:
+    raise SystemExit("anchor count=%d" % t.count(anchor))
+new = "\n".join([
+    "        // [DSH-PATCH-77] null-gate for #58: Type()==1 is tvtObject (a real object),",
+    "        // not null; only a cleared %-2 (tvtVoid) or a null object may fall back to",
+    "        // global. A real objthis proxy keeps its own members (proxy PropGet already",
+    "        // falls back to global on MEMBERNOTFOUND).",
+    "        if(code[2] == -2 && (static_cast<int>(ra_code2->Type()) == 0 || clo.Object == nullptr)) {",
+])
+t = t.replace(anchor, new, 1)
+p.write_text(t, encoding="utf-8")
+print("[krkr2] Patched proxy fallback null-gate: DSH-PATCH-77")
+PY_DSH77
+grep -q 'DSH-PATCH-77' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-77] not applied" >&2; exit 1; }
+grep -q 'static_cast<int>(ra_code2->Type()) == 0 || clo.Object == nullptr' "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" || { echo "::error::[DSH-PATCH-77] null-gate condition missing" >&2; exit 1; }
+echo "[krkr2] Verified DSH-PATCH-77 (proxy fallback null-gate)"
 
 # [DSH-PATCH-59 20261210] log the exact IP of a null-object property read
 python3 - "${SRC_DIR}/cpp/core/tjs2/tjsInterCodeExec.cpp" << 'PY_DSH59'
