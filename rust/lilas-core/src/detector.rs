@@ -363,7 +363,9 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
                 .map(|e| e.to_string_lossy().to_lowercase())
                 .unwrap_or_default();
 
-            if is_cover_ext(&ext) {
+            // [Codex 2026-12-13] 原 if is_cover_ext(&ext) { 会把 savedata/data_continue.bmp 选为封面。
+            let save_preview = rel.split('/').any(|part| part.eq_ignore_ascii_case("savedata"));
+            if is_cover_ext(&ext) && !save_preview {
                 let prio = cover_priority(&lower);
                 let replace = match &best_cover {
                     Some((best_p, _)) => prio > *best_p,
@@ -1116,5 +1118,19 @@ mod tests {
         assert_eq!(rep.confidence, 0);
         assert!(rep.candidates.is_empty());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    // [Codex 2026-12-13] 存档截图不可充当 CD 印刷面，也不能挤掉正式封面。
+    #[test]
+    fn disc_art_excludes_save_previews() {
+        let dir = unique_tmp_dir("disc_art");
+        fs::create_dir_all(dir.join("SaveData")).unwrap();
+        write_file(&dir.join("startup.tjs"), b"");
+        write_file(&dir.join("SaveData/data_continue.bmp"), b"bmp");
+        assert!(detect_game_dir(&dir).unwrap().cover_rel_path.is_empty());
+        write_file(&dir.join("SaveData/cover.png"), b"png");
+        write_file(&dir.join("title.jpg"), b"jpg");
+        assert_eq!(detect_game_dir(&dir).unwrap().cover_rel_path, "title.jpg");
+        fs::remove_dir_all(dir).unwrap();
     }
 }

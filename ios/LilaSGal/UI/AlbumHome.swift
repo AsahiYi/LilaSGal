@@ -1,0 +1,358 @@
+// [Codex 2026-12-13] AriaS 专辑首页。盘面负责选片与详情，独立的启动键进入游戏。
+import SwiftUI
+
+struct AlbumHome: View {
+    @ObservedObject var store: GameLibraryStore
+    let onPlay: (GameItem) -> Void
+    let onDetail: (GameItem) -> Void
+    let onFolder: () -> Void
+    let onZip: () -> Void
+    let onCollection: () -> Void
+    let onSettings: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var selected: UUID?
+    @State private var artwork: LoadedArtwork?
+    @State private var loadedID: UUID?
+    @State private var pull: CGFloat = 0
+
+    private var current: GameItem? {
+        store.games.first { $0.id == selected } ?? store.featuredGame
+    }
+
+    private var index: Int {
+        store.games.firstIndex { $0.id == current?.id } ?? 0
+    }
+
+    private var art: LoadedArtwork? { loadedID == current?.id ? artwork : nil }
+    private var hue: Color {
+        art?.dominantColor ?? current.map { ProceduralPosterPalette.palette(for: $0).accent } ?? LilaSTheme.lilac
+    }
+
+    private var paper: Color {
+        scheme == .dark ? Color(red: 0.066, green: 0.058, blue: 0.108) : Color(red: 0.978, green: 0.97, blue: 0.992)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = min(geo.size.width, 650)
+            let h = geo.size.height
+            let d = min(w * 0.845, max(202, h * (current == nil ? 0.49 : 0.426)))
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 0) {
+                    header.padding(.top, 8)
+                    Spacer(minLength: 16)
+                    disc(d: d)
+                    Spacer(minLength: 22)
+                    if let game = current {
+                        info(game)
+                        Spacer(minLength: 22)
+                        rail
+                    } else {
+                        empty
+                        Spacer(minLength: 28)
+                    }
+                }
+                .frame(width: w)
+                .padding(.bottom, 12)
+                .frame(maxWidth: .infinity, minHeight: h)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .refreshable { scan() }
+            .background {
+                ZStack {
+                    paper
+                    RadialGradient(colors: [hue.opacity(0.47), hue.opacity(0.16), .clear],
+                                   center: UnitPoint(x: 0.24, y: 0.31), startRadius: 8, endRadius: w * 1.1)
+                    RadialGradient(colors: [.pink.opacity(0.13), .clear],
+                                   center: UnitPoint(x: 1, y: 0.48), startRadius: 1, endRadius: w * 0.86)
+                }.ignoresSafeArea()
+            }
+        }
+        .onAppear {
+            if selected == nil { selected = store.featuredGame?.id }
+        }
+        .onChange(of: store.games.map(\.id)) { _, ids in
+            if !ids.contains(where: { $0 == selected }) { selected = store.featuredGame?.id }
+        }
+        .task(id: "\(current?.id.uuidString ?? "")|\(current?.coverRelPath ?? "")|\(store.coverRevision)") {
+            guard let game = current else { artwork = nil; loadedID = nil; return }
+            let result = await CoverArtworkCache.shared.load(for: game, store: store)
+            guard !Task.isCancelled, current?.id == game.id else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.32)) {
+                artwork = result
+                loadedID = game.id
+            }
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("AriaS").font(.system(size: 33, weight: .semibold, design: .serif)).italic().tracking(-1.4)
+                Text("by LilaS").font(.system(size: 13, weight: .medium, design: .serif)).italic().foregroundStyle(.primary.opacity(0.72))
+            }.accessibilityElement(children: .combine)
+            Spacer(minLength: 0)
+            HStack(spacing: 0) {
+                Menu {
+                    importOptions
+                    Divider()
+                    Button(action: scan) { Label("重新扫描", systemImage: "arrow.clockwise") }
+                } label: {
+                    Image(systemName: "plus").frame(width: 46, height: 44)
+                }.accessibilityLabel("导入与扫描")
+                Divider().frame(height: 17)
+                Button(action: onSettings) {
+                    Image(systemName: "slider.horizontal.3").frame(width: 46, height: 44)
+                }.accessibilityLabel("设置")
+            }
+            .font(.system(size: 18, weight: .medium))
+            .tint(.primary)
+            .padding(.horizontal, 3)
+            .lilasGlassCapsule(interactive: false)
+        }.padding(.horizontal, 23)
+    }
+
+    private func disc(d: CGFloat) -> some View {
+        let distance = reduceMotion ? 0 : min(max(pull, -d), d)
+        return ZStack {
+            Circle().stroke(hue.opacity(0.4), style: StrokeStyle(lineWidth: 0.8, dash: [1, 5]))
+                .frame(width: d * 1.09, height: d * 1.09)
+            Circle().stroke(.primary.opacity(0.1), lineWidth: 0.5)
+                .frame(width: d * 1.135, height: d * 1.135)
+            Image(systemName: "sparkle").font(.system(size: 18)).foregroundStyle(.primary.opacity(0.68))
+                .offset(x: -d * 0.395, y: -d * 0.405)
+            Image(systemName: "sparkle").font(.system(size: 12)).foregroundStyle(.primary.opacity(0.68))
+                .offset(x: d * 0.449, y: d * 0.346)
+            // [Codex 2026-12-13] 盘面手势单独识别方向，纵向滚动仍交给外层 ScrollView。
+            AlbumDisc(image: art?.image, tint: hue, number: current == nil ? 0 : index + 1,
+                      angle: Double(distance * 0.64), seed: Int(current?.id.uuid.0 ?? 0))
+                .frame(width: d, height: d)
+                .shadow(color: .black.opacity(0.22), radius: d * 0.04, y: d * 0.06)
+                .shadow(color: hue.opacity(0.38), radius: d * 0.065, y: d * 0.035)
+                .offset(x: distance * 0.29)
+            AlbumTouchSurface(pull: $pull, onTap: tapDisc, onStep: move)
+                .frame(width: d, height: d)
+                .accessibilityElement(children: .ignore)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityLabel(current.map { $0.title + "，详情与封面" } ?? "选择游戏文件夹")
+                .accessibilityIdentifier("album.disc")
+                .accessibilityAction { tapDisc() }
+                .accessibilityAdjustableAction { direction in move(direction == .increment ? 1 : -1) }
+        }.frame(height: d * 1.14)
+    }
+
+    private func info(_ game: GameItem) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 9) {
+                Text(String(format: "DISC %02d", index + 1)).tracking(1.3)
+                Rectangle().frame(width: 22, height: 0.7)
+                Text(game.engineId.uppercased()).tracking(1.1)
+            }
+            .font(.system(size: 11, weight: .medium, design: .monospaced)).foregroundStyle(.secondary)
+            Text(game.title)
+                .font(.system(.title, design: .serif, weight: .semibold))
+                .multilineTextAlignment(.center).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                .minimumScaleFactor(0.76).padding(.top, 9)
+            HStack(spacing: 6) {
+                if let date = game.lastPlayedAt {
+                    Text(date.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)))
+                    Text("·  已玩 " + playTime(game.playSeconds))
+                } else {
+                    Text("尚未游玩")
+                }
+            }.font(.subheadline).foregroundStyle(.primary.opacity(0.72)).padding(.top, 7)
+
+            HStack(spacing: 12) {
+                Button { onDetail(game) } label: {
+                    Image(systemName: "ellipsis").font(.title3.bold()).frame(width: 52, height: 52)
+                        .lilasGlassCapsule()
+                }.accessibilityLabel("详情与封面").accessibilityIdentifier("album.detail")
+                Button { onPlay(game) } label: {
+                    Label(game.lastPlayedAt == nil ? "开始游戏" : "继续游玩", systemImage: "play.fill")
+                        .font(.headline).lineLimit(1).minimumScaleFactor(0.7)
+                        .frame(maxWidth: .infinity, minHeight: 54)
+                        .foregroundStyle(.white)
+                        .lilasGlassCapsule(tint: Color(red: 0.32, green: 0.235, blue: 0.64))
+                }
+                Button(action: onCollection) {
+                    Image(systemName: "magnifyingglass").font(.title3).frame(width: 52, height: 52)
+                        .lilasGlassCapsule()
+                }.accessibilityLabel("搜索全部收藏")
+            }
+            .buttonStyle(.plain)
+            .frame(maxWidth: 370)
+            .padding(.top, 23)
+        }.padding(.horizontal, 24)
+    }
+
+    private var rail: some View {
+        VStack(spacing: 5) {
+            Button(action: onCollection) {
+                HStack(spacing: 7) {
+                    Text("我的收藏").font(.headline)
+                    Text("\(store.games.count)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                    Spacer()
+                    Image(systemName: "list.bullet").font(.body)
+                    Text("全部").font(.subheadline)
+                    Image(systemName: "chevron.right").font(.caption2.bold())
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).padding(.horizontal, 24)
+            .accessibilityIdentifier("album.collection")
+            ScrollViewReader { reader in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 13) {
+                        ForEach(store.games) { item in
+                            Button { select(item) } label: {
+                                AlbumTile(game: item, store: store, active: current?.id == item.id)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(item.title)
+                            .accessibilityAddTraits(current?.id == item.id ? .isSelected : [])
+                            .id(item.id)
+                        }
+                    }.padding(.horizontal, 24)
+                }.frame(height: 80)
+                .onChange(of: current?.id, initial: true) { old, id in
+                    if let id {
+                        withAnimation(old == nil || reduceMotion ? nil : .easeInOut(duration: 0.3)) {
+                            reader.scrollTo(id, anchor: .center)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var empty: some View {
+        VStack(spacing: 14) {
+            Text("收藏第一张光盘").font(.title.bold())
+            Text("从文件夹或 ZIP 导入游戏，封面会印在盘上。")
+                .multilineTextAlignment(.center).font(.subheadline).foregroundStyle(.secondary)
+            Menu { importOptions } label: {
+                Label("导入游戏", systemImage: "plus").font(.headline)
+                    .padding(.horizontal, 38).frame(minHeight: 52).foregroundStyle(.white)
+                    .lilasGlassCapsule(tint: Color(red: 0.32, green: 0.235, blue: 0.64))
+            }.padding(.top, 12)
+            Text("也可以放入「文件 → AriaS → Games」后下拉刷新")
+                .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }.padding(.horizontal, 20)
+    }
+
+    @ViewBuilder private var importOptions: some View {
+        Button(action: onFolder) { Label("选择文件夹 · 原地游玩", systemImage: "folder.badge.plus") }
+        Button(action: onZip) { Label("导入 ZIP 并解压", systemImage: "doc.zipper") }
+    }
+
+    private func playTime(_ seconds: Int) -> String {
+        let minutes = max(0, seconds / 60)
+        if minutes == 0 { return "不足 1 分钟" }
+        return minutes >= 60 ? "\(minutes / 60) 小时 \(minutes % 60) 分钟" : "\(minutes) 分钟"
+    }
+
+    private func tapDisc() {
+        if let game = current { onDetail(game) } else { onFolder() }
+    }
+
+    private func select(_ game: GameItem) {
+        guard selected != game.id else { return }
+        LilaSHaptics.selection()
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.28)) {
+            selected = game.id
+            artwork = CoverArtworkCache.shared.cached(for: game.id)
+            loadedID = game.id
+        }
+    }
+
+    private func move(_ delta: Int) {
+        let count = store.games.count
+        guard count > 1 else { return }
+        select(store.games[(index + delta + count) % count])
+    }
+
+    private func scan() {
+        store.refreshManagedDocumentsGames()
+        store.refreshInstalledFonts()
+        store.showToast("已重新扫描游戏和字体")
+    }
+}
+
+private struct AlbumTile: View {
+    let game: GameItem
+    @ObservedObject var store: GameLibraryStore
+    let active: Bool
+    @State private var image: UIImage?
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        let palette = ProceduralPosterPalette.palette(for: game)
+        AlbumPrint(image: image, tint: palette.accent, seed: Int(game.id.uuid.0))
+            .frame(width: 64, height: 64)
+            .overlay(alignment: .bottomLeading) {
+                if image == nil {
+                    Text(game.title).font(.caption.bold()).foregroundStyle(.white)
+                        .lineLimit(2).minimumScaleFactor(0.75).truncationMode(.middle)
+                        .multilineTextAlignment(.leading).shadow(radius: 3).padding(5)
+                }
+            }
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(.white.opacity(0.45), lineWidth: 0.7))
+            .overlay(shape.inset(by: -3.5).strokeBorder(.primary.opacity(active ? 0.85 : 0), lineWidth: 2))
+            .scaleEffect(active ? 1 : 0.92)
+            .task(id: "\(game.id)-\(game.coverRelPath)-\(store.coverRevision)") {
+                let result = await CoverArtworkCache.shared.load(for: game, store: store)
+                if !Task.isCancelled { image = result.image }
+            }
+    }
+}
+
+// [Codex 2026-12-13] 与纵向滚动同时识别，只消费横向平移。手势区域固定，避免跟随盘面造成触摸目标漂移。
+private struct AlbumTouchSurface: UIViewRepresentable {
+    @Binding var pull: CGFloat
+    var onTap: () -> Void
+    var onStep: (Int) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        let handler = context.coordinator
+        let drag = UIPanGestureRecognizer(target: handler, action: #selector(Coordinator.drag(_:)))
+        drag.delegate = handler
+        view.addGestureRecognizer(drag)
+        view.addGestureRecognizer(UITapGestureRecognizer(target: handler, action: #selector(Coordinator.tap)))
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) { context.coordinator.surface = self }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var surface: AlbumTouchSurface
+        init(_ surface: AlbumTouchSurface) { self.surface = surface }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
+            let v = pan.velocity(in: pan.view)
+            return abs(v.x) > abs(v.y)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+
+        @objc func tap() { surface.onTap() }
+
+        @objc func drag(_ sender: UIPanGestureRecognizer) {
+            let x = sender.translation(in: sender.view).x
+            switch sender.state {
+            case .began, .changed: surface.pull = x
+            case .ended:
+                surface.pull = 0
+                if abs(x) > 30 { surface.onStep(x < 0 ? 1 : -1) }
+            default: surface.pull = 0
+            }
+        }
+    }
+}

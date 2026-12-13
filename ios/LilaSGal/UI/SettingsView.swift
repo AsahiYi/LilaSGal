@@ -198,7 +198,9 @@ struct SettingsView: View {
     // MARK: - 2. Live Chinese Font Workshop (Galgame Dialogue Preview)
 
     private var fontWorkshopCard: some View {
-        settingsCard(title: "中文字体工坊", subtitle: "将 .ttf / .otf / .ttc 放入「文件 → AriaS → Fonts」即可实时试看" // [Muse 2026-12-13] 原 LilaSGal，改名 AriaS) {
+        // [Codex 2026-12-13] 原行将 Swift 闭合符号注释掉，恢复调用，保留 AriaS 文案。
+        // settingsCard(title: "中文字体工坊", subtitle: "将 .ttf / .otf / .ttc 放入「文件 → AriaS → Fonts」即可实时试看" // [Muse 2026-12-13] 原 LilaSGal，改名 AriaS) {
+        settingsCard(title: "中文字体工坊", subtitle: "将 .ttf / .otf / .ttc 放入「文件 → AriaS → Fonts」即可实时试看") {
             VStack(alignment: .leading, spacing: 14) {
                 // Miniature Visual Novel Dialogue Stage
                 ZStack(alignment: .bottomLeading) {
@@ -319,7 +321,9 @@ struct SettingsView: View {
                 gestureTile(icon: "hand.tap.fill", title: "单指轻点", desc: "推进剧情 / 左键")
                 gestureTile(icon: "hand.point.up.left.fill", title: "双指轻点", desc: "呼出游戏右键菜单")
                 gestureTile(icon: "arrow.up.and.down", title: "双指上下滑", desc: "滚轮 / 查看历史记录")
-                gestureTile(icon: "ellipsis.circle.fill", title: "三指轻点", desc: "呼出 AriaS 面板" // [Muse 2026-12-13] 原 LilaSGal，改名 AriaS)
+                // [Codex 2026-12-13] 原行将 Swift 闭合符号注释掉，恢复调用，保留 AriaS 文案。
+                // gestureTile(icon: "ellipsis.circle.fill", title: "三指轻点", desc: "呼出 AriaS 面板" // [Muse 2026-12-13] 原 LilaSGal，改名 AriaS)
+                gestureTile(icon: "ellipsis.circle.fill", title: "三指轻点", desc: "呼出 AriaS 面板")
             }
         }
     }
@@ -347,7 +351,9 @@ struct SettingsView: View {
     // MARK: - 4b. Engine Launch Diagnostics Log
 
     private var diagnosticsCard: some View {
-        settingsCard(title: "启动诊断日志", subtitle: "实时落盘至「文件 → AriaS → Logs」，遇闪退或报错可一键复制定位" // [Muse 2026-12-13] 原 LilaSGal，改名 AriaS) {
+        // [Codex 2026-12-13] 原行将 Swift 闭合符号注释掉，恢复调用，保留 AriaS 文案。
+        // settingsCard(title: "启动诊断日志", subtitle: "实时落盘至「文件 → AriaS → Logs」，遇闪退或报错可一键复制定位" // [Muse 2026-12-13] 原 LilaSGal，改名 AriaS) {
+        settingsCard(title: "启动诊断日志", subtitle: "实时落盘至「文件 → AriaS → Logs」，遇闪退或报错可一键复制定位") {
             Button {
                 LilaSHaptics.light()
                 showDiagnosticsLog = true

@@ -115,6 +115,13 @@ final class GameLibraryStore: ObservableObject {
             defaultEncoding = saved
         }
         loadCatalog()
+        // [Codex 2026-12-13] 迁移旧目录缓存，保留用户封面与存档文件。随后照常重新探测。
+        var removedPreview = false
+        for index in games.indices where games[index].coverRelPath.lowercased().hasPrefix("savedata/") {
+            games[index].coverRelPath = ""
+            removedPreview = true
+        }
+        if removedPreview { saveCatalog() }
         refreshManagedDocumentsGames()
         refreshInstalledFonts()
         for item in games where item.coverRelPath.isEmpty && item.customCoverFileName == nil {
@@ -152,6 +159,10 @@ final class GameLibraryStore: ObservableObject {
             if !silent { showToast("暂未在 Bangumi / VNDB 找到「\(searchTitle)」的封面，可尝试修改显示名称或从相册自选") }
             return false
         }
+        // [Codex 2026-12-13] 联网期间用户可能已手选封面或移除游戏，迟到的自动匹配不覆盖新选择。
+        guard let current = games.first(where: { $0.id == game.id }),
+              !silent || (current.customCoverFileName == nil && current.coverRelPath.isEmpty && current.title == game.title)
+        else { return false }
         let ok = persistNormalizedCoverJPEG(match.imageData, for: game.id)
         if ok && !silent {
             showToast("已从 \(match.sourceName) 匹配封面：\(match.matchedTitle)")

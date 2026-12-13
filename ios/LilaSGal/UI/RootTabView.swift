@@ -9,6 +9,8 @@ struct RootTabView: View {
     }
 
     var body: some View {
+        // [Codex 2026-12-13] 将设置移至专辑右上方，底部空间让给选盘条。旧双标签入口保留。
+        /*
         TabView {
             LibraryView(store: store)
                 .tabItem {
@@ -22,6 +24,9 @@ struct RootTabView: View {
         }
         .tint(LilaSTheme.lilac)
         .lilasTabBarMinimizeOnScroll()
+        */
+        LibraryView(store: store)
+        .tint(LilaSTheme.lilac)
         .preferredColorScheme(appearanceMode.colorScheme)
     }
 }

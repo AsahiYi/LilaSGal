@@ -622,3 +622,11 @@ DSH 在 D53–D56 一度认定「会话 2 的失败对象带陈旧 `debugWindowE
 - 文档对齐：ENGINE-ACCEPTANCE/TEST-GAMES/ONS-PLAN/OPEN-ISSUE 更新至 2026-12-13 现状（AriaS 改名、0.2.6 真机有声但卡、0.2.7 修复待真机测、0.2.9 待 VM 出包、#77 待 VM 验证），验收分数不变。
 - Rust 侧：cargo test -p lilas-core 35+1 全过，无明确问题，未硬改。
 - 本地验证：scripts/*.sh bash -n 全过、manifest JSON 合法、git diff --check 过。待 VM：krkr2 重编验证 #77、0.2.9 编译截图出包、六引擎自检。
+
+### 15.23 [Codex 2026-12-13] AriaS 专辑首页、#77 验证与两版交付
+
+- Yi 授权 Codex 参与开发与独立 UI 设计。重点为摆脱雷同首页、用搜索封面合成好看的实体 CD、统一 Liquid Glass。旧预览 C 指全屏唱机，A+B 原型已否决。当前设计见 docs/UI-DESIGN-CD.md 顶部，尚待 Yi 评价。代码保留原实现和署名。
+- 0.2.9 先修 SettingsView 三处注释吞括号的编译错误。#77 用构建脚本重编模拟器及 arm64，均有 Verified 和 SUCCESS。iPhone 17 模拟器《星光咖啡馆》首次 open OK 1920×1080，LOOP5 六会话 ip741 共 156 次，菜单读取 4176 次，每轮 696 次且 IP 分布与首次相同，5 次 STOP 均 atexit=23、timers=31、evq=0，最后进入游戏提示画面。未验收系统菜单、视频、分辨率及 #77 真机表现。
+- 0.2.10 新增 AlbumHome 和 AlbumDisc，单盘翻页、盘缘刻字与衍射、月夜缺省图、选盘条、完整收藏搜索和筛选、右上设置与导入。SwiftUI 拖动在模拟器未换盘，改为固定区域的 UIKit 横向手势。Rust 排除 savedata 截图，迁移旧索引，自动匹配避免覆盖用户新选图。实测《星光咖啡馆》已显示正式封面。Windows 打包脚本改用独立构建目录，取消远端清空操作，补六框架检查与版本包校验，模拟器路径实跑通过。复用框架时注意来源版本，本轮 IPA 使用独立重编的 #77。
+- 验证：Rust 36 单测 + 1 集成通过，新增存档预览回归用例先失败后通过。两版模拟器六框架加载与 ABI 自检通过。0.2.10 检查浅色、深色和空库截图。XCUITest 实跑左滑、右滑返回、收藏搜索 krkr、下滑关闭、详情与设置通过。真机、iPad、ONS 音频听感及日志仍待 Yi 测。ONS fork 仍 PENDING。游戏资源和截图仅留本地。
+- 两包均为 AriaS、com.lilasgal.app、主程序和六框架 arm64，ad-hoc 校验通过，侧载需重签。0.2.9 (20) AriaS-0.2.9-unsigned.ipa 89,482,588 字节，SHA-256 049b9b61e5244ce647fdc2466f456ae315d9f4e7799d13077c423b0b2e76f576。0.2.10 (21) AriaS-0.2.10-unsigned.ipa 89,515,847 字节，SHA-256 81191a7e60fa558d4e7167c6d87dcf095b268c04257836e371568eab94036315。

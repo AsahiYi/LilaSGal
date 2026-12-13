@@ -17,6 +17,11 @@ struct LibraryView: View {
     @State private var showZipImporter = false
     @State private var selectedGameForDetail: GameItem?
     @State private var activeGameForPlay: GameItem?
+    // [Codex 2026-12-13] 等列表关闭再展示详情，避免同时呈现两个 sheet。
+    @State private var showSettings = false
+    @State private var showCollection = false
+    @State private var pendingPlay: GameItem?
+    @State private var pendingDetail: GameItem?
     @State private var searchText = ""
     @State private var selectedEngineFilter: String = "all"
     @State private var heroSelectionID: UUID?
@@ -72,6 +77,8 @@ struct LibraryView: View {
     var body: some View {
         NavigationStack {
             ZStack(alignment: .top) {
+                // [Codex 2026-12-13] 一本可翻动的 CD 专辑，空库也可直接导入。旧版视图与调用保留。
+                /*
                 AmbientBackdropView(accentColor: ambientColor)
 
                 if store.games.isEmpty {
@@ -80,6 +87,10 @@ struct LibraryView: View {
                     immersiveLibraryScroll
                 }
 
+                */
+                AlbumHome(store: store, onPlay: launch, onDetail: openDetail,
+                          onFolder: { showFolderImporter = true }, onZip: { showZipImporter = true },
+                          onCollection: { showCollection = true }, onSettings: { showSettings = true })
                 // Floating Liquid Glass Toast Notification
                 if let banner = store.statusBanner {
                     floatingToast(banner)
@@ -98,6 +109,8 @@ struct LibraryView: View {
             }
             .animation(LilaSMotion.fluid, value: store.statusBanner)
             .animation(LilaSMotion.snappy, value: store.isBusy)
+            // [Codex 2026-12-13] 旧工具栏、搜索和布局选择改由首页与收藏抽屉承接。
+            /*
             .navigationTitle(store.games.isEmpty ? "" : "游戏库")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -148,6 +161,23 @@ struct LibraryView: View {
                     }
                     .accessibilityLabel("导入游戏")
                 }
+            }
+            */
+            .toolbar(.hidden, for: .navigationBar)
+            .sheet(isPresented: $showSettings) {
+                SettingsView(store: store)
+                    .presentationDragIndicator(.visible)
+            }
+            .sheet(isPresented: $showCollection, onDismiss: {
+                if let item = pendingPlay {
+                    pendingPlay = nil
+                    launch(item)
+                } else if let item = pendingDetail {
+                    pendingDetail = nil
+                    openDetail(item)
+                }
+            }) {
+                collectionSheet
             }
             .fileImporter(
                 isPresented: $showFolderImporter,
@@ -218,6 +248,39 @@ struct LibraryView: View {
                 syncAmbientColorWithHero()
             }
         }
+    }
+
+    // [Codex 2026-12-13] 所有游戏可搜索、按引擎筛选；列表选择与启动分开。
+    private var collectionSheet: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVStack(spacing: 12) {
+                    if availableEngineFilters.count > 2 { engineFilterBar }
+                    if filteredGames.isEmpty { noFilterMatchView }
+                    ForEach(filteredGames) { game in
+                        EditorialGameRow(game: game, store: store, onPlay: {
+                            pendingPlay = game
+                            showCollection = false
+                        }, onDetail: {
+                            pendingDetail = game
+                            showCollection = false
+                        })
+                        .padding(.horizontal, 16)
+                    }
+                }
+                .padding(.vertical)
+            }
+            .refreshable { store.refreshManagedDocumentsGames() }
+            .navigationTitle("全部收藏")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索标题或引擎")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { showCollection = false }
+                }
+            }
+        }
+        .presentationDragIndicator(.visible)
     }
 
     // MARK: - Immersive Cinema Library Scroll
@@ -926,52 +989,57 @@ private struct EditorialGameRow: View {
     @State private var artwork: LoadedArtwork?
 
     var body: some View {
-        Button(action: onDetail) {
-            HStack(spacing: 14) {
-                let thumbShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-                GamePosterArtworkView(game: game, image: artwork?.image, compact: true)
-                    .frame(width: 58, height: 76)
-                    .clipShape(thumbShape)
-                    .overlay {
-                        thumbShape.strokeBorder(.white.opacity(0.22), lineWidth: 0.6)
-                    }
+        // [Codex 2026-12-13] 原 Button(action: onDetail) { HStack(spacing: 14) { 嵌套了播放按钮，拆为同级操作。
+        HStack(spacing: 14) {
+            Button(action: onDetail) {
+                HStack(spacing: 14) {
+                    let thumbShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    GamePosterArtworkView(game: game, image: artwork?.image, compact: true)
+                        .frame(width: 58, height: 76)
+                        .clipShape(thumbShape)
+                        .overlay {
+                            thumbShape.strokeBorder(.white.opacity(0.22), lineWidth: 0.6)
+                        }
 
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(game.title)
-                        .font(.system(size: 16, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(game.title)
+                            .font(.system(size: 16, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
 
-                    HStack(spacing: 6) {
-                        Text(game.engineName)
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
-                            .foregroundStyle(LilaSTheme.lilac)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(LilaSTheme.lilac.opacity(0.14), in: Capsule())
+                        HStack(spacing: 6) {
+                            Text(game.engineName)
+                                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                .foregroundStyle(LilaSTheme.lilac)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(LilaSTheme.lilac.opacity(0.14), in: Capsule())
 
-                        Text(game.encoding.rawValue.uppercased())
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            Text(game.encoding.rawValue.uppercased())
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Text("\(game.importMode.badgeText) · \(game.renderMode.label)")
+                            .font(.caption)
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
 
-                    Text("\(game.importMode.badgeText) · \(game.renderMode.label)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
+                    Spacer(minLength: 4)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
 
-                Spacer(minLength: 4)
-
-                Button(action: onPlay) {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 38, height: 38)
-                        .lilasGlassCapsule(tint: artwork?.dominantColor ?? LilaSTheme.lilac, interactive: true)
-                }
-                .buttonStyle(ScalePressButtonStyle(pressedScale: 0.90))
+            Button(action: onPlay) {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44) // [Codex 2026-12-13] 原 38 × 38，扩大触控区。
+                    .lilasGlassCapsule(tint: artwork?.dominantColor ?? LilaSTheme.lilac, interactive: true)
             }
+            .buttonStyle(ScalePressButtonStyle(pressedScale: 0.90))
+            .accessibilityLabel("启动" + game.title)
+        } // [Codex 2026-12-13] 原内层闭合改作行容器闭合。
             .padding(12)
             .background(
                 LilaSTheme.cardFill(for: colorScheme),
@@ -981,8 +1049,7 @@ private struct EditorialGameRow: View {
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
                     .strokeBorder(LilaSTheme.hairline(for: colorScheme), lineWidth: 0.6)
             }
-        }
-        .buttonStyle(ScalePressButtonStyle(pressedScale: 0.98))
+        // [Codex 2026-12-13] 原 } .buttonStyle(ScalePressButtonStyle(pressedScale: 0.98)) 已随按钮上移。
         .task(id: "\(game.id)-\(game.coverRelPath)-\(game.customCoverFileName ?? "")-\(store.coverRevision)") {
             artwork = await CoverArtworkCache.shared.load(for: game, store: store)
         }
