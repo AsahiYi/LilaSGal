@@ -613,3 +613,12 @@ DSH 在 D53–D56 一度认定「会话 2 的失败对象带陈旧 `debugWindowE
 - **推荐方案（待 Yi 确认）**：只改对外层——显示名 AriaS LilaS + IPA 文件名 + 仓库改名（可选）+ 对外文档；Bundle ID 与内部代码名全部保留。改名执行时机与仓库是否改名，待 Yi 确认后再做。
 - **改名执行（2026-12-13，Yi 拍板「简单的先改、尽量都改，AriaS 为主、LilaS 品牌衬托类似 by LilaS」）**：已改对外层并推送 `7fe37a8`——显示名 CFBundleDisplayName=AriaS（图标下主名）、空状态标题 AriaS、设置页核心架构卡加署名行「AriaS by LilaS」、用户可见字样（文件 App 目录提示、面板、盘面小字、诊断日志头、封面服务 User-Agent）改 AriaS、IPA 文件名改 AriaS-<version>-unsigned.ipa（构建脚本同步）、README 改 AriaS by LilaS 为主语、PROJECT-BRIEF 顶部加改名注记、版本 bump 0.2.9 (20)。保留项：Bundle ID com.lilasgal.app（改了存档不迁移）、内部目录/模块名 ios/LilaSGal 与 LilaSGalApp、bridging header、NSError domain、App Support 数据路径 LilaSGal/...（改了丢数据）、引擎框架名、域名 yililas.com、历史文档正文。GitHub 连接器无仓库改名工具，仓库 AsahiYi/LilaSGal 改名待 Yi 在 GitHub 设置里手动改（有重定向，改后同步 remote 与文档链接；User-Agent 里仓库 URL 暂保留旧地址）。**待补**：VM 当时 SSH 连不上（proxy closed），模拟器编译/截图/自检与 0.2.9 IPA 出包未做，VM 恢复后补验证出包。
 - **改名补漏（2026-12-13，Muse 复查）**：构建脚本改出 `AriaS-<version>-unsigned.ipa` 后，`.github/workflows/build-ios-ipa.yml` 仍引用旧 `out/LilaSGal-unsigned.ipa`，下一次云端构建会在上传/发 Release 步失败；已改 workflow 用 glob 解析新包名、artifact 与 Release 标题改 AriaS，README 安装说明包名同步。本地提交待推送（推送走 SSH deploy key，GitHub App 无 workflows 写权限）。
+
+### 15.22 VM 不可用期间的本地代码推进：#77 收窄 #58 + dlclose 注释纠正（2026-12-13，Muse，未 VM 验证）
+
+- 背景：VM SSH 连不上（proxy closed），Yi 说先改代码；UI 已停工交 Neon，本轮不动 UI 视觉。
+- #77 收窄 #58（`scripts/build_krkr2_ios.sh` 新增 patch 块，#58 之后）：#58 条件 `code[2]==-2 && (Type()==1 || clo.Object==nullptr)` 中 Type()==1 是 tvtObject（真对象）不是 null，对任何 %-2 真对象都把 objthis 代理换成 global，与 #69 修复前同款过宽（#72 已修 #69）。#77 改为仅 tvtVoid（已清除）或 clo.Object==nullptr 才回退；真代理保留自身成员，全局名仍靠代理 PropGet 的 MEMBERNOTFOUND 回退解析。锚点校验+Verified 输出齐全，本地合成文件干跑与幂等验证通过；**待 VM 重编 krkr2 后 LOOP5/A1/menuread 对照 + Yi 真机复测，未验证前不宣称修好**。回退：删 #77 块重编。顺带更正 #69/#58 头部两处把 Type()==1 误述为 null 的注释（原文保留对照）。
+- 宿主 dlclose 注释纠正（`ShinkiEngineSession.swift` 三处，原文保留对照）：evictAll 文档、dlclose_rc 注释、stop() 注释原称卸载 framework 可重置静态区/每局干净 dlopen；按实测更正为 dlclose 从不真卸载含 ObjC 类的 framework、static 跨会话残留、rc==0 不表示镜像卸载；重进靠 #75/#76。只改注释不改行为。
+- 文档对齐：ENGINE-ACCEPTANCE/TEST-GAMES/ONS-PLAN/OPEN-ISSUE 更新至 2026-12-13 现状（AriaS 改名、0.2.6 真机有声但卡、0.2.7 修复待真机测、0.2.9 待 VM 出包、#77 待 VM 验证），验收分数不变。
+- Rust 侧：cargo test -p lilas-core 35+1 全过，无明确问题，未硬改。
+- 本地验证：scripts/*.sh bash -n 全过、manifest JSON 合法、git diff --check 过。待 VM：krkr2 重编验证 #77、0.2.9 编译截图出包、六引擎自检。

@@ -114,4 +114,4 @@ trace: override.tjs[KAGWindow_createMyMenus]
 
 验证证据：模拟器 CafeStella LOOP5（6 会话）6/6、UnhandledExc/FINISHED 0；Yi 真机 0.2.4 (15)《天使纷扰》两种退出后重进不再闪退，存档/对话正常。宿主干净退出直接回游戏库、弹窗闪现已修（0.2.5）；manifest krkr `reentrant=true`。
 
-残留（非致命）：`ShortCutInitialPadKeyMap ip=2` readfail 仍在；#58 有与 #69 修复前同款过宽条件，列为收窄候选；#69/#70 好处未证实，待 A/B。
+残留（非致命）：`ShortCutInitialPadKeyMap ip=2` readfail 仍在；#58 有与 #69 修复前同款过宽条件，已由 #77 收窄（2026-12-13，构建脚本 patch 块，待 VM 重编验证）；#69/#70 好处未证实，待 A/B。
