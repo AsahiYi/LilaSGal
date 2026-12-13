@@ -55,5 +55,5 @@ LilaSGal/
 
 ## 构建与安装
 
-- **直接安装**：在 [Releases](https://github.com/AsahiYi/LilaSGal/releases) 下载 `LilaSGal-unsigned.ipa`，使用 SideStore / AltStore / LiveContainer 自签安装。
+- **直接安装**：在 [Releases](https://github.com/AsahiYi/LilaSGal/releases) 下载 `AriaS-<版本>-unsigned.ipa`，使用 SideStore / AltStore / LiveContainer 自签安装。
 - **云端构建**：推送代码或在 Actions 手动触发 `Build iOS Unsigned IPA`，自动产出最新包并归档至 Releases。

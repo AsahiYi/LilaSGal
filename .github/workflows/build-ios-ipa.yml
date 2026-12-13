@@ -97,7 +97,7 @@ jobs:
           fi
           ls -la ios/Vendor/Frameworks || true
 
-      - name: Build LilaSGal iOS
+      - name: Build AriaS iOS
         run: |
           chmod +x scripts/build_rust_ios.sh scripts/build_ipa_macos.sh
           ./scripts/build_ipa_macos.sh "${{ inputs.mode || 'device' }}"
@@ -115,10 +115,10 @@ jobs:
         if: (inputs.mode || 'device') == 'device'
         uses: actions/upload-artifact@v4
         with:
-          name: LilaSGal-ios-unsigned-ipa
+          name: AriaS-ios-unsigned-ipa
           path: |
-            out/LilaSGal-unsigned.ipa
-            out/LilaSGal-unsigned.ipa.sha256
+            out/AriaS-*-unsigned.ipa
+            out/AriaS-*-unsigned.ipa.sha256
           retention-days: 30
 
       - name: Publish rolling dev pre-release & versioned archive (GitHub Releases)
@@ -129,11 +129,13 @@ jobs:
           if ! command -v gh >/dev/null 2>&1; then
             brew install gh
           fi
+          # [Muse 2026-12-13] 改名 AriaS 后 IPA 为 AriaS-<version>-unsigned.ipa，原 LilaSGal-unsigned.ipa 已不存在
+          IPA_PATH="$(ls out/AriaS-*-unsigned.ipa | head -n 1)"
           SHORT_SHA="${GITHUB_SHA:0:7}"
           BUILD_DATE="$(date -u +%Y%m%d)"
           COMMIT_SUBJECT="$(git log -1 --pretty=%s)"
-          IPA_BYTES="$(wc -c < out/LilaSGal-unsigned.ipa | tr -d ' ')"
-          IPA_SHA256="$(awk '{print $1}' out/LilaSGal-unsigned.ipa.sha256)"
+          IPA_BYTES="$(wc -c < "${IPA_PATH}" | tr -d ' ')"
+          IPA_SHA256="$(awk '{print $1}' "${IPA_PATH}.sha256")"
           printf 'Automated unsigned iOS build from commit `%s` (run #%s, trigger: `%s`).\n\n- **Commit**: %s\n- **Size**: %s bytes\n- **SHA-256**: `%s`\n' \
             "${SHORT_SHA}" "${GITHUB_RUN_NUMBER}" "${GITHUB_EVENT_NAME}" \
             "${COMMIT_SUBJECT}" "${IPA_BYTES}" "${IPA_SHA256}" > out/release-notes.md
@@ -142,18 +144,18 @@ jobs:
           TAG="latest-dev"
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" \
-              out/LilaSGal-unsigned.ipa \
-              out/LilaSGal-unsigned.ipa.sha256 \
+              "${IPA_PATH}" \
+              "${IPA_PATH}.sha256" \
               --clobber
             gh release edit "${TAG}" \
-              --title "LilaSGal Dev Build (latest-dev)" \
+              --title "AriaS Dev Build (latest-dev)" \
               --notes-file out/release-notes.md \
               --prerelease
           else
             gh release create "${TAG}" \
-              out/LilaSGal-unsigned.ipa \
-              out/LilaSGal-unsigned.ipa.sha256 \
-              --title "LilaSGal Dev Build (latest-dev)" \
+              "${IPA_PATH}" \
+              "${IPA_PATH}.sha256" \
+              --title "AriaS Dev Build (latest-dev)" \
               --notes-file out/release-notes.md \
               --prerelease \
               --target "${GITHUB_SHA}"
@@ -163,9 +165,9 @@ jobs:
           ARCHIVE_TAG="dev-${BUILD_DATE}-r${GITHUB_RUN_NUMBER}-${SHORT_SHA}"
           if ! gh release view "${ARCHIVE_TAG}" >/dev/null 2>&1; then
             gh release create "${ARCHIVE_TAG}" \
-              out/LilaSGal-unsigned.ipa \
-              out/LilaSGal-unsigned.ipa.sha256 \
-              --title "LilaSGal ${ARCHIVE_TAG}" \
+              "${IPA_PATH}" \
+              "${IPA_PATH}.sha256" \
+              --title "AriaS ${ARCHIVE_TAG}" \
               --notes-file out/release-notes.md \
               --prerelease \
               --target "${GITHUB_SHA}"
