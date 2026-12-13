@@ -159,6 +159,11 @@ private enum ShinkiCoreLoader {
     /// KRKR_PREVIOUS_TEARDOWN_FAILED（status=3），只能重启 App 才能再开游戏。
     /// 该标志是 framework 内的 static，Swift 无法直接清零 —— 卸载 framework，让下一次
     /// dlopen 重新初始化静态区，等价一次「软重启」。只在失败路径调用，正常路径零代价。
+    /// [Muse 2026-12-13] 更正上段后半（原文保留对照）：实测 dlclose 从不真正卸载含
+    /// ObjC 类的 framework（krkr2 内有 cocos2d 等 ObjC 类），静态区不会重置、
+    /// runtime_poisoned 不会因 evict 清零；evict 实际只释放宿主侧句柄与引用，
+    /// 下一次 dlopen 拿到的是同一镜像。重进可靠性来自引擎侧 teardown 修复
+    /// （#75/#76），不是靠卸载重载。见 LilaSGalmemory.md §15.11。
     static func evictAll() {
         lock.lock(); defer { lock.unlock() }
         guard !loaded.isEmpty else { return }
@@ -209,6 +214,9 @@ private enum ShinkiCoreLoader {
         let rc = dlclose(core.dlHandle)
         // [DSH-PATCH-25c] rc==0 表示引用计数归零、镜像已卸载（framework 内 static 会重置）；
         // rc!=0 说明仍有引用，镜像还在内存里，runtime_poisoned 之类 static 不会被清掉。
+        // [Muse 2026-12-13] 更正上两行（原文保留对照）：rc==0 只表示 dlclose 调用成功，
+        // 不表示镜像卸载——含 ObjC 类的 framework 实测卸不掉，static 跨会话残留，
+        // rc==0 时 runtime_poisoned 同样不会清零。日志里的 dlclose_rc 仅作诊断。
         LaunchDiagnostics.log("[DSH-PATCH-25c] evict resident core: \(name) dlclose_rc=\(rc)")
     }
 
@@ -1256,6 +1264,9 @@ final class ShinkiEngineSession: ObservableObject {
             // 再开就是 status=3。只卸载 close 失败的 core 不够（本例 close 是 OK 的），
             // 且 open 直接失败时没有 session 可 close —— 所以放在 if 之外，无条件执行。
             // 代价约百毫秒，换来每局都是干净 dlopen。
+            // [Muse 2026-12-13] 更正末句（原文保留对照）：dlclose 卸不掉含 ObjC 类的
+            // framework，「每局干净 dlopen」不成立，静态状态跨局残留；现在 stop 只
+            // 定向释放本会话引用（见下），重进靠引擎 teardown 修复（#75/#76）。
             // [DSH-PATCH-25d 20261209] experiment switch: LILAS_NO_EVICT=1 keeps the resident core
             // mapped so the next session reuses the still-initialized engine (no re-init at all).
             // [Muse 2026-12-11] 原文：let dshNoEvict = ... / if dshNoEvict { log keep } else { ShinkiCoreLoader.evictAll() }；原因：无条件 evictAll 会 dlclose 别的会话仍在用的 framework；改为只释放本会话的引用，归零才 evict，LILAS_NO_EVICT=1 的出口收进 release() 里。
