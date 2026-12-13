@@ -1369,7 +1369,8 @@ final class ShinkiEngineSession: ObservableObject {
             return ShinkiEmuBytes(data: UnsafePointer(buf.baseAddress), len: arr.count)
         }
 
-        var entries: [ShinkiEmuConfigEntry] = pairs.map { pair in
+        // [Codex 2026-12-14] 原 var entries 只读，改为常量。
+        let entries: [ShinkiEmuConfigEntry] = pairs.map { pair in
             var entry = ShinkiEmuConfigEntry()
             entry.id = allocBytes(pair.id)
             entry.value.kind = pair.kind

@@ -43,14 +43,7 @@ final class GameLibraryStore: ObservableObject {
         }
     }
 
-    var sortedGamesForCarousel: [GameItem] {
-        games.sorted { lhs, rhs in
-            let lDate = lhs.lastPlayedAt ?? lhs.addedAt
-            let rDate = rhs.lastPlayedAt ?? rhs.addedAt
-            return lDate > rDate
-        }
-    }
-
+    // [Codex 2026-12-14] 移除旧 Hero 专用排序，首页仅需 featuredGame。
     func showToast(_ message: String) {
         bannerDismissTask?.cancel()
         withAnimation(LilaSMotion.snappy) {

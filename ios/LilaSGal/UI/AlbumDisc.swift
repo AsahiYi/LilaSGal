@@ -4,8 +4,8 @@ import SwiftUI
 struct AlbumDisc: View {
     let image: UIImage?
     let tint: Color
+    // [Codex 2026-12-14] 原 angle 改由外层整体变换，避免每帧重绘刻字和印刷层。盘心外径从 29% 收至约 18%。
     let number: Int
-    let angle: Double
     let seed: Int
 
     private let foil: [Color] = [
@@ -16,41 +16,40 @@ struct AlbumDisc: View {
     var body: some View {
         GeometryReader { proxy in
             let d = min(proxy.size.width, proxy.size.height)
-            let spectrum = AngularGradient(colors: foil, center: .center, angle: .degrees(17 + angle))
+            let spectrum = AngularGradient(colors: foil, center: .center, angle: .degrees(17))
             ZStack {
                 // Inner aperture is genuinely open, so the same background shows through in both modes.
                 Circle().fill(spectrum)
                     .overlay(Circle().fill(.white.opacity(0.16)))
                     .overlay(Circle().strokeBorder(.white.opacity(0.95), lineWidth: d * 0.004))
                     .overlay(Circle().strokeBorder(.black.opacity(0.28), lineWidth: 0.5))
-                    .mask(Annulus(inner: 0.26))
+                    .mask(Annulus(inner: 0.168))
 
                 ZStack {
-                    AlbumPrint(image: image, tint: tint, seed: seed)
+                    AlbumPrint(image: image, tint: tint, seed: seed, onDisc: true)
                     LinearGradient(stops: [.init(color: .clear, location: 0.64),
                                            .init(color: .black.opacity(0.64), location: 1)],
                                    startPoint: .top, endPoint: .bottom)
                     Circle().fill(spectrum).opacity(0.065).blendMode(.screen)
                     Circle().fill(AngularGradient(colors: [.clear, .white.opacity(0.31), .clear, .clear,
                                                            .clear, .white.opacity(0.15), .clear, .clear, .clear],
-                                                  center: .center, angle: .degrees(-76 + angle)))
+                                                  center: .center, angle: .degrees(-76)))
                     inscription
                 }
-                .frame(width: d * 0.958, height: d * 0.958)
-                .mask(Annulus(inner: 0.294))
+                .frame(width: d * 0.968, height: d * 0.968)
+                .mask(Annulus(inner: 0.188))
                 .overlay(Circle().strokeBorder(.white.opacity(0.7), lineWidth: 0.7))
-                .rotationEffect(.degrees(angle * 0.12))
 
-                ForEach([0.986, 0.975, 0.951, 0.929, 0.29, 0.259, 0.224, 0.159, 0.131], id: \.self) { s in
+                ForEach([0.986, 0.975, 0.951, 0.929, 0.186, 0.169, 0.137, 0.106], id: \.self) { s in
                     Circle().strokeBorder(.white.opacity(0.64), lineWidth: 0.65)
                         .frame(width: d * s, height: d * s)
                 }
                 Circle().fill(.white.opacity(0.18))
                     .overlay(Circle().fill(spectrum).opacity(0.28))
-                    .frame(width: d * 0.26, height: d * 0.26)
-                    .mask(Annulus(inner: 0.49))
+                    .frame(width: d * 0.168, height: d * 0.168)
+                    .mask(Annulus(inner: 0.61))
                 Circle().strokeBorder(.black.opacity(0.35), lineWidth: d * 0.005)
-                    .frame(width: d * 0.135, height: d * 0.135)
+                    .frame(width: d * 0.106, height: d * 0.106)
             }
             .frame(width: d, height: d)
             .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
@@ -89,16 +88,31 @@ struct AlbumPrint: View {
     let image: UIImage?
     let tint: Color
     let seed: Int
+    var onDisc = false
 
     var body: some View {
         GeometryReader { proxy in
             let size = proxy.size
             if let image {
-                let ratio = max(size.width / max(1, image.size.width), size.height / max(1, image.size.height))
-                // Keep more of a tall cover's upper third visible under the circular trim.
-                Image(uiImage: image).resizable().interpolation(.high)
-                    .frame(width: image.size.width * ratio, height: image.size.height * ratio)
-                    .position(x: size.width / 2, y: size.height / 2 + max(0, image.size.height * ratio - size.height) * 0.28)
+                // [Codex 2026-12-14] 原正中裁切会让盘心挡脸。方形图用偏左印刷，右侧留作烫银色带。
+                let aspect = image.size.width / max(1, image.size.height)
+                if onDisc && (0.92...1.08).contains(aspect) {
+                    LinearGradient(colors: [tint, .indigo, tint], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    Image(uiImage: image).resizable().interpolation(.high).scaledToFill()
+                        .frame(width: size.width, height: size.height)
+                        .offset(x: -size.width * 0.21)
+                        .mask(LinearGradient(stops: [.init(color: .black, location: 0.58),
+                                                     .init(color: .clear, location: 0.79)],
+                                             startPoint: .leading, endPoint: .trailing))
+                    Text("AriaS").font(.system(size: size.width * 0.08, weight: .semibold, design: .serif))
+                        .italic().foregroundStyle(.white.opacity(0.88))
+                        .rotationEffect(.degrees(90)).position(x: size.width * 0.82, y: size.height * 0.5)
+                } else {
+                    let ratio = max(size.width / max(1, image.size.width), size.height / max(1, image.size.height))
+                    Image(uiImage: image).resizable().interpolation(.high)
+                        .frame(width: image.size.width * ratio, height: image.size.height * ratio)
+                        .position(x: size.width / 2, y: size.height / 2 + max(0, image.size.height * ratio - size.height) * 0.28)
+                }
             } else {
                 moonlight
             }

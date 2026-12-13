@@ -229,36 +229,7 @@ extension View {
         #endif
     }
 
-    @ViewBuilder
-    func lilasTabBarMinimizeOnScroll() -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            self.tabBarMinimizeBehavior(.onScrollDown)
-        } else {
-            self
-        }
-        #else
-        self
-        #endif
-    }
-
-    @ViewBuilder
-    func lilasZoomSource<ID: Hashable>(id: ID, in namespace: Namespace.ID) -> some View {
-        if #available(iOS 18.0, *) {
-            self.matchedTransitionSource(id: id, in: namespace)
-        } else {
-            self
-        }
-    }
-
-    @ViewBuilder
-    func lilasZoomDestination<ID: Hashable>(sourceID: ID, in namespace: Namespace.ID) -> some View {
-        if #available(iOS 18.0, *) {
-            self.navigationTransition(.zoom(sourceID: sourceID, in: namespace))
-        } else {
-            self
-        }
-    }
+    // [Codex 2026-12-14] 删除仅供旧 Tab 与 Hero 使用的过渡封装。
 }
 
 struct LilaSGlassGroup<Content: View>: View {

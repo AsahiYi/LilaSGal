@@ -14,21 +14,30 @@ struct AlbumHome: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var selected: UUID?
-    @State private var artwork: LoadedArtwork?
-    @State private var loadedID: UUID?
-    @State private var pull: CGFloat = 0
-
-    private var current: GameItem? {
-        store.games.first { $0.id == selected } ?? store.featuredGame
-    }
+    // [Codex 2026-12-14] 原 current 在 firstIndex 内反复扫库。一次定位，预读左右相邻封面。
+    @State private var covers: [UUID: LoadedArtwork] = [:]
+    @State private var lastStep = 1
 
     private var index: Int {
-        store.games.firstIndex { $0.id == current?.id } ?? 0
+        let id = selected ?? store.featuredGame?.id
+        return store.games.firstIndex { $0.id == id } ?? 0
     }
 
-    private var art: LoadedArtwork? { loadedID == current?.id ? artwork : nil }
+    private var current: GameItem? { store.games.isEmpty ? nil : store.games[index] }
     private var hue: Color {
-        art?.dominantColor ?? current.map { ProceduralPosterPalette.palette(for: $0).accent } ?? LilaSTheme.lilac
+        guard let game = current else { return LilaSTheme.lilac }
+        return covers[game.id]?.dominantColor ?? ProceduralPosterPalette.palette(for: game).accent
+    }
+
+    private var pages: [DiscPage] {
+        let games = store.games
+        guard !games.isEmpty else { return [] }
+        let center = index
+        let steps = games.count == 1 ? [0] : games.count == 2 ? [0, lastStep] : [0, -1, 1]
+        return steps.map { step in
+            let i = (center + step + games.count) % games.count
+            return DiscPage(game: games[i], number: i + 1, step: step, art: covers[games[i].id])
+        }
     }
 
     private var paper: Color {
@@ -44,7 +53,7 @@ struct AlbumHome: View {
                 VStack(spacing: 0) {
                     header.padding(.top, 8)
                     Spacer(minLength: 16)
-                    disc(d: d)
+                    AlbumStage(pages: pages, diameter: d, hue: hue, onTap: tapDisc, onStep: move)
                     Spacer(minLength: 22)
                     if let game = current {
                         info(game)
@@ -64,10 +73,12 @@ struct AlbumHome: View {
             .background {
                 ZStack {
                     paper
-                    RadialGradient(colors: [hue.opacity(0.47), hue.opacity(0.16), .clear],
+                    RadialGradient(colors: [hue.opacity(0.42), hue.opacity(0.14), .clear],
                                    center: UnitPoint(x: 0.24, y: 0.31), startRadius: 8, endRadius: w * 1.1)
-                    RadialGradient(colors: [.pink.opacity(0.13), .clear],
+                    RadialGradient(colors: [.pink.opacity(0.19), .clear],
                                    center: UnitPoint(x: 1, y: 0.48), startRadius: 1, endRadius: w * 0.86)
+                    RadialGradient(colors: [.indigo.opacity(0.22), .clear],
+                                   center: UnitPoint(x: 0.12, y: 0.94), startRadius: 2, endRadius: w * 0.79)
                 }.ignoresSafeArea()
             }
         }
@@ -77,13 +88,14 @@ struct AlbumHome: View {
         .onChange(of: store.games.map(\.id)) { _, ids in
             if !ids.contains(where: { $0 == selected }) { selected = store.featuredGame?.id }
         }
-        .task(id: "\(current?.id.uuidString ?? "")|\(current?.coverRelPath ?? "")|\(store.coverRevision)") {
-            guard let game = current else { artwork = nil; loadedID = nil; return }
-            let result = await CoverArtworkCache.shared.load(for: game, store: store)
-            guard !Task.isCancelled, current?.id == game.id else { return }
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.32)) {
-                artwork = result
-                loadedID = game.id
+        .task(id: pages.map { "\($0.id)|\($0.game.coverRelPath)|\($0.game.customCoverFileName ?? "")|\(store.coverRevision)" }) {
+            let window = pages
+            let ids = Set(window.map(\.id))
+            covers = covers.filter { ids.contains($0.key) }
+            for page in window {
+                let art = await CoverArtworkCache.shared.load(for: page.game, store: store)
+                guard !Task.isCancelled else { return }
+                covers[page.id] = art
             }
         }
     }
@@ -115,35 +127,6 @@ struct AlbumHome: View {
         }.padding(.horizontal, 23)
     }
 
-    private func disc(d: CGFloat) -> some View {
-        let distance = reduceMotion ? 0 : min(max(pull, -d), d)
-        return ZStack {
-            Circle().stroke(hue.opacity(0.4), style: StrokeStyle(lineWidth: 0.8, dash: [1, 5]))
-                .frame(width: d * 1.09, height: d * 1.09)
-            Circle().stroke(.primary.opacity(0.1), lineWidth: 0.5)
-                .frame(width: d * 1.135, height: d * 1.135)
-            Image(systemName: "sparkle").font(.system(size: 18)).foregroundStyle(.primary.opacity(0.68))
-                .offset(x: -d * 0.395, y: -d * 0.405)
-            Image(systemName: "sparkle").font(.system(size: 12)).foregroundStyle(.primary.opacity(0.68))
-                .offset(x: d * 0.449, y: d * 0.346)
-            // [Codex 2026-12-13] 盘面手势单独识别方向，纵向滚动仍交给外层 ScrollView。
-            AlbumDisc(image: art?.image, tint: hue, number: current == nil ? 0 : index + 1,
-                      angle: Double(distance * 0.64), seed: Int(current?.id.uuid.0 ?? 0))
-                .frame(width: d, height: d)
-                .shadow(color: .black.opacity(0.22), radius: d * 0.04, y: d * 0.06)
-                .shadow(color: hue.opacity(0.38), radius: d * 0.065, y: d * 0.035)
-                .offset(x: distance * 0.29)
-            AlbumTouchSurface(pull: $pull, onTap: tapDisc, onStep: move)
-                .frame(width: d, height: d)
-                .accessibilityElement(children: .ignore)
-                .accessibilityAddTraits(.isButton)
-                .accessibilityLabel(current.map { $0.title + "，详情与封面" } ?? "选择游戏文件夹")
-                .accessibilityIdentifier("album.disc")
-                .accessibilityAction { tapDisc() }
-                .accessibilityAdjustableAction { direction in move(direction == .increment ? 1 : -1) }
-        }.frame(height: d * 1.14)
-    }
-
     private func info(_ game: GameItem) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 9) {
@@ -152,7 +135,10 @@ struct AlbumHome: View {
                 Text(game.engineId.uppercased()).tracking(1.1)
             }
             .font(.system(size: 11, weight: .medium, design: .monospaced)).foregroundStyle(.secondary)
+            .padding(.horizontal, 14).padding(.vertical, 6)
+            .lilasGlassCapsule(interactive: false)
             Text(game.title)
+                .contentTransition(.opacity)
                 .font(.system(.title, design: .serif, weight: .semibold))
                 .multilineTextAlignment(.center).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                 .minimumScaleFactor(0.76).padding(.top, 9)
@@ -184,12 +170,13 @@ struct AlbumHome: View {
             }
             .buttonStyle(.plain)
             .frame(maxWidth: 370)
-            .padding(.top, 23)
+            .padding(.top, 19)
         }.padding(.horizontal, 24)
     }
 
     private var rail: some View {
-        VStack(spacing: 5) {
+        let activeID = current?.id
+        return VStack(spacing: 0) {
             Button(action: onCollection) {
                 HStack(spacing: 7) {
                     Text("我的收藏").font(.headline)
@@ -200,22 +187,22 @@ struct AlbumHome: View {
                     Image(systemName: "chevron.right").font(.caption2.bold())
                 }.frame(minHeight: 44).contentShape(Rectangle())
             }
-            .buttonStyle(.plain).padding(.horizontal, 24)
+            .buttonStyle(.plain).padding(.horizontal, 17)
             .accessibilityIdentifier("album.collection")
             ScrollViewReader { reader in
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 13) {
                         ForEach(store.games) { item in
                             Button { select(item) } label: {
-                                AlbumTile(game: item, store: store, active: current?.id == item.id)
+                                AlbumTile(game: item, store: store, active: activeID == item.id)
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(item.title)
-                            .accessibilityAddTraits(current?.id == item.id ? .isSelected : [])
+                            .accessibilityAddTraits(activeID == item.id ? .isSelected : [])
                             .id(item.id)
                         }
-                    }.padding(.horizontal, 24)
-                }.frame(height: 80)
+                    }.padding(.horizontal, 15)
+                }.frame(height: 76)
                 .onChange(of: current?.id, initial: true) { old, id in
                     if let id {
                         withAnimation(old == nil || reduceMotion ? nil : .easeInOut(duration: 0.3)) {
@@ -225,6 +212,10 @@ struct AlbumHome: View {
                 }
             }
         }
+        .padding(.bottom, 7)
+        .padding(.top, 2)
+        .lilasGlassCard(cornerRadius: 29)
+        .padding(.horizontal, 14)
     }
 
     private var empty: some View {
@@ -258,19 +249,22 @@ struct AlbumHome: View {
     }
 
     private func select(_ game: GameItem) {
-        guard selected != game.id else { return }
-        LilaSHaptics.selection()
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.28)) {
-            selected = game.id
-            artwork = CoverArtworkCache.shared.cached(for: game.id)
-            loadedID = game.id
+        guard let target = store.games.firstIndex(where: { $0.id == game.id }) else { return }
+        let delta = target - index
+        guard delta != 0 else { return }
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.34)) {
+            move(delta)
         }
     }
 
     private func move(_ delta: Int) {
         let count = store.games.count
-        guard count > 1 else { return }
-        select(store.games[(index + delta + count) % count])
+        guard count > 1, delta != 0 else { return }
+        let target = store.games[(index + delta + count) % count]
+        LilaSHaptics.selection()
+        lastStep = delta > 0 ? -1 : 1
+        if let cached = CoverArtworkCache.shared.cached(for: target.id) { covers[target.id] = cached }
+        selected = target.id
     }
 
     private func scan() {
@@ -300,7 +294,7 @@ private struct AlbumTile: View {
             }
             .clipShape(shape)
             .overlay(shape.strokeBorder(.white.opacity(0.45), lineWidth: 0.7))
-            .overlay(shape.inset(by: -3.5).strokeBorder(.primary.opacity(active ? 0.85 : 0), lineWidth: 2))
+            .overlay(shape.inset(by: -3).strokeBorder(.primary.opacity(active ? 0.68 : 0), lineWidth: 1.5))
             .scaleEffect(active ? 1 : 0.92)
             .task(id: "\(game.id)-\(game.coverRelPath)-\(store.coverRevision)") {
                 let result = await CoverArtworkCache.shared.load(for: game, store: store)
@@ -309,11 +303,83 @@ private struct AlbumTile: View {
     }
 }
 
+// [Codex 2026-12-14] 拖动只更新盘面。按游戏 ID 跟踪相邻盘，松手后从当前位置继续吸附。
+private struct DiscPage: Identifiable {
+    let game: GameItem
+    let number: Int
+    let step: Int
+    let art: LoadedArtwork?
+    var id: UUID { game.id }
+}
+
+private struct AlbumStage: View {
+    let pages: [DiscPage]
+    let diameter: CGFloat
+    let hue: Color
+    let onTap: () -> Void
+    let onStep: (Int) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pull: CGFloat = 0
+
+    var body: some View {
+        let d = diameter
+        let travel = d * 0.94
+        let progress = reduceMotion || pages.count < 2 ? 0 : min(1, max(-1, pull / travel))
+        ZStack {
+            Circle().stroke(hue.opacity(0.52), style: StrokeStyle(lineWidth: 0.9, dash: [1, 5]))
+                .frame(width: d * 1.09, height: d * 1.09)
+            Circle().stroke(.primary.opacity(0.11), lineWidth: 0.5)
+                .frame(width: d * 1.135, height: d * 1.135)
+            Image(systemName: "sparkle").font(.system(size: 18)).foregroundStyle(.primary.opacity(0.65))
+                .offset(x: -d * 0.395, y: -d * 0.405)
+            Image(systemName: "sparkle").font(.system(size: 12)).foregroundStyle(.primary.opacity(0.65))
+                .offset(x: d * 0.449, y: d * 0.346)
+            if pages.isEmpty {
+                AlbumDisc(image: nil, tint: hue, number: 0, seed: 0)
+                    .frame(width: d, height: d)
+            }
+            ForEach(pages) { page in
+                let otherSide = pages.count == 2 && page.step != 0 && progress != 0
+                let step = otherSide ? (progress < 0 ? 1 : -1) : page.step
+                let x = CGFloat(step) + progress
+                let depth = min(1, abs(x))
+                let tint = page.art?.dominantColor ?? ProceduralPosterPalette.palette(for: page.game).accent
+                AlbumDisc(image: page.art?.image, tint: tint, number: page.number, seed: Int(page.id.uuid.0))
+                    .frame(width: d, height: d)
+                    .drawingGroup()
+                    .shadow(color: .black.opacity(0.18), radius: d * 0.037, y: d * 0.055)
+                    .rotationEffect(.degrees(reduceMotion ? 0 : Double(x) * 32))
+                    .rotation3DEffect(.degrees(reduceMotion ? 0 : Double(x) * -24), axis: (0, 1, 0), perspective: 0.55)
+                    .scaleEffect(reduceMotion ? 1 : 1 - depth * 0.22)
+                    .offset(x: reduceMotion ? 0 : x * travel, y: reduceMotion ? 0 : depth * d * 0.08)
+                    .opacity(1 - Double(depth * depth))
+                    .transition(.opacity)
+            }
+            AlbumTouchSurface(pull: $pull, onTap: onTap, onRelease: { velocity in
+                let projected = pull + velocity * 0.14
+                let change = abs(projected) > d * 0.23 && pages.count > 1
+                withAnimation(reduceMotion ? nil : .spring(duration: 0.42, bounce: 0.13)) {
+                    pull = 0
+                    if change { onStep(projected < 0 ? 1 : -1) }
+                }
+            })
+            .frame(width: d, height: d)
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(pages.first.map { $0.game.title + "，详情与封面" } ?? "选择游戏文件夹")
+            .accessibilityIdentifier("album.disc")
+            .accessibilityAction { onTap() }
+            .accessibilityAdjustableAction { direction in onStep(direction == .increment ? 1 : -1) }
+        }
+        .frame(height: d * 1.14)
+    }
+}
+
 // [Codex 2026-12-13] 与纵向滚动同时识别，只消费横向平移。手势区域固定，避免跟随盘面造成触摸目标漂移。
 private struct AlbumTouchSurface: UIViewRepresentable {
     @Binding var pull: CGFloat
     var onTap: () -> Void
-    var onStep: (Int) -> Void
+    var onRelease: (CGFloat) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -349,9 +415,10 @@ private struct AlbumTouchSurface: UIViewRepresentable {
             switch sender.state {
             case .began, .changed: surface.pull = x
             case .ended:
-                surface.pull = 0
-                if abs(x) > 30 { surface.onStep(x < 0 ? 1 : -1) }
-            default: surface.pull = 0
+                surface.pull = x
+                surface.onRelease(sender.velocity(in: sender.view).x)
+            default:
+                withAnimation(.smooth(duration: 0.22)) { surface.pull = 0 }
             }
         }
     }

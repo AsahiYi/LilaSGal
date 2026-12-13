@@ -3,28 +3,8 @@ import Foundation
 import SwiftUI
 import UIKit
 
-/// Live-observable, flush-on-write launch breadcrumb & one-shot POSIX crash backtrace logger.
-/// Stored under `Documents/Logs/last_launch.log` and capped on read so UI never freezes.
-final class LaunchDiagnosticsFeed: ObservableObject {
-    static let shared = LaunchDiagnosticsFeed()
-    @Published var recentLines: [String] = []
-
-    func reset() {
-        DispatchQueue.main.async {
-            self.recentLines = []
-        }
-    }
-
-    func append(_ line: String) {
-        DispatchQueue.main.async {
-            self.recentLines.append(line)
-            if self.recentLines.count > 80 {
-                self.recentLines.removeFirst(self.recentLines.count - 80)
-            }
-        }
-    }
-}
-
+// [Codex 2026-12-13] 移除仅供浮层使用的 LaunchDiagnosticsFeed，避免每行日志都派发到主线程。
+// 保留 last_launch.log、崩溃记录与独立诊断页。
 enum LaunchDiagnostics {
     private static let lock = NSLock()
     private static var handlersInstalled = false
@@ -163,7 +143,6 @@ enum LaunchDiagnostics {
         // [Muse 2026-12-11] 新增：新会话写头之前先刷掉缓冲（缓冲模式下旧行的去向：先落盘，
         // 再由下面的 readPreviousTailLocked 读进新文件头部的 Previous Session Tail；未缓冲模式（LILAS_LOG_BUFFERED=0）是空操作）。
         flushLog()
-        LaunchDiagnosticsFeed.shared.reset()
 
         let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         let appBuild = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
@@ -192,9 +171,6 @@ enum LaunchDiagnostics {
         }
         try? initialContent.write(to: lastLaunchLogURL, atomically: true, encoding: .utf8)
         lock.unlock()
-
-        LaunchDiagnosticsFeed.shared.append("目标目录：\(URL(fileURLWithPath: gamePath).lastPathComponent)")
-        LaunchDiagnosticsFeed.shared.append("目录文件：\(entriesSummary)")
     }
 
     static func log(_ message: String) {
@@ -228,8 +204,6 @@ enum LaunchDiagnostics {
             writeLineLocked(line)
         }
         lock.unlock()
-
-        LaunchDiagnosticsFeed.shared.append(formatted)
     }
 
     /// 把缓冲里待刷的行一次写盘 + fsync。未缓冲模式（LILAS_LOG_BUFFERED=0）下缓冲恒为空，本函数是空操作。
@@ -346,7 +320,6 @@ enum LaunchDiagnostics {
         logBuffer.removeAll(keepingCapacity: true)
         try? FileManager.default.removeItem(at: lastLaunchLogURL)
         try? FileManager.default.removeItem(at: crashMarkerURL)
-        LaunchDiagnosticsFeed.shared.reset()
     }
 
     static func consumePreviousCrashSummary() -> String? {

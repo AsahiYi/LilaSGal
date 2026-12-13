@@ -9,22 +9,7 @@ struct RootTabView: View {
     }
 
     var body: some View {
-        // [Codex 2026-12-13] 将设置移至专辑右上方，底部空间让给选盘条。旧双标签入口保留。
-        /*
-        TabView {
-            LibraryView(store: store)
-                .tabItem {
-                    Label("游戏库", systemImage: "books.vertical.fill")
-                }
-
-            SettingsView(store: store)
-                .tabItem {
-                    Label("设置", systemImage: "slider.horizontal.3")
-                }
-        }
-        .tint(LilaSTheme.lilac)
-        .lilasTabBarMinimizeOnScroll()
-        */
+        // [Codex 2026-12-14] 设置已移至首页，移除旧 TabView 示例。
         LibraryView(store: store)
         .tint(LilaSTheme.lilac)
         .preferredColorScheme(appearanceMode.colorScheme)

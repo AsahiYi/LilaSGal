@@ -118,30 +118,17 @@ final class OrientationLockedHostingController<Content: View>: UIHostingControll
     override var prefersStatusBarHidden: Bool { true }
     override var prefersHomeIndicatorAutoHidden: Bool { true }
 
-    override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
-        let pref = AppOrientationController.storedPlayerPreference
-        AppOrientationController.prepareMaskForPlayer(pref)
-        setNeedsUpdateOfSupportedInterfaceOrientations()
-    }
-
+    // [Codex 2026-12-13] 原 Probe + 160/180/450ms 重试会在菜单关闭后重锁横屏。
+    // 全屏宿主在显示完成时接管方向，退出后由宿主统一还原。
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        let pref = AppOrientationController.storedPlayerPreference
-        AppOrientationController.applyPlayerOrientation(pref)
-        setNeedsUpdateOfSupportedInterfaceOrientations()
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(160))
-            guard let self, self.view.window != nil else { return }
-            AppOrientationController.applyPlayerOrientation(AppOrientationController.storedPlayerPreference)
-            self.setNeedsUpdateOfSupportedInterfaceOrientations()
-        }
+        guard !isBeingDismissed else { return }
+        AppOrientationController.applyPlayerOrientation(AppOrientationController.storedPlayerPreference)
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         if isBeingDismissed || presentingViewController == nil {
-            AppOrientationController.restoreLibraryOrientation()
             onDismissed?()
         }
     }
@@ -169,24 +156,24 @@ private struct OrientationLockedCoverPresenter<Item: Identifiable, Content: View
         let coord = context.coordinator
         if let activeItem = item {
             let newID = AnyHashable(activeItem.id)
-            if coord.presentedItemID == newID, coord.presentedController != nil {
+            // [Codex 2026-12-14] 退出时 recordPlayDuration 会刷新首页。绑定清空前即使 weak 宿主
+            // 已释放也不能再次 present 同一游戏，否则退出后会重开引擎并再次请求横屏。
+            if coord.presentedItemID == newID {
                 return
             }
-            let pref = AppOrientationController.storedPlayerPreference
-            AppOrientationController.prepareMaskForPlayer(pref)
-
             let itemBinding = $item
             let hosting = OrientationLockedHostingController(rootView: content(activeItem))
             hosting.modalPresentationStyle = .fullScreen
             hosting.view.backgroundColor = .black
-            hosting.onDismissed = { [weak coord] in
-                DispatchQueue.main.async {
-                    coord?.presentedItemID = nil
-                    coord?.presentedController = nil
-                    if itemBinding.wrappedValue != nil {
-                        itemBinding.wrappedValue = nil
-                    }
+            hosting.onDismissed = { [weak coord, weak hosting] in
+                // 外部关闭时同步绑定，旧播放器不能清空下一次启动。
+                guard let coord, let hosting, coord.presentedController === hosting else { return }
+                coord.presentedController = nil
+                if itemBinding.wrappedValue?.id == activeItem.id {
+                    itemBinding.wrappedValue = nil
                 }
+                coord.presentedItemID = nil
+                AppOrientationController.restoreLibraryOrientation()
             }
 
             coord.presentedItemID = newID
@@ -198,22 +185,21 @@ private struct OrientationLockedCoverPresenter<Item: Identifiable, Content: View
                 while let next = presenter.presentedViewController, !next.isBeingDismissed {
                     presenter = next
                 }
-                AppOrientationController.prepareMaskForPlayer(pref)
-                presenter.present(hosting, animated: false) {
-                    AppOrientationController.applyPlayerOrientation(pref)
-                    hosting.setNeedsUpdateOfSupportedInterfaceOrientations()
-                }
+                AppOrientationController.prepareMaskForPlayer(AppOrientationController.storedPlayerPreference)
+                presenter.present(hosting, animated: false)
             }
             if hostVC.view.window != nil {
                 DispatchQueue.main.async(execute: presentBlock)
             } else {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: presentBlock)
             }
-        } else if let presented = coord.presentedController {
+        } else {
             coord.presentedItemID = nil
+            guard let presented = coord.presentedController else { return }
             coord.presentedController = nil
             if !presented.isBeingDismissed {
                 presented.dismiss(animated: false) {
+                    guard coord.presentedItemID == nil else { return }
                     AppOrientationController.restoreLibraryOrientation()
                 }
             }
@@ -231,62 +217,6 @@ extension View {
                 .frame(width: 0, height: 0)
                 .allowsHitTesting(false)
         )
-    }
-}
-
-/// Invisible UIKit lifecycle bridge embedded inside `PlayerContainerView` so orientation updates
-/// fire strictly AFTER `.fullScreenCover`'s modal presentation transition finishes (`viewDidAppear`),
-/// preventing iOS from silently dropping `requestGeometryUpdate` during presentation animation.
-struct OrientationLifecycleHost: UIViewControllerRepresentable {
-    let preference: PlayerOrientationPreference
-
-    final class ProbeViewController: UIViewController {
-        var preference: PlayerOrientationPreference = .landscape
-
-        override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
-            AppOrientationController.supportedMask
-        }
-
-        override func viewDidAppear(_ animated: Bool) {
-            super.viewDidAppear(animated)
-            applyNowAndRetry()
-        }
-
-        override func didMove(toParent parent: UIViewController?) {
-            super.didMove(toParent: parent)
-            parent?.setNeedsUpdateOfSupportedInterfaceOrientations()
-        }
-
-        func applyNowAndRetry() {
-            let pref = preference
-            AppOrientationController.applyPlayerOrientation(pref)
-            parent?.setNeedsUpdateOfSupportedInterfaceOrientations()
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(180))
-                guard let self, self.view.window != nil else { return }
-                AppOrientationController.applyPlayerOrientation(self.preference)
-                try? await Task.sleep(for: .milliseconds(270))
-                guard self.view.window != nil else { return }
-                AppOrientationController.applyPlayerOrientation(self.preference)
-            }
-        }
-    }
-
-    func makeUIViewController(context: Context) -> ProbeViewController {
-        let vc = ProbeViewController()
-        vc.preference = preference
-        vc.view.backgroundColor = .clear
-        vc.view.isUserInteractionEnabled = false
-        return vc
-    }
-
-    func updateUIViewController(_ uiViewController: ProbeViewController, context: Context) {
-        if uiViewController.preference != preference {
-            uiViewController.preference = preference
-            if uiViewController.view.window != nil {
-                uiViewController.applyNowAndRetry()
-            }
-        }
     }
 }
 

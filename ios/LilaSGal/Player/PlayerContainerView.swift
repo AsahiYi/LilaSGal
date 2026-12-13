@@ -233,25 +233,18 @@ struct PlayerContainerView: View {
         self.adoptedSession = adoptedSession
         self._shinkiSession = StateObject(wrappedValue: adoptedSession ?? ShinkiEngineSession())
     }
+    // [Codex 2026-12-13] 原 @Environment(\.dismiss) 与菜单的 dismiss 会重叠。
     @Environment(\.dismiss) private var dismiss
+    @State private var exiting = false
     @Environment(\.scenePhase) private var scenePhase
 
     // [Muse 2026-12-11] 原文：@StateObject private var shinkiSession = ShinkiEngineSession()；原因：声明处给了默认值，init 里又用 StateObject(wrappedValue:) 赋值，两处初始化冲突，改为只在 init 赋值。
     // @StateObject private var shinkiSession = ShinkiEngineSession()
     @StateObject private var shinkiSession: ShinkiEngineSession
-    @ObservedObject private var diagFeed = LaunchDiagnosticsFeed.shared
     @State private var metalRenderer: MetalFrameRenderer?
     @State private var showInGameMenu = false
     @State private var showDiagnosticsLog = false
-    // [Muse 2026-12-11] 0.2.7: ONS open() returns immediately (engine
-    // loads on its own thread), so phase flips to .running before the
-    // [INFO][ons] lines arrive and the loading card (the only place the
-    // live log feed was shown) disappears -- Yi saw no debug logs for ONS
-    // while krkr's synchronous open kept the card up. Keep the recent-log
-    // overlay for a few seconds after .running so every engine's startup
-    // logs are visible the same way.
-    @State private var showStartupDiagnostics = false
-    @State private var copiedDebugHint = false
+    // [Codex 2026-12-13] 移除 showStartupDiagnostics、4 秒定时器与加载日志。手动诊断仍在菜单中。
     @State private var aspectFillMode = false
     @AppStorage("lilas.player.orientation") private var orientationPrefRaw: String = PlayerOrientationPreference.landscape.rawValue
     // [DSH-AUTO-MODAL 20261208] 自动确认「提示类」游戏弹窗（默认关，设置里开关）
@@ -303,10 +296,6 @@ struct PlayerContainerView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            OrientationLifecycleHost(preference: orientationPreference)
-                .frame(width: 0, height: 0)
-                .allowsHitTesting(false)
-
             if let rootURL = resolvedRootURL {
                 playerSurface(rootURL: rootURL)
                     .overlay {
@@ -379,7 +368,7 @@ struct PlayerContainerView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
-                    Button("返回游戏库") { dismiss() }
+                    Button("返回游戏库") { requestExit() }
                         .buttonStyle(.borderedProminent)
                 }
                 .padding()
@@ -391,25 +380,6 @@ struct PlayerContainerView: View {
                     .zIndex(50)
             }
 
-            if showStartupDiagnostics && !diagFeed.recentLines.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
-                    ForEach(Array(diagFeed.recentLines.suffix(6).enumerated()), id: \.offset) { _, line in
-                        Text(line)
-                            .font(.system(size: 10, weight: .regular, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.88))
-                            .lineLimit(2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .padding(10)
-                .frame(maxWidth: 520, alignment: .leading)
-                .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .padding(.horizontal, 16)
-                .padding(.bottom, 54)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                .allowsHitTesting(false)
-                .zIndex(60)
-            }
         }
         .overlay(alignment: .topTrailing) {
             // Always-reachable Liquid Glass corner menu button (protected by TouchOverlayUIView.hitTest)
@@ -435,11 +405,6 @@ struct PlayerContainerView: View {
         .persistentSystemOverlays(.hidden)
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
-            let pref = orientationPreference
-            AppOrientationController.applyPlayerOrientation(pref)
-            Task { @MainActor in
-                AppOrientationController.applyPlayerOrientation(pref)
-            }
             sessionStartDate = Date()
             store.markPlayed(game)
             if let resolved = store.resolveGameURL(for: game) {
@@ -454,11 +419,10 @@ struct PlayerContainerView: View {
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
-            AppOrientationController.restoreLibraryOrientation()
             let elapsed = Int(Date().timeIntervalSince(sessionStartDate))
             store.recordPlayDuration(elapsed, for: game)
             // [DSH-KEEPALIVE] a running session is kept alive; teardown happens in GameSessionKeeper.drop()
-            if keepSessionForLater() {
+            if !exiting && keepSessionForLater() {
                 return
             }
             let releaseScope = stopScopeHandler
@@ -468,10 +432,11 @@ struct PlayerContainerView: View {
             }
         }
         .onChange(of: orientationPrefRaw) { _, _ in
+            guard !exiting else { return }
             AppOrientationController.applyPlayerOrientation(orientationPreference)
         }
         .onChange(of: scenePhase) { _, newPhase in
-            guard usesLiveShinkiCore else { return }
+            guard !exiting, usesLiveShinkiCore else { return }
             switch newPhase {
             case .active:
                 shinkiSession.setPaused(false)
@@ -482,7 +447,7 @@ struct PlayerContainerView: View {
             }
         }
         .onChange(of: showInGameMenu) { _, showing in
-            if usesLiveShinkiCore {
+            if !exiting && usesLiveShinkiCore {
                 shinkiSession.setPaused(showing)
             }
         }
@@ -537,14 +502,7 @@ struct PlayerContainerView: View {
             if ProcessInfo.processInfo.environment["LILAS_SIM_REOPEN_LOOP"] != nil { return }
             #endif
             LaunchDiagnostics.log("[UI] session finished, returning to library")
-            dismiss()
-        }
-        .onChange(of: shinkiSession.phase) { _, newPhase in
-            guard newPhase == .running else { return }
-            showStartupDiagnostics = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
-                showStartupDiagnostics = false
-            }
+            requestExit()
         }
         // [DSH-AUTO-MODAL 20261208] 提示类弹窗自动确认：真机与模拟器都生效，受「设置 → 游戏体验」开关控制；
         // 模拟器另可用 LILAS_SIM_AUTO_MODAL=1 强制打开（调试用）。
@@ -574,11 +532,32 @@ struct PlayerContainerView: View {
                 Text(modal.message)
             }
         }
-        .sheet(isPresented: $showInGameMenu) {
+        .sheet(isPresented: $showInGameMenu, onDismiss: sheetClosed) {
             inGameControlSheet
         }
-        .sheet(isPresented: $showDiagnosticsLog) {
+        .sheet(isPresented: $showDiagnosticsLog, onDismiss: sheetClosed) {
             LaunchDiagnosticsSheet()
+        }
+    }
+
+    // [Codex 2026-12-13] 原 stop() + dismiss() 会和 .finished 重入。
+    // 先收起子页面，再解绑播放器。stop 和目录授权释放统一交给 onDisappear。
+    private func requestExit() {
+        guard !exiting else { return }
+        LaunchDiagnostics.log("[UI] player exit requested")
+        exiting = true
+        if showInGameMenu || showDiagnosticsLog {
+            showInGameMenu = false
+            showDiagnosticsLog = false
+        } else {
+            dismiss()
+        }
+    }
+
+    private func sheetClosed() {
+        if exiting {
+            LaunchDiagnostics.log("[UI] dismiss player after sheet")
+            dismiss()
         }
     }
 
@@ -610,8 +589,7 @@ struct PlayerContainerView: View {
                     }
                     .buttonStyle(.bordered)
                     Button("返回游戏库") {
-                        shinkiSession.stop()
-                        dismiss()
+                        requestExit()
                     }
                     .buttonStyle(.borderedProminent)
                 }
@@ -640,7 +618,7 @@ struct PlayerContainerView: View {
                         .font(.headline)
                         .foregroundStyle(.white)
                     Button("返回游戏库") {
-                        dismiss()
+                        requestExit()
                     }
                     .buttonStyle(.borderedProminent)
                 }
@@ -686,44 +664,9 @@ struct PlayerContainerView: View {
                 .foregroundStyle(.white.opacity(0.76))
                 .lineLimit(2)
 
-            if !diagFeed.recentLines.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
-                    ForEach(Array(diagFeed.recentLines.suffix(6).enumerated()), id: \.offset) { _, line in
-                        Text(line)
-                            .font(.system(size: 10, weight: .regular, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.84))
-                            .lineLimit(2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .padding(10)
-                .frame(maxWidth: 320, alignment: .leading)
-                .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }
-
             HStack(spacing: 10) {
-                ShareLink(item: LaunchDiagnostics.lastLaunchLogURL) {
-                    Label("导出日志", systemImage: "square.and.arrow.up")
-                        .font(.caption.weight(.semibold))
-                }
-                .buttonStyle(.bordered)
-                .tint(.white)
-
-                Button(copiedDebugHint ? "已复制" : "复制日志") {
-                    UIPasteboard.general.string = LaunchDiagnostics.readLastLaunchLog()
-                    LilaSHaptics.light()
-                    copiedDebugHint = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                        copiedDebugHint = false
-                    }
-                }
-                .font(.caption.weight(.semibold))
-                .buttonStyle(.bordered)
-                .tint(.white)
-
                 Button("返回") {
-                    shinkiSession.stop()
-                    dismiss()
+                    requestExit()
                 }
                 .font(.caption.weight(.semibold))
                 .buttonStyle(.borderedProminent)
@@ -1053,13 +996,7 @@ struct PlayerContainerView: View {
 
                 Section {
                     Button(role: .destructive) {
-                        showInGameMenu = false
-                        let releaseScope = stopScopeHandler
-                        stopScopeHandler = nil
-                        shinkiSession.stop {
-                            releaseScope?()
-                        }
-                        dismiss()
+                        requestExit()
                     } label: {
                         Label("退出当前游戏", systemImage: "rectangle.portrait.and.arrow.right")
                     }
