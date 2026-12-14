@@ -229,17 +229,50 @@ final class LilaSAppDelegate: NSObject, UIApplicationDelegate {
     }
 }
 
+private struct AriaSRootView: View {
+    @ObservedObject var store: GameLibraryStore
+    @AppStorage("lilas.appearanceMode") private var appearanceRaw: String = AppearanceMode.system.rawValue
+    @State private var showBrandIntro: Bool = {
+        #if targetEnvironment(simulator)
+        return ProcessInfo.processInfo.environment["LILAS_SIM_AUTO_GAME"] == nil
+            && ProcessInfo.processInfo.environment["LILAS_SIM_ENGINE_SELFTEST"] == nil
+        #else
+        return true
+        #endif
+    }()
+
+    private var appearanceMode: AppearanceMode {
+        AppearanceMode(rawValue: appearanceRaw) ?? .system
+    }
+
+    private var activeIntroSkin: BrandIntroSkin {
+        BrandIntroSkin.forAppearance(appearanceMode)
+    }
+
+    var body: some View {
+        ZStack {
+            LibraryView(store: store)
+            if showBrandIntro {
+                LilaSBrandIntroView(skin: activeIntroSkin) {
+                    showBrandIntro = false
+                }
+                .zIndex(999)
+            }
+        }
+        .tint(LilaSTheme.lilac)
+        .preferredColorScheme(appearanceMode.colorScheme)
+    }
+}
+
 @main
 struct LilaSGalApp: App {
     @UIApplicationDelegateAdaptor(LilaSAppDelegate.self) private var appDelegate
     @StateObject private var store = GameLibraryStore()
-    // [Muse 2026-12-11] 新增：监听 scenePhase；原因：App 进后台时要释放 GameSessionKeeper 保活的会话，否则引擎常驻内存。
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
         LaunchDiagnostics.installCrashHandlersIfNeeded()
         configureAudioSession()
-        // [Muse 2026-12-11] 新增：内存警告时释放保活会话；原因：保活会话占着引擎内存，收到警告先放它。注意取舍：drop() 只影响 keeper 里保活的会话，正在玩的会话不在 keeper 里，不会被误杀；唯一窄窗口是 LibraryView peek 后、PlayerContainerView onAppear take 前进后台/内存警告，会误杀一次将 adopt 的会话（玩家会看到“游戏已结束”，重进即可），已接受。
         NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
             object: nil,
@@ -251,13 +284,9 @@ struct LilaSGalApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootTabView(store: store)
+            AriaSRootView(store: store)
                 .task {
-                    // [Codex 2026-12-14] 原自检和重扫入口未区分平台，真机包不编入。
                     #if targetEnvironment(simulator)
-                    // [DSH-SIM-RESCAN 20261209] test hook: force a library rescan so a freshly
-                    // copied game folder becomes visible without any UI interaction.
-                    // [DSH-ENGINE-SELFTEST] prove every bundled engine loads and exports the ABI
                     if ProcessInfo.processInfo.environment["LILAS_SIM_ENGINE_SELFTEST"] == "1" {
                         ShinkiEngineSession.runBundledEngineSelfTest()
                     }
@@ -267,7 +296,6 @@ struct LilaSGalApp: App {
                     }
                     #endif
                 }
-                // [Muse 2026-12-11] 新增：App 真正进后台时释放保活会话；原因：同内存警告注释；keeper 为空时 drop() 是空操作，正在玩的会话不受影响。
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .background {
                         GameSessionKeeper.shared.drop()

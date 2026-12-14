@@ -4,12 +4,18 @@ import UIKit
 struct SettingsView: View {
     @ObservedObject var store: GameLibraryStore
     @AppStorage("lilas.appearanceMode") private var appearanceRaw: String = AppearanceMode.system.rawValue
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var showDiagnosticsLog = false
-    // [Codex 2026-12-14] 原 lilas.player.autoConfirmInfoModal 根据标题猜测操作，改由玩家决定。
+    @AppStorage("lilas.player.orientation") private var orientationPrefRaw: String = PlayerOrientationPreference.landscape.rawValue
+    @AppStorage("lilas.player.aspectFill") private var defaultAspectFill = false
+    @AppStorage("lilas.player.keepScreenAwake") private var keepScreenAwake = true
+    @AppStorage(LilaSHaptics.preferenceKey) private var hapticsEnabled = true
     @AppStorage(LaunchDiagnostics.preference) private var debugEnabled = false
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
-    private let engines = EngineRegistry.allDescriptors
+    @State private var showDiagnosticsLog = false
+
+    private var appearanceMode: AppearanceMode {
+        AppearanceMode(rawValue: appearanceRaw) ?? .system
+    }
 
     private var activeFontInfo: InstalledFontInfo? {
         guard let selected = store.defaultFontFileName else { return nil }
@@ -29,16 +35,15 @@ struct SettingsView: View {
                 AmbientBackdropView(accentColor: LilaSTheme.lilac)
 
                 ScrollView(.vertical, showsIndicators: false) {
-                    VStack(spacing: 20) {
+                    VStack(spacing: 18) {
                         appearanceCard
-                        floatingCard
-                        diagnosticsCard
-                        bundledEnginesCard
+                        gameplayPreferencesCard
                         fontWorkshopCard
                         localizationCard
-                        gesturesGuideCard
+                        libraryAndEngineNavCard
+                        diagnosticsCard
                         aboutCard
-                        Spacer().frame(height: 36)
+                        Spacer().frame(height: 32)
                     }
                     .padding(.horizontal, 18)
                     .padding(.top, 10)
@@ -48,7 +53,9 @@ struct SettingsView: View {
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
             }
             .onAppear {
                 store.refreshInstalledFonts()
@@ -59,58 +66,171 @@ struct SettingsView: View {
         }
     }
 
-    // [Codex 2026-12-14] 原 miniPhonePreview 和逐行许可证见 af34c51。用系统分段选项，按收藏分组。
+    // MARK: - 1. Compact Liquid Glass Appearance Tiles
+
     private var appearanceCard: some View {
         settingsCard(title: "外观与色彩") {
-            Picker("外观", selection: $appearanceRaw) {
-                ForEach(AppearanceMode.allCases) { mode in Text(mode.title).tag(mode.rawValue) }
-            }.pickerStyle(.segmented)
-        }
-    }
-
-    private var floatingCard: some View {
-        settingsCard(title: "游戏悬浮球", subtitle: "拖动改变位置，轻点打开菜单。三指轻点也能打开。") {
-            FloatingMenuPreferences()
-        }
-    }
-
-    private var bundledEnginesCard: some View {
-        let counts = Dictionary(grouping: store.games.compactMap { EngineRegistry.frameworkName(for: $0.engineId) }, by: { $0 }).mapValues(\.count)
-        let others = engines.filter { counts[$0.frameworkName] == nil }
-        return settingsCard(title: "游戏引擎", subtitle: "导入时自动匹配，已内置 \(engines.filter(\.isInstalled).count) 种。") {
             VStack(spacing: 14) {
-                ForEach(engines.filter { counts[$0.frameworkName] != nil }) { engine in
-                    engineRow(engine, count: counts[engine.frameworkName] ?? 0)
-                }
-                if !others.isEmpty {
-                    DisclosureGroup(counts.isEmpty ? "查看全部引擎" : "其他引擎") {
-                        ForEach(others) { engine in
-                            engineRow(engine, count: 0).padding(.top, 12)
+                HStack(spacing: 12) {
+                    ForEach(AppearanceMode.allCases) { mode in
+                        let isSelected = (appearanceMode == mode)
+                        Button {
+                            LilaSHaptics.selection()
+                            withAnimation(LilaSMotion.snappy) {
+                                appearanceRaw = mode.rawValue
+                            }
+                        } label: {
+                            VStack(spacing: 7) {
+                                appearanceTile(for: mode, isSelected: isSelected)
+                                    .frame(height: 52)
+
+                                HStack(spacing: 4) {
+                                    Image(systemName: mode.iconName)
+                                        .font(.system(size: 10, weight: .semibold))
+                                    Text(mode.title)
+                                        .font(.system(size: 12, weight: isSelected ? .bold : .medium, design: .rounded))
+                                }
+                                .foregroundStyle(isSelected ? LilaSTheme.lilac : .secondary)
+                            }
+                            .frame(maxWidth: .infinity)
                         }
-                    }.font(.subheadline)
+                        .buttonStyle(ScalePressButtonStyle(pressedScale: 0.95))
+                    }
                 }
+
+                Divider().opacity(0.24)
+
+                NavigationLink {
+                    BrandIntroSettingsView()
+                } label: {
+                    navRow(
+                        icon: "sparkles",
+                        title: "LilaS 厂牌开屏动画",
+                        trailing: BrandIntroSkin.forAppearance(appearanceMode).shortLabel
+                    )
+                }
+                .buttonStyle(.plain)
             }
         }
     }
 
-    private func engineRow(_ engine: BundledEngineDescriptor, count: Int) -> some View {
-        HStack {
-            Image(systemName: engine.isInstalled ? "checkmark.circle.fill" : "exclamationmark.circle")
-                .foregroundStyle(engine.isInstalled ? Color.green : Color.orange)
-            Text(engine.displayName)
-            Spacer()
-            Text(engine.isInstalled ? (count == 0 ? "已内置" : "\(count) 部") : "未安装").foregroundStyle(.secondary)
-        }.font(.subheadline)
+    private func appearanceTile(for mode: AppearanceMode, isSelected: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return ZStack {
+            switch mode {
+            case .light:
+                Color(red: 0.96, green: 0.95, blue: 0.99).opacity(0.80)
+                VStack(spacing: 5) {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(LinearGradient(
+                            colors: [LilaSTheme.lilac.opacity(0.72), LilaSTheme.roseMist.opacity(0.58)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ))
+                        .frame(height: 17)
+                    HStack(spacing: 4) {
+                        RoundedRectangle(cornerRadius: 3).fill(Color.black.opacity(0.09))
+                        RoundedRectangle(cornerRadius: 3).fill(Color.black.opacity(0.09))
+                    }
+                    .frame(height: 10)
+                }
+                .padding(7)
+
+            case .dark:
+                Color(red: 0.06, green: 0.06, blue: 0.11).opacity(0.84)
+                VStack(spacing: 5) {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(LinearGradient(
+                            colors: [LilaSTheme.lilac.opacity(0.78), Color.indigo.opacity(0.60)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ))
+                        .frame(height: 17)
+                    HStack(spacing: 4) {
+                        RoundedRectangle(cornerRadius: 3).fill(Color.white.opacity(0.16))
+                        RoundedRectangle(cornerRadius: 3).fill(Color.white.opacity(0.16))
+                    }
+                    .frame(height: 10)
+                }
+                .padding(7)
+
+            case .system:
+                HStack(spacing: 0) {
+                    Color(red: 0.96, green: 0.95, blue: 0.99).opacity(0.80)
+                    Color(red: 0.06, green: 0.06, blue: 0.11).opacity(0.84)
+                }
+                VStack(spacing: 5) {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(LinearGradient(
+                            colors: [LilaSTheme.lilac.opacity(0.74), LilaSTheme.roseMist.opacity(0.58)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ))
+                        .frame(height: 17)
+                    Capsule()
+                        .fill(.ultraThinMaterial)
+                        .frame(width: 28, height: 8)
+                }
+                .padding(7)
+            }
+        }
+        .clipShape(shape)
+        .lilasGlassCard(cornerRadius: 14, tint: isSelected ? LilaSTheme.lilac.opacity(0.16) : nil, interactive: true)
+        .overlay {
+            shape.strokeBorder(
+                isSelected ? LilaSTheme.lilac : LilaSTheme.hairline(for: colorScheme),
+                lineWidth: isSelected ? 2.0 : 0.7
+            )
+        }
+        .shadow(
+            color: isSelected ? LilaSTheme.lilac.opacity(0.28) : .clear,
+            radius: 8,
+            x: 0,
+            y: 3
+        )
     }
 
-    // MARK: - 2. Live Chinese Font Workshop (Galgame Dialogue Preview)
+    // MARK: - 2. Gameplay & Display Preferences
+
+    private var gameplayPreferencesCard: some View {
+        settingsCard(title: "游玩体验") {
+            VStack(spacing: 12) {
+                HStack {
+                    Text("默认屏幕方向")
+                        .font(.subheadline)
+                    Spacer()
+                    Picker("默认屏幕方向", selection: $orientationPrefRaw) {
+                        ForEach(PlayerOrientationPreference.allCases) { option in
+                            Text(option.label).tag(option.rawValue)
+                        }
+                    }
+                    .labelsHidden()
+                }
+                Divider().opacity(0.24)
+                Toggle("默认铺满全屏（裁切留边）", isOn: $defaultAspectFill)
+                    .font(.subheadline)
+                Divider().opacity(0.24)
+                Toggle("游玩时防止自动锁屏", isOn: $keepScreenAwake)
+                    .font(.subheadline)
+                Divider().opacity(0.24)
+                Toggle("触感反馈", isOn: $hapticsEnabled)
+                    .font(.subheadline)
+                Divider().opacity(0.24)
+                NavigationLink {
+                    FloatingBallSettingsView()
+                } label: {
+                    navRow(icon: "circle.dashed", title: "游戏悬浮球", trailing: "外观与位置")
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    // MARK: - 3. Live Chinese Font Workshop
 
     private var fontWorkshopCard: some View {
-        // [Codex 2026-12-13] 原行将 Swift 闭合符号注释掉，恢复调用，保留 AriaS 文案。
-        // settingsCard(title: "中文字体工坊", subtitle: "将 .ttf / .otf / .ttc 放入「文件 → AriaS → Fonts」即可实时试看" // [Muse 2026-12-13] 原 LilaSGal，改名 AriaS) {
         settingsCard(title: "对话字体", subtitle: "将字体放入「文件 → AriaS → Fonts」。支持自定义字体的游戏会使用此选择。") {
             VStack(alignment: .leading, spacing: 14) {
-                // Miniature Visual Novel Dialogue Stage
                 ZStack(alignment: .bottomLeading) {
                     LinearGradient(
                         colors: [
@@ -151,10 +271,9 @@ struct SettingsView: View {
                     }
                     .padding(10)
                 }
-                .frame(height: 126)
+                .frame(height: 124)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
-                // Font Selector Pills
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         fontPill(title: "系统默认", fileName: nil)
@@ -198,7 +317,7 @@ struct SettingsView: View {
         .buttonStyle(ScalePressButtonStyle(pressedScale: 0.94))
     }
 
-    // MARK: - 3. Default Localization Encoding
+    // MARK: - 4. Default Localization Encoding
 
     private var localizationCard: some View {
         settingsCard(title: "文字编码") {
@@ -221,57 +340,67 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - 4. Visual Gesture Guide Grid
+    // MARK: - 5. Engines, Storage & Gestures Subpages
 
-    private var gesturesGuideCard: some View {
-        settingsCard(title: "手势指南") {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                gestureTile(icon: "hand.tap.fill", title: "单指轻点", desc: "推进剧情 / 左键")
-                gestureTile(icon: "hand.point.up.left.fill", title: "双指轻点", desc: "呼出游戏右键菜单")
-                gestureTile(icon: "arrow.up.and.down", title: "双指上下滑", desc: "滚轮 / 查看历史记录")
-                // [Codex 2026-12-13] 原行将 Swift 闭合符号注释掉，恢复调用，保留 AriaS 文案。
-                // gestureTile(icon: "ellipsis.circle.fill", title: "三指轻点", desc: "呼出 AriaS 面板" // [Muse 2026-12-13] 原 LilaSGal，改名 AriaS)
-                gestureTile(icon: "ellipsis.circle.fill", title: "三指轻点", desc: "呼出 AriaS 面板")
+    private var libraryAndEngineNavCard: some View {
+        settingsCard(title: "引擎与数据") {
+            VStack(spacing: 12) {
+                NavigationLink {
+                    SupportedEnginesView()
+                } label: {
+                    navRow(icon: "cpu", title: "游戏引擎", trailing: nil)
+                }
+                .buttonStyle(.plain)
+
+                Divider().opacity(0.24)
+
+                NavigationLink {
+                    StorageManagementView(store: store)
+                } label: {
+                    navRow(icon: "internaldrive", title: "存储与缓存管理", trailing: nil)
+                }
+                .buttonStyle(.plain)
+
+                Divider().opacity(0.24)
+
+                NavigationLink {
+                    GesturesGuideView()
+                } label: {
+                    navRow(icon: "hand.draw", title: "手势与操控指南", trailing: nil)
+                }
+                .buttonStyle(.plain)
             }
         }
     }
 
-    private func gestureTile(icon: String, title: String, desc: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Image(systemName: icon)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(LilaSTheme.lilac)
-            Text(title)
-                .font(.system(size: 13, weight: .semibold, design: .rounded))
-            Text(desc)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(
-            colorScheme == .dark ? Color.white.opacity(0.05) : Color.black.opacity(0.035),
-            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-        )
-    }
+    // MARK: - 6. Diagnostics
 
-    // [Codex 2026-12-14] 原常驻诊断、核心架构与 gameplayCard 见 af34c51。日志仅在主动开启时显示。
     private var diagnosticsCard: some View {
         settingsCard(title: "问题排查") {
             VStack(alignment: .leading, spacing: 10) {
-                Toggle("Debug 调试模式", isOn: $debugEnabled).accessibilityIdentifier("settings.debug")
-                    .onChange(of: debugEnabled) { _, enabled in LaunchDiagnostics.setEnabled(enabled) }
+                Toggle("Debug 调试模式", isOn: $debugEnabled)
+                    .font(.subheadline)
+                    .accessibilityIdentifier("settings.debug")
+                    .onChange(of: debugEnabled) { _, enabled in
+                        LaunchDiagnostics.setEnabled(enabled)
+                    }
                 if debugEnabled {
-                    Text("日志保存在本机，可能包含游戏名和文件路径。分享前请检查内容。关闭后保留已有记录。")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Button { showDiagnosticsLog = true } label: {
+                    Text("日志仅保存在本机，可能包含游戏名与文件路径，分享前请检查内容。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button {
+                        showDiagnosticsLog = true
+                    } label: {
                         Label("查看与导出日志", systemImage: "doc.text.magnifyingglass")
-                    }.accessibilityIdentifier("settings.logs")
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .accessibilityIdentifier("settings.logs")
                 }
             }
         }
     }
+
+    // MARK: - 7. About, Privacy & Licenses
 
     private var aboutCard: some View {
         let info = Bundle.main.infoDictionary
@@ -280,13 +409,45 @@ struct SettingsView: View {
         return settingsCard(title: "关于") {
             VStack(spacing: 12) {
                 LabeledContent("AriaS by LilaS", value: "\(version) (\(build))")
-                DisclosureGroup("引擎开源许可") {
-                    ForEach(engines) { engine in
-                        LabeledContent(engine.displayName, value: engine.licenseSummary).font(.caption).padding(.top, 8)
-                    }
+                    .font(.subheadline)
+                Divider().opacity(0.24)
+                NavigationLink {
+                    PrivacyComplianceView()
+                } label: {
+                    navRow(icon: "hand.raised", title: "隐私与免责声明", trailing: nil)
                 }
-            }.font(.subheadline)
+                .buttonStyle(.plain)
+                Divider().opacity(0.24)
+                NavigationLink {
+                    OpenSourceLicensesView()
+                } label: {
+                    navRow(icon: "doc.plaintext", title: "开源许可与授权", trailing: nil)
+                }
+                .buttonStyle(.plain)
+            }
         }
+    }
+
+    private func navRow(icon: String, title: String, trailing: String?) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(LilaSTheme.lilac)
+                .frame(width: 22)
+            Text(title)
+                .font(.subheadline)
+                .foregroundStyle(.primary)
+            Spacer()
+            if let trailing {
+                Text(trailing)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .contentShape(Rectangle())
     }
 
     private func settingsCard<Content: View>(
@@ -309,7 +470,6 @@ struct SettingsView: View {
 
             content()
                 .padding(16)
-                // [Codex 2026-12-14] 原 cardFill + hairline，随系统切换原生玻璃和材质回退。
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .lilasGlassCard(cornerRadius: 24)
         }
@@ -366,9 +526,6 @@ struct LaunchDiagnosticsSheet: View {
                 }
             }
             .task {
-                // [Muse 2026-12-11] 0.2.7: live-refresh while the sheet is
-                // open so engine lines emitted after opening (ONS periodic
-                // audio stats, late startup lines) appear without reopening.
                 reloadLogAsync()
                 while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 1_000_000_000)

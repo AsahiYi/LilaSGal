@@ -1,219 +1,9 @@
-import QuartzCore
 import SwiftUI
 import UIKit
-import WebKit
-
-/// Mode C host view: isolated local WKWebView for TyranoScript HTML5 visual novels.
-struct TyranoWebPlayerView: UIViewRepresentable {
-    let entryURL: URL
-    let readAccessRoot: URL
-
-    func makeUIView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.allowsInlineMediaPlayback = true
-        config.mediaTypesRequiringUserActionForPlayback = []
-        let webView = WKWebView(frame: .zero, configuration: config)
-        webView.isOpaque = false
-        webView.backgroundColor = .black
-        webView.scrollView.isScrollEnabled = false
-        webView.scrollView.bounces = false
-        webView.loadFileURL(entryURL, allowingReadAccessTo: readAccessRoot)
-        return webView
-    }
-
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
-}
-
-/// Interactive touch & gesture overlay:
-/// - 1-finger touch down / drag / up -> real primary pointer (click, hover, drag sliders)
-/// - 2-finger tap -> secondary click (right-click game menu)
-/// - 2-finger vertical drag -> mouse wheel (backlog scroll)
-/// - 3-finger tap -> open LilaSGal in-game control menu
-final class TouchOverlayUIView: UIView {
-    var onPrimaryDown: ((CGPoint, CGSize) -> Void)?
-    var onPrimaryMove: ((CGPoint, CGSize) -> Void)?
-    var onPrimaryUp: ((CGPoint, CGSize) -> Void)?
-    var onPrimaryCancel: (() -> Void)?
-    var onSecondaryTap: ((CGPoint, CGSize) -> Void)?
-    var onWheelDelta: ((CGFloat, CGPoint, CGSize) -> Void)?
-    var onOpenMenu: (() -> Void)?
-    // [Codex 2026-12-14] 原 topRightExclusionSize = 88×88。浮球由顶层命中，释放右上角的游戏输入。
-    var isInputEnabled: Bool = true {
-        didSet {
-            if !isInputEnabled {
-                cancelPendingPrimaryUp()
-                if activeSingleTouch != nil {
-                    activeSingleTouch = nil
-                    onPrimaryCancel?()
-                }
-            }
-        }
-    }
-
-    private var activeSingleTouch: UITouch?
-    private var primaryDownTimestamp: CFTimeInterval = 0
-    private var pendingPrimaryUp: (point: CGPoint, size: CGSize, workItem: DispatchWorkItem)?
-    private var lastPanY: CGFloat = 0
-
-    deinit {
-        pendingPrimaryUp?.workItem.cancel()
-    }
-
-    private func flushPendingPrimaryUpIfNeeded() {
-        guard let pending = pendingPrimaryUp else { return }
-        pendingPrimaryUp = nil
-        pending.workItem.cancel()
-        onPrimaryUp?(pending.point, pending.size)
-    }
-
-    private func cancelPendingPrimaryUp() {
-        pendingPrimaryUp?.workItem.cancel()
-        pendingPrimaryUp = nil
-    }
-
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard isInputEnabled else { return nil }
-        return super.hitTest(point, with: event)
-    }
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = .clear
-        isMultipleTouchEnabled = true
-
-        let tap2 = UITapGestureRecognizer(target: self, action: #selector(handleTap2(_:)))
-        tap2.numberOfTouchesRequired = 2
-        tap2.cancelsTouchesInView = true
-
-        let tap3 = UITapGestureRecognizer(target: self, action: #selector(handleTap3(_:)))
-        tap3.numberOfTouchesRequired = 3
-        tap3.cancelsTouchesInView = true
-
-        let pan2 = UIPanGestureRecognizer(target: self, action: #selector(handlePan2(_:)))
-        pan2.minimumNumberOfTouches = 2
-        pan2.maximumNumberOfTouches = 2
-        pan2.cancelsTouchesInView = true
-
-        tap2.require(toFail: tap3)
-        addGestureRecognizer(tap2)
-        addGestureRecognizer(tap3)
-        addGestureRecognizer(pan2)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
-
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        let allCount = event?.allTouches?.count ?? touches.count
-        if allCount > 1 {
-            cancelPendingPrimaryUp()
-            if activeSingleTouch != nil {
-                activeSingleTouch = nil
-                onPrimaryCancel?()
-            }
-            return
-        }
-        guard let touch = touches.first else { return }
-        flushPendingPrimaryUpIfNeeded()
-        activeSingleTouch = touch
-        primaryDownTimestamp = CACurrentMediaTime()
-        onPrimaryDown?(touch.location(in: self), bounds.size)
-    }
-
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let tracked = activeSingleTouch, touches.contains(tracked) else { return }
-        onPrimaryMove?(tracked.location(in: self), bounds.size)
-    }
-
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let tracked = activeSingleTouch, touches.contains(tracked) else { return }
-        let pt = tracked.location(in: self)
-        let sz = bounds.size
-        activeSingleTouch = nil
-
-        // Ensure quick taps span at least ~2 engine frames (~38ms) so KAG/ButtonLayer
-        // processes hover/mouseDown before mouseUp + onClick instead of collapsing into 0ms.
-        let minHoldSec: CFTimeInterval = 0.038
-        let elapsed = CACurrentMediaTime() - primaryDownTimestamp
-        if elapsed < minHoldSec {
-            let delay = minHoldSec - elapsed
-            let item = DispatchWorkItem { [weak self] in
-                guard let self else { return }
-                self.pendingPrimaryUp = nil
-                self.onPrimaryUp?(pt, sz)
-            }
-            pendingPrimaryUp = (pt, sz, item)
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
-        } else {
-            onPrimaryUp?(pt, sz)
-        }
-    }
-
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        cancelPendingPrimaryUp()
-        guard activeSingleTouch != nil else { return }
-        activeSingleTouch = nil
-        onPrimaryCancel?()
-    }
-
-    @objc private func handleTap2(_ g: UITapGestureRecognizer) {
-        onSecondaryTap?(g.location(in: self), bounds.size)
-    }
-
-    @objc private func handleTap3(_ g: UITapGestureRecognizer) {
-        onOpenMenu?()
-    }
-
-    @objc private func handlePan2(_ g: UIPanGestureRecognizer) {
-        let y = g.translation(in: self).y
-        if g.state == .began {
-            lastPanY = y
-        } else if g.state == .changed {
-            let dy = y - lastPanY
-            if abs(dy) >= 16 {
-                onWheelDelta?(dy, g.location(in: self), bounds.size)
-                lastPanY = y
-            }
-        }
-    }
-}
-
-struct MinimalGestureCaptureView: UIViewRepresentable {
-    var isInputEnabled: Bool = true
-    var onPrimaryDown: (CGPoint, CGSize) -> Void
-    var onPrimaryMove: (CGPoint, CGSize) -> Void
-    var onPrimaryUp: (CGPoint, CGSize) -> Void
-    var onPrimaryCancel: () -> Void
-    var onSecondaryTap: (CGPoint, CGSize) -> Void
-    var onWheelDelta: (CGFloat, CGPoint, CGSize) -> Void
-    var onOpenMenu: () -> Void
-
-    func makeUIView(context: Context) -> TouchOverlayUIView {
-        let view = TouchOverlayUIView()
-        applyCallbacks(to: view)
-        return view
-    }
-
-    func updateUIView(_ uiView: TouchOverlayUIView, context: Context) {
-        applyCallbacks(to: uiView)
-    }
-
-    private func applyCallbacks(to view: TouchOverlayUIView) {
-        view.isInputEnabled = isInputEnabled
-        view.onPrimaryDown = onPrimaryDown
-        view.onPrimaryMove = onPrimaryMove
-        view.onPrimaryUp = onPrimaryUp
-        view.onPrimaryCancel = onPrimaryCancel
-        view.onSecondaryTap = onSecondaryTap
-        view.onWheelDelta = onWheelDelta
-        view.onOpenMenu = onOpenMenu
-    }
-}
 
 struct PlayerContainerView: View {
     let game: GameItem
     @ObservedObject var store: GameLibraryStore
-    // [DSH-KEEPALIVE] session handed over from the previous (paused) play-through, if any
     private let adoptedSession: ShinkiEngineSession?
 
     init(game: GameItem, store: GameLibraryStore, adoptedSession: ShinkiEngineSession? = nil) {
@@ -222,38 +12,29 @@ struct PlayerContainerView: View {
         self.adoptedSession = adoptedSession
         self._shinkiSession = StateObject(wrappedValue: adoptedSession ?? ShinkiEngineSession())
     }
-    // [Codex 2026-12-13] 原 @Environment(\.dismiss) 与菜单的 dismiss 会重叠。
-    @Environment(\.dismiss) private var dismiss
-    @State private var exiting = false
-    @Environment(\.scenePhase) private var scenePhase
 
-    // [Muse 2026-12-11] 原文：@StateObject private var shinkiSession = ShinkiEngineSession()；原因：声明处给了默认值，init 里又用 StateObject(wrappedValue:) 赋值，两处初始化冲突，改为只在 init 赋值。
-    // @StateObject private var shinkiSession = ShinkiEngineSession()
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var exiting = false
     @StateObject private var shinkiSession: ShinkiEngineSession
     @State private var metalRenderer: MetalFrameRenderer?
     @State private var showInGameMenu = false
+    @State private var showQuickMenu = false
     @State private var showDiagnosticsLog = false
-    // [Codex 2026-12-13] 移除 showStartupDiagnostics、4 秒定时器与加载日志。手动诊断仍在菜单中。
-    @State private var aspectFillMode = false
+    @AppStorage("lilas.player.aspectFill") private var aspectFillMode = false
     @AppStorage("lilas.player.orientation") private var orientationPrefRaw: String = PlayerOrientationPreference.landscape.rawValue
+    @AppStorage("lilas.player.keepScreenAwake") private var keepScreenAwake = true
     @AppStorage(LaunchDiagnostics.preference) private var debugEnabled = false
     @State private var sessionStartDate = Date()
     @State private var resolvedRootURL: URL?
     @State private var stopScopeHandler: (() -> Void)?
     @State private var lastGestureHint: String = "三指轻点呼出菜单"
     @State private var hasStartedEngine = false
+
     #if targetEnvironment(simulator)
     @State private var hasScheduledSimScript = false
-    /// [DSH-KEEPALIVE-TEST] one-shot guard for the simulator keep/adopt exercise
     @State private var keptAliveOnceTested = false
-    /// [DSH-SIM-LOOP] 剩余自动「退回→再进」轮数（仅模拟器，环境变量 LILAS_SIM_REOPEN_LOOP 指定）
-    @State private var simReopenRemaining: Int = {
-        #if targetEnvironment(simulator)
-        return Int(ProcessInfo.processInfo.environment["LILAS_SIM_REOPEN_LOOP"] ?? "") ?? 0
-        #else
-        return 0
-        #endif
-    }()
+    @State private var simReopenRemaining: Int = Int(ProcessInfo.processInfo.environment["LILAS_SIM_REOPEN_LOOP"] ?? "") ?? 0
     #endif
 
     private var orientationPreference: PlayerOrientationPreference {
@@ -271,14 +52,65 @@ struct PlayerContainerView: View {
     private var shouldCaptureGameTouches: Bool {
         guard game.renderMode != .webview,
               !showInGameMenu,
+              !showQuickMenu,
               !showDiagnosticsLog,
               shinkiSession.activeModal == nil else {
             return false
         }
-        if usesLiveShinkiCore {
-            return shinkiSession.phase == .running
+        return usesLiveShinkiCore ? (shinkiSession.phase == .running) : true
+    }
+
+    private var floatingQuickActions: [FloatingQuickAction] {
+        var actions: [FloatingQuickAction] = [
+            FloatingQuickAction(
+                id: "rightClick",
+                title: "右键",
+                systemImage: "cursorarrow.click.2"
+            ) {
+                triggerSyntheticRightClick()
+            },
+            FloatingQuickAction(
+                id: "aspectFill",
+                title: aspectFillMode ? "适应" : "铺满",
+                systemImage: aspectFillMode
+                    ? "arrow.down.right.and.arrow.up.left"
+                    : "arrow.up.left.and.arrow.down.right"
+            ) {
+                aspectFillMode.toggle()
+            },
+        ]
+        if let primaryCoreItem = shinkiSession.coreMenuItems.first {
+            actions.append(
+                FloatingQuickAction(
+                    id: "core-\(primaryCoreItem.id)",
+                    title: String(primaryCoreItem.label.prefix(4)),
+                    systemImage: primaryCoreItem.systemImageName
+                ) {
+                    metalRenderer?.wakeHighRefreshRate()
+                    shinkiSession.invokeMenuControl(primaryCoreItem.control)
+                }
+            )
         }
-        return true
+        actions.append(
+            FloatingQuickAction(
+                id: "fullMenu",
+                title: "菜单",
+                systemImage: "slider.horizontal.3"
+            ) {
+                showInGameMenu = true
+            }
+        )
+        actions.append(
+            FloatingQuickAction(
+                id: "exit",
+                title: "退出",
+                systemImage: "rectangle.portrait.and.arrow.right",
+                isDestructive: true
+            ) {
+                requestExit()
+            }
+        )
+        return actions
     }
 
     private var gameCanvas: some View {
@@ -335,6 +167,7 @@ struct PlayerContainerView: View {
                                 },
                                 onOpenMenu: {
                                     LilaSHaptics.light()
+                                    showQuickMenu = false
                                     showInGameMenu = true
                                 }
                             )
@@ -359,168 +192,168 @@ struct PlayerContainerView: View {
                 .padding()
             }
 
-            // Live engine status overlays (loading / failed / finished)
             if usesLiveShinkiCore {
                 liveEngineOverlay
                     .zIndex(50)
             }
-
         }
-        // [Codex 2026-12-14] 原固定右上 Button 及 10/14 pt 边距见 af34c51。拖动不发送游戏输入。
         .overlay {
-            FloatingMenuButton {
-                LilaSHaptics.light()
-                LaunchDiagnostics.log("[UI] In-game menu button tapped")
-                showInGameMenu = true
-            }
+            FloatingMenuButton(
+                quickActions: floatingQuickActions,
+                onOpenFullMenu: {
+                    LaunchDiagnostics.log("[UI] In-game full menu opened via long press")
+                    showInGameMenu = true
+                },
+                isQuickMenuOpen: $showQuickMenu
+            )
         }
     }
 
     var body: some View {
         gameCanvas
-        .statusBarHidden(true)
-        .persistentSystemOverlays(.hidden)
-        .onAppear {
-            UIApplication.shared.isIdleTimerDisabled = true
-            sessionStartDate = Date()
-            store.markPlayed(game)
-            if let resolved = store.resolveGameURL(for: game) {
-                resolvedRootURL = resolved.url
-                stopScopeHandler = resolved.stopScope
-                if game.engineId == "krkr" {
-                    cleanStaleLilaSStartupStubIfNeeded(at: resolved.url)
-                }
-            }
-            // [DSH-KEEPALIVE] reuse a paused session for the same game instead of re-initialising
-            adoptKeptSessionIfAvailable()
-        }
-        .onDisappear {
-            UIApplication.shared.isIdleTimerDisabled = false
-            let elapsed = Int(Date().timeIntervalSince(sessionStartDate))
-            store.recordPlayDuration(elapsed, for: game)
-            // [DSH-KEEPALIVE] a running session is kept alive; teardown happens in GameSessionKeeper.drop()
-            if !exiting && keepSessionForLater() {
-                return
-            }
-            let releaseScope = stopScopeHandler
-            stopScopeHandler = nil
-            shinkiSession.stop {
-                releaseScope?()
-            }
-        }
-        .onChange(of: orientationPrefRaw) { _, _ in
-            guard !exiting else { return }
-            AppOrientationController.applyPlayerOrientation(orientationPreference)
-        }
-        .onChange(of: scenePhase) { _, newPhase in
-            guard !exiting, usesLiveShinkiCore else { return }
-            switch newPhase {
-            case .active:
-                shinkiSession.setPaused(false)
-            case .inactive, .background:
-                shinkiSession.setPaused(true)
-            @unknown default:
-                break
-            }
-        }
-        .onChange(of: showInGameMenu) { _, showing in
-            if !exiting && usesLiveShinkiCore {
-                shinkiSession.setPaused(showing)
-            }
-        }
-        #if targetEnvironment(simulator)
-        .onChange(of: shinkiSession.phase) { _, newPhase in
-            if newPhase == .running && !hasScheduledSimScript {
-                hasScheduledSimScript = true
-                runSimulatorAutoScriptIfConfigured()
-            }
-            // [DSH-KEEPALIVE-TEST 20261209] exercise the keep -> adopt path without leaving the view
-            if newPhase == .running,
-               ProcessInfo.processInfo.environment["LILAS_SIM_KEEPALIVE_TEST"] == "1",
-               !keptAliveOnceTested {
-                keptAliveOnceTested = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
-                    LaunchDiagnostics.log("[DSH-KEEPALIVE-TEST] keep()")
-                    _ = keepSessionForLater()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-                        LaunchDiagnostics.log("[DSH-KEEPALIVE-TEST] adopt()")
-                        adoptKeptSessionIfAvailable()
-                        LaunchDiagnostics.log("[DSH-KEEPALIVE-TEST] resumed phase=\(shinkiSession.phase)")
+            .statusBarHidden(true)
+            .persistentSystemOverlays(.hidden)
+            .onAppear {
+                UIApplication.shared.isIdleTimerDisabled = keepScreenAwake
+                sessionStartDate = Date()
+                store.markPlayed(game)
+                if let resolved = store.resolveGameURL(for: game) {
+                    resolvedRootURL = resolved.url
+                    stopScopeHandler = resolved.stopScope
+                    if game.engineId == "krkr" {
+                        cleanStaleLilaSStartupStubIfNeeded(at: resolved.url)
                     }
                 }
+                adoptKeptSessionIfAvailable()
             }
-            // [DSH-SIM-LOOP] 自动 stop → 再 start，无人值守复现「第二次进不去」
-            if newPhase == .running, simReopenRemaining > 0,
-               let root = resolvedRootURL, let bin = bundledDescriptor?.binaryURL {
-                let remaining = simReopenRemaining - 1
-                simReopenRemaining = remaining
-                DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
-                    LaunchDiagnostics.log("[DSH-SIM-LOOP] stop() remaining=\(remaining)")
-                    shinkiSession.stop()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) {
-                        LaunchDiagnostics.log("[DSH-SIM-LOOP] restart remaining=\(remaining)")
-                        startEngine(binaryURL: bin, rootURL: root,
-                                    size: CGSize(width: 2622, height: 1206), scale: 3.0)
-                    }
+            .onDisappear {
+                UIApplication.shared.isIdleTimerDisabled = false
+                let elapsed = Int(Date().timeIntervalSince(sessionStartDate))
+                store.recordPlayDuration(elapsed, for: game)
+                if !exiting && keepSessionForLater() {
+                    return
+                }
+                let releaseScope = stopScopeHandler
+                stopScopeHandler = nil
+                shinkiSession.stop {
+                    releaseScope?()
                 }
             }
-        }
-        #endif
-        // [Muse 2026-12-11] 游戏内干净退出（引擎 SESSION_FINISHED / 打开被取消 /
-        // stop 完成，phase 变 .finished）直接返回游戏库主页，不再停在「游戏已结束」
-        // 卡片等用户点按钮——这是 Yi 真机测试时明确的预期。异常仍走 .failed 卡片。
-        // dismiss 后 onDisappear 里 phase 不是 .running，不会保活，会走 stop() 收尾，
-        // 与原来点卡片按钮的路径一致。卡片保留作兜底。
-        .onChange(of: shinkiSession.phase) { _, newPhase in
-            guard newPhase == .finished else { return }
+            .onChange(of: keepScreenAwake) { _, awake in
+                UIApplication.shared.isIdleTimerDisabled = awake
+            }
+            .onChange(of: orientationPrefRaw) { _, _ in
+                guard !exiting else { return }
+                AppOrientationController.applyPlayerOrientation(orientationPreference)
+            }
+            .onChange(of: scenePhase) { _, newPhase in
+                guard !exiting, usesLiveShinkiCore else { return }
+                switch newPhase {
+                case .active:
+                    shinkiSession.setPaused(false)
+                case .inactive, .background:
+                    shinkiSession.setPaused(true)
+                @unknown default:
+                    break
+                }
+            }
+            .onChange(of: showInGameMenu) { _, showing in
+                if !exiting && usesLiveShinkiCore {
+                    shinkiSession.setPaused(showing)
+                }
+            }
             #if targetEnvironment(simulator)
-            // SIM-LOOP 测试的 stop() 也会把 phase 置 .finished，但那是要在同一
-            // 页面自动重启，不能 dismiss，否则连续重进测试会被打断。
-            if ProcessInfo.processInfo.environment["LILAS_SIM_REOPEN_LOOP"] != nil { return }
-            #endif
-            LaunchDiagnostics.log("[UI] session finished, returning to library")
-            requestExit()
-        }
-        // [Codex 2026-12-14] 原自动点击第一个按钮仅保留给模拟器单选提示测试。
-        #if targetEnvironment(simulator)
-        .onChange(of: shinkiSession.activeModal?.id) { _, _ in
-            handleTestPrompt()
-        }
-        #endif
-        .alert(
-            shinkiSession.activeModal?.title ?? "游戏提示",
-            isPresented: Binding(
-                get: { shinkiSession.activeModal != nil },
-                // 原关闭时抢答 first.id，改为只由具体按钮作答。
-                set: { _ in }
-            )
-        ) {
-            if let modal = shinkiSession.activeModal {
-                ForEach(modal.buttons) { btn in
-                    Button(btn.label) {
-                        shinkiSession.answerModal(buttonId: btn.id)
+            .onChange(of: shinkiSession.phase) { _, newPhase in
+                if newPhase == .running && !hasScheduledSimScript {
+                    hasScheduledSimScript = true
+                    runSimulatorAutoScriptIfConfigured()
+                }
+                if newPhase == .running,
+                   ProcessInfo.processInfo.environment["LILAS_SIM_KEEPALIVE_TEST"] == "1",
+                   !keptAliveOnceTested {
+                    keptAliveOnceTested = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+                        LaunchDiagnostics.log("[DSH-KEEPALIVE-TEST] keep()")
+                        _ = keepSessionForLater()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                            LaunchDiagnostics.log("[DSH-KEEPALIVE-TEST] adopt()")
+                            adoptKeptSessionIfAvailable()
+                            LaunchDiagnostics.log("[DSH-KEEPALIVE-TEST] resumed phase=\(shinkiSession.phase)")
+                        }
+                    }
+                }
+                if newPhase == .running, simReopenRemaining > 0,
+                   let root = resolvedRootURL, let bin = bundledDescriptor?.binaryURL {
+                    let remaining = simReopenRemaining - 1
+                    simReopenRemaining = remaining
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+                        LaunchDiagnostics.log("[DSH-SIM-LOOP] stop() remaining=\(remaining)")
+                        shinkiSession.stop()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) {
+                            LaunchDiagnostics.log("[DSH-SIM-LOOP] restart remaining=\(remaining)")
+                            startEngine(binaryURL: bin, rootURL: root,
+                                        size: CGSize(width: 2622, height: 1206), scale: 3.0)
+                        }
                     }
                 }
             }
-        } message: {
-            if let modal = shinkiSession.activeModal {
-                Text(modal.message)
+            .onChange(of: shinkiSession.activeModal?.id) { _, _ in
+                handleTestPrompt()
             }
-        }
-        .sheet(isPresented: $showInGameMenu, onDismiss: sheetClosed) {
-            inGameControlSheet
-        }
-        .sheet(isPresented: $showDiagnosticsLog, onDismiss: sheetClosed) {
-            LaunchDiagnosticsSheet()
+            #endif
+            .onChange(of: shinkiSession.phase) { _, newPhase in
+                guard newPhase == .finished else { return }
+                #if targetEnvironment(simulator)
+                if ProcessInfo.processInfo.environment["LILAS_SIM_REOPEN_LOOP"] != nil { return }
+                #endif
+                LaunchDiagnostics.log("[UI] session finished, returning to library")
+                requestExit()
+            }
+            .alert(
+                shinkiSession.activeModal?.title ?? "游戏提示",
+                isPresented: Binding(
+                    get: { shinkiSession.activeModal != nil },
+                    set: { _ in }
+                )
+            ) {
+                if let modal = shinkiSession.activeModal {
+                    ForEach(modal.buttons) { btn in
+                        Button(btn.label) {
+                            shinkiSession.answerModal(buttonId: btn.id)
+                        }
+                    }
+                }
+            } message: {
+                if let modal = shinkiSession.activeModal {
+                    Text(modal.message)
+                }
+            }
+            .sheet(isPresented: $showInGameMenu, onDismiss: sheetClosed) {
+                inGameControlSheet
+            }
+            .sheet(isPresented: $showDiagnosticsLog, onDismiss: sheetClosed) {
+                LaunchDiagnosticsSheet()
+            }
+    }
+
+    private func triggerSyntheticRightClick() {
+        metalRenderer?.wakeHighRefreshRate()
+        let src = (metalRenderer?.sourceSize.width ?? 0) > 0
+            ? metalRenderer!.sourceSize
+            : (shinkiSession.rasterSize.width > 0 ? shinkiSession.rasterSize : CGSize(width: 1280, height: 720))
+        let center = CGPoint(x: src.width * 0.5, y: src.height * 0.5)
+        shinkiSession.sendPointerMove(framePixel: center)
+        shinkiSession.sendPointerButton(framePixel: center, secondary: true, pressed: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            shinkiSession.sendPointerButton(framePixel: center, secondary: true, pressed: false)
         }
     }
 
-    // [Codex 2026-12-13] 原 stop() + dismiss() 会和 .finished 重入。
-    // 先收起子页面，再解绑播放器。stop 和目录授权释放统一交给 onDisappear。
     private func requestExit() {
         guard !exiting else { return }
         LaunchDiagnostics.log("[UI] player exit requested")
         exiting = true
+        showQuickMenu = false
         if showInGameMenu || showDiagnosticsLog {
             showInGameMenu = false
             showDiagnosticsLog = false
@@ -541,10 +374,8 @@ struct PlayerContainerView: View {
         switch shinkiSession.phase {
         case .idle:
             loadingEngineCard(message: "正在启动游戏引擎…")
-
         case .loading(let msg):
             loadingEngineCard(message: msg.isEmpty ? "正在启动游戏引擎…" : msg)
-
         case .failed(let reason):
             VStack(spacing: 14) {
                 Image(systemName: "exclamationmark.triangle.fill")
@@ -562,39 +393,22 @@ struct PlayerContainerView: View {
                     if debugEnabled {
                         Button("查看日志") { showDiagnosticsLog = true }.buttonStyle(.bordered)
                     }
-                    Button("返回游戏库") {
-                        requestExit()
-                    }
-                    .buttonStyle(.borderedProminent)
+                    Button("返回游戏库") { requestExit() }
+                        .buttonStyle(.borderedProminent)
                 }
             }
             .padding(24)
             .lilasGlassCard(cornerRadius: 26)
             .padding(.horizontal, 24)
-
         case .finished:
-            // [Muse 2026-12-11] 干净退出零闪现：phase 变 .finished 的同一帧
-            // overlay 先渲染、onChange 的 dismiss 后到，卡片会闪现一小会
-            // （Yi 0.2.4 真机复测发现，游戏内退出可见、宿主按钮退出不闪）。
-            // .finished 不再渲染卡片，直接等 onChange dismiss 回游戏库；
-            // 仅 SIM-LOOP 测试（守卫不 dismiss、原地重启）保留卡片兜底。
-            // 异常仍走 .failed 卡片，不受影响。
-            // 原文卡片保留如下（SIM-LOOP 分支内仍是同一份）：
-            // VStack(spacing: 14) {
-            //     Text("游戏已结束") ...
-            //     Button("返回游戏库") { dismiss() } ...
-            // }
-            // .padding(24).lilasGlassCard(cornerRadius: 24)
             #if targetEnvironment(simulator)
             if ProcessInfo.processInfo.environment["LILAS_SIM_REOPEN_LOOP"] != nil {
                 VStack(spacing: 14) {
                     Text("游戏已结束")
                         .font(.headline)
                         .foregroundStyle(.white)
-                    Button("返回游戏库") {
-                        requestExit()
-                    }
-                    .buttonStyle(.borderedProminent)
+                    Button("返回游戏库") { requestExit() }
+                        .buttonStyle(.borderedProminent)
                 }
                 .padding(24)
                 .lilasGlassCard(cornerRadius: 24)
@@ -604,7 +418,6 @@ struct PlayerContainerView: View {
             #else
             EmptyView()
             #endif
-
         case .running, .paused:
             EmptyView()
         }
@@ -635,15 +448,11 @@ struct PlayerContainerView: View {
                 .foregroundStyle(.white.opacity(0.76))
                 .lineLimit(2)
 
-            HStack(spacing: 10) {
-                Button("返回") {
-                    requestExit()
-                }
+            Button("返回") { requestExit() }
                 .font(.caption.weight(.semibold))
                 .buttonStyle(.borderedProminent)
                 .tint(LilaSTheme.lilac)
-            }
-            .padding(.top, 2)
+                .padding(.top, 2)
         }
         .padding(.horizontal, 22)
         .padding(.vertical, 22)
@@ -651,7 +460,6 @@ struct PlayerContainerView: View {
         .padding(.horizontal, 20)
     }
 
-    // [DSH-SIM-LOOP 20261208] engine start helper (extracted so the auto loop can restart)
     private func startEngine(binaryURL: URL, rootURL: URL, size: CGSize, scale: CGFloat) {
         shinkiSession.start(
             gameTitle: game.title,
@@ -659,7 +467,7 @@ struct PlayerContainerView: View {
             frameworkName: bundledDescriptor?.frameworkName ?? game.engineId,
             binaryURL: binaryURL,
             gameRootURL: rootURL,
-            gameID: game.id, // [Codex 2026-12-14] CMVS 独立存档。
+            gameID: game.id,
             drawableSize: size,
             scaleFactor: scale,
             encoding: game.encoding,
@@ -667,26 +475,10 @@ struct PlayerContainerView: View {
         )
     }
 
-    // [DSH-KEEPALIVE] identity of the session that may survive a return to the library
-    // [DSH-KEEPALIVE] stable key: same game => same session may be resumed
-    private var sessionKeepKey: String {
-        // [Muse 2026-12-11] 原文："\(game.id)|\(game.title)"；原因：title 可改名，改名后 key 对不上、保活会话永远 adopt 不到；game.id 是稳定唯一键。LibraryView 的 peek key 已同步改。
-        // "\(game.id)|\(game.title)"
-        "\(game.id)"
-    }
+    private var sessionKeepKey: String { "\(game.id)" }
 
     private func adoptKeptSessionIfAvailable() {
         guard adoptedSession != nil else { return }
-        // [Muse 2026-12-11] 原文：_ = GameSessionKeeper.shared.take(key: sessionKeepKey)
-        // 原因：take() 返回的 Entry 里带有旧的 security-scoped releaseScope（上次退出时
-        // keepSessionForLater() 把 stopScopeHandler 存进 keeper 的唯一句柄）；原代码用 _ 丢弃
-        // 返回值，旧 scope 从此再也停不掉——而 onAppear 刚又为同一目录新取了一个 scope
-        // （stopScopeHandler），于是每次重进同一原地导入游戏就漏一次 start/stop 配对。
-        // 修法：取回旧 releaseScope 恢复为 stopScopeHandler，同时释放刚新取的多余 scope
-        // （保活会话本来就跑在旧 scope 之下，两个 scope 指向同一目录，留旧的即可）。
-        // 保守点：只有旧 Entry 真带 releaseScope 时才释放新 scope；若旧会话本就没有 scope
-        // （如上次 onAppear 时 resolve 失败），保留新 scope 不动，避免会话进行中失访。
-        // _ = GameSessionKeeper.shared.take(key: sessionKeepKey)
         guard let entry = GameSessionKeeper.shared.take(key: sessionKeepKey) else { return }
         if let keptScope = entry.releaseScope {
             let freshScope = stopScopeHandler
@@ -735,27 +527,22 @@ struct PlayerContainerView: View {
             .ignoresSafeArea()
         } else {
             switch game.renderMode {
-            // [Muse 2026-12-11] 注释：native_view 现状——当前所有已安装引擎实际都走 cpu_rgba8 的 MetalFrameCanvasView（见上：isInstalled 分支不看 renderMode，直接用 Metal 帧画布）；NativeMetalHostView 只出现在这里的“framework 未安装”占位分支，且未传 onSurfaceReady、无任何引擎接线；wgpu 系引擎（siglus_rs / ethornell_rs / rfvp）在 detector 里声明 native_view，但宿主侧尚未接线。本分支仅作注释，不改行为。
             case .nativeView:
                 ZStack {
-                    NativeMetalHostView()
-                        .ignoresSafeArea()
+                    NativeMetalHostView().ignoresSafeArea()
                     stagePlaceholderOverlay(
-                        badge: "Mode A · CAMetalLayer 直绘就绪",
-                        note: "此包暂未内置 \(game.engineName) 引擎框架，等待对应 .framework 构建完成后即可直接运行。"
+                        badge: "Mode A · CAMetalLayer",
+                        note: "此包暂未内置 \(game.engineName) 引擎框架。"
                     )
                 }
-
             case .cpuRgba8:
                 ZStack {
-                    MetalFrameCanvasView()
-                        .ignoresSafeArea()
+                    MetalFrameCanvasView().ignoresSafeArea()
                     stagePlaceholderOverlay(
-                        badge: "Mode B · Metal 帧画布就绪",
-                        note: "此包暂未内置 \(game.engineName) 引擎框架，等待对应 .framework 构建完成后即可直接运行。"
+                        badge: "Mode B · Metal 帧画布",
+                        note: "此包暂未内置 \(game.engineName) 引擎框架。"
                     )
                 }
-
             case .unknown, .webview:
                 stagePlaceholderOverlay(
                     badge: "未识别引擎",
@@ -848,9 +635,6 @@ struct PlayerContainerView: View {
     }
     #endif
 
-    /// `krkr2.framework` natively mounts `data.xp3` when no loose `startup.tjs` is present.
-    /// If an earlier dev build wrote LilaSGal's auto-generated stub next to `data.xp3`,
-    /// remove only our own stub so the engine boots `data.xp3` directly.
     private func cleanStaleLilaSStartupStubIfNeeded(at rootURL: URL) {
         let fm = FileManager.default
         let dataXp3 = rootURL.appendingPathComponent("data.xp3")
@@ -920,6 +704,7 @@ struct PlayerContainerView: View {
                         }
                     }
                     Toggle("铺满全屏（裁切留边）", isOn: $aspectFillMode)
+                    Toggle("游玩时防止自动锁屏", isOn: $keepScreenAwake)
                 }
 
                 if !shinkiSession.coreMenuItems.isEmpty {
@@ -962,9 +747,12 @@ struct PlayerContainerView: View {
                     }
                 }
 
-                Section("悬浮球") { FloatingMenuPreferences() }
+                Section("悬浮球") {
+                    FloatingMenuPreferences()
+                }
 
                 Section("手势说明") {
+                    LabeledContent("悬浮球轻点 / 长按", value: "快捷条 / 完整控制")
                     LabeledContent("单指轻点 / 滑动", value: "左键点击 / 推进剧情 / 拖拽")
                     LabeledContent("双指轻点", value: "右键菜单")
                     LabeledContent("双指上下滑", value: "鼠标滚轮 / 查看历史记录")

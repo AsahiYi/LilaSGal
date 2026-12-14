@@ -1142,6 +1142,13 @@ final class ShinkiEngineSession: ObservableObject {
         }
     }
 
+    func sendKey(physicalKey: String, pressed: Bool) {
+        sendInputEvent(physicalKey: physicalKey) { ev in
+            ev.kind = UInt32(ShinkiEmuINPUT_KEY)
+            ev.pressed = pressed ? 1 : 0
+        }
+    }
+
     func invokeMenuControl(_ control: UInt32) {
         stateLock.lock()
         let api = self.api
@@ -1402,7 +1409,10 @@ final class ShinkiEngineSession: ObservableObject {
         }
     }
 
-    private func sendInputEvent(_ configure: @escaping (inout ShinkiEmuInputEvent) -> Void) {
+    private func sendInputEvent(
+        physicalKey: String? = nil,
+        _ configure: @escaping (inout ShinkiEmuInputEvent) -> Void
+    ) {
         engineQueue.async { [weak self] in
             guard let self else { return }
             self.apiCallLock.lock()
@@ -1422,7 +1432,20 @@ final class ShinkiEngineSession: ObservableObject {
             ev.window = winState
             configure(&ev)
             var err = ShinkiEmuError()
-            let status = inputFn(handle, &ev, 1, &err)
+            let status: ShinkiEmuStatus
+            if let physicalKey {
+                status = physicalKey.utf8CString.withUnsafeBufferPointer { buf in
+                    if let base = buf.baseAddress, buf.count > 1 {
+                        ev.physical_key = ShinkiEmuBytes(
+                            data: UnsafeRawPointer(base).assumingMemoryBound(to: UInt8.self),
+                            len: buf.count - 1
+                        )
+                    }
+                    return inputFn(handle, &ev, 1, &err)
+                }
+            } else {
+                status = inputFn(handle, &ev, 1, &err)
+            }
             if status != ShinkiEmuOK {
                 var shouldLog = false
                 self.stateLock.lock()

@@ -1,0 +1,501 @@
+import SwiftUI
+import UIKit
+
+// MARK: - 1. Supported Engines Subpage (Names Only, Clean Directory)
+
+struct SupportedEnginesView: View {
+    private let engineNames: [String] = EngineRegistry.allDescriptors.map(\.displayName) + ["TyranoScript"]
+
+    var body: some View {
+        ZStack {
+            AmbientBackdropView(accentColor: LilaSTheme.lilac)
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 0) {
+                    ForEach(Array(engineNames.enumerated()), id: \.offset) { idx, name in
+                        if idx > 0 {
+                            Divider().opacity(0.26).padding(.leading, 16)
+                        }
+                        HStack {
+                            Text(name)
+                                .font(.system(size: 15, weight: .medium, design: .rounded))
+                                .foregroundStyle(.primary)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
+                    }
+                }
+                .lilasGlassCard(cornerRadius: 24)
+                .padding(.horizontal, 18)
+                .padding(.top, 12)
+                .padding(.bottom, 32)
+            }
+            .lilasSoftScrollEdges()
+        }
+        .navigationTitle("游戏引擎")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - 2. Brand Launch Animation Subpage (3 Skins 1-to-1 Mapped to Appearance Modes)
+
+struct BrandIntroSettingsView: View {
+    @AppStorage("lilas.appearanceMode") private var appearanceRaw: String = AppearanceMode.system.rawValue
+    @State private var previewSkin: BrandIntroSkin?
+
+    private var currentAppearance: AppearanceMode {
+        AppearanceMode(rawValue: appearanceRaw) ?? .system
+    }
+
+    private let orderedSkins: [BrandIntroSkin] = [.lightSolidHD, .lightOutlineHD, .darkHD]
+
+    var body: some View {
+        ZStack {
+            AmbientBackdropView(accentColor: LilaSTheme.lilac)
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 18) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("外观模式与开屏动画一一对应")
+                                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                            Text("切换浅色 / 黑色 / 跟随系统时，冷启动自动呈现对应厂牌动画；点右侧可随时全屏预览。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 4)
+
+                        VStack(spacing: 14) {
+                            ForEach(orderedSkins) { skin in
+                                skinPreviewRow(skin)
+                            }
+                        }
+                        .padding(14)
+                        .lilasGlassCard(cornerRadius: 24)
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 12)
+                .padding(.bottom, 32)
+            }
+            .lilasSoftScrollEdges()
+        }
+        .navigationTitle("LilaS 厂牌动画")
+        .navigationBarTitleDisplayMode(.inline)
+        .fullScreenCover(item: $previewSkin) { skin in
+            LilaSBrandIntroView(skin: skin) {
+                previewSkin = nil
+            }
+        }
+    }
+
+    private func skinPreviewRow(_ skin: BrandIntroSkin) -> some View {
+        let isActive = (BrandIntroSkin.forAppearance(currentAppearance) == skin)
+        return HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(skin.isLight ? Color.white : Color.black)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(
+                        isActive ? LilaSTheme.lilac : (skin.isLight ? Color.black.opacity(0.12) : Color.white.opacity(0.18)),
+                        lineWidth: isActive ? 1.8 : 0.8
+                    )
+                Text("LilaS")
+                    .font(.system(size: 13, weight: skin == .lightOutlineHD ? .light : .semibold, design: .serif))
+                    .italic()
+                    .foregroundStyle(
+                        skin == .darkHD
+                            ? Color.white
+                            : (skin == .lightOutlineHD ? LilaSTheme.lilac : Color(white: 0.22))
+                    )
+            }
+            .frame(width: 62, height: 44)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(skin.title)
+                        .font(.subheadline.weight(.semibold))
+                    if isActive {
+                        Text("当前")
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(LilaSTheme.lilac, in: Capsule())
+                    }
+                }
+                Text(skin.subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+
+            Spacer(minLength: 8)
+
+            Button {
+                LilaSHaptics.light()
+                previewSkin = skin
+            } label: {
+                Label("预览", systemImage: "play.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(LilaSTheme.lilac, in: Capsule())
+            }
+            .buttonStyle(ScalePressButtonStyle(pressedScale: 0.94))
+        }
+    }
+}
+
+// MARK: - 3. Floating Ball Subpage
+
+struct FloatingBallSettingsView: View {
+    var body: some View {
+        ZStack {
+            AmbientBackdropView(accentColor: LilaSTheme.lilac)
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("轻点悬浮球呼出便捷操作栏，长按进入完整控制菜单，按住拖动可自由停靠。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
+
+                    FloatingMenuPreferences()
+                        .padding(16)
+                        .lilasGlassCard(cornerRadius: 24)
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 12)
+                .padding(.bottom, 32)
+            }
+            .lilasSoftScrollEdges()
+        }
+        .navigationTitle("游戏悬浮球")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - 4. Storage & Cache Management Subpage (App Store Essential)
+
+private struct StorageBreakdown {
+    var gamesBytes: Int64 = 0
+    var savesBytes: Int64 = 0
+    var cacheBytes: Int64 = 0
+    var logsBytes: Int64 = 0
+
+    var totalBytes: Int64 { gamesBytes + savesBytes + cacheBytes + logsBytes }
+}
+
+struct StorageManagementView: View {
+    @ObservedObject var store: GameLibraryStore
+    @State private var breakdown = StorageBreakdown()
+    @State private var isLoading = true
+    @State private var showClearCacheConfirm = false
+    @State private var clearedBanner: String?
+
+    var body: some View {
+        ZStack {
+            AmbientBackdropView(accentColor: LilaSTheme.lilac)
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 18) {
+                    VStack(spacing: 12) {
+                        storageRow("本地导入游戏", bytes: breakdown.gamesBytes, icon: "opticaldisc")
+                        Divider().opacity(0.24)
+                        storageRow("存档备份快照", bytes: breakdown.savesBytes, icon: "externaldrive.fill")
+                        Divider().opacity(0.24)
+                        storageRow("引擎与封面缓存", bytes: breakdown.cacheBytes, icon: "tray.full")
+                        Divider().opacity(0.24)
+                        storageRow("启动诊断日志", bytes: breakdown.logsBytes, icon: "doc.text")
+                        Divider().opacity(0.32)
+                        HStack {
+                            Text("总计占用")
+                                .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            if isLoading {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text(formatBytes(breakdown.totalBytes))
+                                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(LilaSTheme.lilac)
+                            }
+                        }
+                    }
+                    .padding(16)
+                    .lilasGlassCard(cornerRadius: 24)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        Button(role: .destructive) {
+                            showClearCacheConfirm = true
+                        } label: {
+                            HStack {
+                                Image(systemName: "trash")
+                                Text("清理引擎缓存与诊断日志")
+                                Spacer()
+                                Text(formatBytes(breakdown.cacheBytes + breakdown.logsBytes))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            .font(.subheadline.weight(.medium))
+                            .padding(.vertical, 4)
+                        }
+                        .disabled(isLoading || (breakdown.cacheBytes + breakdown.logsBytes == 0))
+
+                        Text("仅清理临时预处理缓存与诊断日志，绝不删除你的游戏文件或存档备份。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        if let clearedBanner {
+                            Text(clearedBanner)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.green)
+                        }
+                    }
+                    .padding(16)
+                    .lilasGlassCard(cornerRadius: 24)
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 12)
+                .padding(.bottom, 32)
+            }
+            .lilasSoftScrollEdges()
+        }
+        .navigationTitle("存储与缓存")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await refreshBreakdown() }
+        .confirmationDialog("确认清理缓存？", isPresented: $showClearCacheConfirm, titleVisibility: .visible) {
+            Button("清理缓存与日志", role: .destructive) {
+                Task { await clearCaches() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("不会影响已导入的游戏文件和存档快照；部分引擎下次启动时会自动重建缓存。")
+        }
+    }
+
+    private func storageRow(_ title: String, bytes: Int64, icon: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.subheadline)
+                .foregroundStyle(LilaSTheme.lilac)
+                .frame(width: 22)
+            Text(title)
+                .font(.subheadline)
+            Spacer()
+            Text(isLoading ? "计算中…" : formatBytes(bytes))
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func formatBytes(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    private func refreshBreakdown() async {
+        isLoading = true
+        let gamesDir = store.documentsGamesDir
+        let savesDir = store.saveBackupsRootDir
+        let logURL = LaunchDiagnostics.lastLaunchLogURL
+        let cachesRoot = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+
+        let result = await Task.detached(priority: .utility) { () -> StorageBreakdown in
+            var stats = StorageBreakdown()
+            stats.gamesBytes = Self.sizeOfDirectory(gamesDir)
+            stats.savesBytes = Self.sizeOfDirectory(savesDir)
+            if let cachesRoot {
+                stats.cacheBytes = Self.sizeOfDirectory(cachesRoot.appendingPathComponent("AriaS", isDirectory: true))
+            }
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: logURL.path),
+               let fileSize = attrs[.size] as? NSNumber {
+                stats.logsBytes = fileSize.int64Value
+            }
+            return stats
+        }.value
+
+        breakdown = result
+        isLoading = false
+    }
+
+    private func clearCaches() async {
+        let logURL = LaunchDiagnostics.lastLaunchLogURL
+        let cachesRoot = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+        await Task.detached(priority: .userInitiated) {
+            let fm = FileManager.default
+            if let ariaCache = cachesRoot?.appendingPathComponent("AriaS", isDirectory: true),
+               fm.fileExists(atPath: ariaCache.path) {
+                try? fm.removeItem(at: ariaCache)
+            }
+            if fm.fileExists(atPath: logURL.path) {
+                try? fm.removeItem(at: logURL)
+            }
+        }.value
+        LilaSHaptics.light()
+        clearedBanner = "缓存与诊断日志已清理"
+        await refreshBreakdown()
+    }
+
+    nonisolated private static func sizeOfDirectory(_ url: URL) -> Int64 {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path),
+              let enumerator = fm.enumerator(
+                at: url,
+                includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+                options: [.skipsHiddenFiles]
+              ) else {
+            return 0
+        }
+        var total: Int64 = 0
+        for case let item as URL in enumerator {
+            guard let vals = try? item.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  vals.isRegularFile == true,
+                  let sz = vals.fileSize else { continue }
+            total += Int64(sz)
+        }
+        return total
+    }
+}
+
+// MARK: - 5. Privacy & Compliance Notice Subpage (App Store Guideline 4.2 / 5.1)
+
+struct PrivacyComplianceView: View {
+    var body: some View {
+        ZStack {
+            AmbientBackdropView(accentColor: LilaSTheme.lilac)
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 16) {
+                    sectionBlock(
+                        title: "纯本地离线运行 · 零数据收集",
+                        body: "AriaS by LilaS 不注册账号、不接入第三方广告或统计追踪 SDK，也不会上传你的游戏文件、存档、阅读进度或个人设备信息。所有游戏目录、存档快照和字体均仅保存在你的设备本地。"
+                    )
+                    sectionBlock(
+                        title: "联网行为说明",
+                        body: "除你在游戏详情页主动点击「在线匹配封面」时会按游戏标题向公开元数据库发起单次查询外，应用不会在后台主动联网。你随时可以仅使用本地封面。"
+                    )
+                    sectionBlock(
+                        title: "版权与内容免责声明",
+                        body: "AriaS by LilaS 是一款跨引擎视觉小说本地播放器，应用本身不内置、不提供、也不分发任何游戏作品、脚本、美术或音频版权内容。请仅导入并游玩你合法持有正版授权的个人备份副本。"
+                    )
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 12)
+                .padding(.bottom, 32)
+            }
+            .lilasSoftScrollEdges()
+        }
+        .navigationTitle("隐私与免责声明")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func sectionBlock(title: String, body: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+            Text(body)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .lineSpacing(4)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .lilasGlassCard(cornerRadius: 22)
+    }
+}
+
+// MARK: - 6. Open-Source & Authorized Engine Licenses Subpage
+
+struct OpenSourceLicensesView: View {
+    private let engines = EngineRegistry.allDescriptors
+
+    var body: some View {
+        ZStack {
+            AmbientBackdropView(accentColor: LilaSTheme.lilac)
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 0) {
+                    ForEach(Array(engines.enumerated()), id: \.element.id) { idx, engine in
+                        if idx > 0 {
+                            Divider().opacity(0.24).padding(.leading, 16)
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(engine.displayName)
+                                .font(.subheadline.weight(.semibold))
+                            Text(engine.licenseSummary)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                    }
+                    Divider().opacity(0.24).padding(.leading, 16)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Noto Sans CJK (Embedded Fallback Font)")
+                            .font(.subheadline.weight(.semibold))
+                        Text("SIL Open Font License 1.1 (OFL-1.1)")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                }
+                .lilasGlassCard(cornerRadius: 24)
+                .padding(.horizontal, 18)
+                .padding(.top, 12)
+                .padding(.bottom, 32)
+            }
+            .lilasSoftScrollEdges()
+        }
+        .navigationTitle("开源许可与授权")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - 7. Gestures Guide Subpage
+
+struct GesturesGuideView: View {
+    private let rows: [(icon: String, title: String, desc: String)] = [
+        ("hand.tap.fill", "单指轻点 / 滑动", "左键点击、推进剧情或拖动游戏内滑块"),
+        ("hand.point.up.left.fill", "双指轻点", "触发游戏右键菜单 / 取消"),
+        ("arrow.up.and.down", "双指上下滑动", "模拟鼠标滚轮，用于查看历史对话"),
+        ("ellipsis.circle.fill", "悬浮球轻点", "就地展开 Liquid Glass 快捷操作栏"),
+        ("hand.tap", "悬浮球长按 / 三指轻点", "呼出完整游玩控制面板"),
+    ]
+
+    var body: some View {
+        ZStack {
+            AmbientBackdropView(accentColor: LilaSTheme.lilac)
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 0) {
+                    ForEach(Array(rows.enumerated()), id: \.offset) { idx, row in
+                        if idx > 0 {
+                            Divider().opacity(0.24).padding(.leading, 52)
+                        }
+                        HStack(spacing: 12) {
+                            Image(systemName: row.icon)
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(LilaSTheme.lilac)
+                                .frame(width: 28)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(row.title)
+                                    .font(.subheadline.weight(.semibold))
+                                Text(row.desc)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 13)
+                    }
+                }
+                .lilasGlassCard(cornerRadius: 24)
+                .padding(.horizontal, 18)
+                .padding(.top, 12)
+                .padding(.bottom, 32)
+            }
+            .lilasSoftScrollEdges()
+        }
+        .navigationTitle("手势与操控指南")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}

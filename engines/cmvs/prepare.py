@@ -121,3 +121,34 @@ patch(core+"host/platform.rs", "                let bytes = assets.read(&name)?;
                     }
                     other => other?,
                 };""")
+
+# [AGT-Neon 2026-12-14] Mobile CMVS packages (such as amatsutsumi-mobile.zip) omit PC key.cfg.
+# KeyBindingPolicy::Optional previously fell back to all-zero KeyBindings::default(), leaving
+# left-click (Action 0), right-click (Action 1), wheel backlog, and movie skip completely unbound.
+# Fall back to standard CMVS key.cfg bindings when key.cfg is absent under optional policy.
+patch(core+"host/input.rs",
+      "Err(error) if !required && error.is_not_found() => return Ok(Self::default()),",
+      """Err(error) if !required && error.is_not_found() => {
+                return Ok(Self([
+                    [1, 12, 22, 0, 0],  // 01: Confirm / Left-Click / Enter / Skip Movie
+                    [3, 13, 25, 0, 0],  // 02: Cancel / Right-Click / Esc
+                    [33, 8, 0, 0, 0],   // 03: Up
+                    [34, 9, 0, 0, 0],   // 04: Down
+                    [35, 10, 0, 0, 0],  // 05: Left
+                    [36, 11, 0, 0, 0],  // 06: Right
+                    [3, 26, 0, 0, 0],   // 07: Hide UI (Right / Space)
+                    [23, 0, 0, 0, 0],   // 08: Shift
+                    [24, 0, 0, 0, 0],   // 09: Ctrl Skip
+                    [0; 5],             // 10
+                    [4, 27, 0, 0, 0],   // 11: Backlog (Wheel Up / PgUp)
+                    [0; 5], [0; 5], [0; 5],
+                    [0, 25, 0, 0, 0],   // 15: Esc Menu
+                    [4, 27, 0, 0, 0],   // 16: Scroll Up
+                    [5, 28, 0, 0, 0],   // 17: Scroll Down
+                    [0; 5], [0; 5], [0; 5],
+                    [5, 0, 0, 0, 0],    // 21: Wheel Down Advance
+                    [30, 0, 0, 0, 0],   // 22
+                    [4, 33, 0, 0, 0],   // 23: Prev
+                    [5, 34, 0, 0, 0],   // 24: Next
+                ]));
+            }""")

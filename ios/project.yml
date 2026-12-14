@@ -8,9 +8,10 @@ options:
 
 settings:
   base:
-    # [Codex 2026-12-14] 原 0.2.12 (23)，移动版资源兼容和界面更新。
-    MARKETING_VERSION: "0.2.13"
-    CURRENT_PROJECT_VERSION: "24"
+    # [AGT-Neon 2026-12-14] 0.2.14 (25): LilaS 3-skin Metal brand intro, KrKr2 TextRender fix,
+    # CMVS default keybindings fix, Liquid Glass floating quick menu & upgraded Settings.
+    MARKETING_VERSION: "0.2.14"
+    CURRENT_PROJECT_VERSION: "25"
     # [Codex 2026-12-14] 原 0.2.11 (22)，新增 CMVS。
     # [Codex 2026-12-13] 原 0.2.10 (21)，修复退出与启动显示，更新盘面。
     # [Codex 2026-12-13] 新版 CD 首页。原 MARKETING_VERSION 为 "0.2.9"，CURRENT_PROJECT_VERSION 为 "20"。

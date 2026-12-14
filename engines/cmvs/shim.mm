@@ -259,8 +259,10 @@ int input(void *ptr, const ShinkiEmuInputEvent *events, size_t count, Error *) {
             i.down = true;
         } else if (ev.kind == ShinkiEmuINPUT_KEY) {
             NSString *key = stringOf(ev.physical_key);
-            i.key = [@{@"Enter":@13,@"Escape":@27,@"Space":@32,@"ControlLeft":@17,
-                      @"ArrowLeft":@37,@"ArrowRight":@39,@"ArrowUp":@38,@"ArrowDown":@40}[key ?: @""] unsignedIntValue];
+            // [AGT-Neon 2026-12-14] Map physical keys to CMVS CodeInput indices (not Windows VK codes).
+            i.key = [@{@"Enter":@22,@"Escape":@25,@"Space":@26,@"ControlLeft":@24,@"ControlRight":@24,
+                      @"ShiftLeft":@23,@"ShiftRight":@23,@"PageUp":@27,@"PageDown":@28,
+                      @"ArrowUp":@33,@"ArrowDown":@34,@"ArrowLeft":@35,@"ArrowRight":@36}[key ?: @""] unsignedIntValue];
             if (!i.key) continue;
         } else continue;
         if (s.pending.size() >= 512) return ShinkiEmuCAPACITY;

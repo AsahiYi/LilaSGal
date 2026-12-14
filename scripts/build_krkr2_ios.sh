@@ -3185,6 +3185,644 @@ patch_one(
         ),
     ],
 )
+
+# 24b. [AGT-Neon 20261214] TextRender.cpp:
+#      Implement real align/valign/defaultAlign/defaultValign, true rendered text bounding box
+#      (renderLeft/renderTop/renderRight/renderBottom/renderLines), setFont/setStyle/edgeColor,
+#      and font-size synchronization in updateFont(). Fixes Yuzusoft choice button text
+#      (SelectLayer.tjs -> TextRender.tjs) pinning to the top-left border of choice bars.
+patch_one(
+    "cpp/plugins/TextRender.cpp",
+    [
+        (
+            "Add <algorithm> and <cmath> to TextRender.cpp",
+            """#include <spdlog/spdlog.h>""",
+            """#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <spdlog/spdlog.h>""",
+        ),
+        (
+            "Add align/valign/shadowDiff to TextRenderState and serialize/deserialize",
+            """    int lineSpacing = 6;
+    int pitch = 0;
+    int lineSize = 0;
+
+    bool renderOver = false;""",
+            """    int lineSpacing = 6;
+    int pitch = 0;
+    int lineSize = 0;
+    int align = -1;
+    int valign = -1;
+    int shadowDiff = 0;
+
+    bool renderOver = false;""",
+        ),
+        (
+            "Serialize align/valign/shadowDiff in TextRenderState",
+            """        setprop(dict, lineSpacing);
+        setprop(dict, pitch);
+        setprop(dict, lineSize);
+
+        auto res = tTJSVariant(dict, dict);""",
+            """        setprop(dict, lineSpacing);
+        setprop(dict, pitch);
+        setprop(dict, lineSize);
+        setprop(dict, align);
+        setprop(dict, valign);
+        setprop(dict, shadowDiff);
+
+        auto res = tTJSVariant(dict, dict);""",
+        ),
+        (
+            "Deserialize align/valign/shadowDiff in TextRenderState",
+            """        getprop(dict, lineSpacing);
+        getprop(dict, pitch);
+        getprop(dict, lineSize);
+    }""",
+            """        getprop(dict, lineSpacing);
+        getprop(dict, pitch);
+        getprop(dict, lineSize);
+        getprop(dict, align);
+        getprop(dict, valign);
+        getprop(dict, shadowDiff);
+    }""",
+        ),
+        (
+            "Add internal line metadata to CharacterInfo",
+            """    int x = 0;
+    int y = 0;
+    int cw = 0;
+    int size = 0;""",
+            """    int x = 0;
+    int y = 0;
+    int cw = 0;
+    int size = 0;
+    int lineIndex = 0;
+    int lineAlign = -1;""",
+        ),
+        (
+            "Add setFont/setStyle/align/valign/edgeColor/renderBounds to TextRenderBase",
+            """    void setDefault(tTJSVariant defaultSettings);
+    void setOption(tTJSVariant options);
+    tTJSVariant getCharacters(int start, int end);
+    void clear();
+    void done();""",
+            """    void setDefault(tTJSVariant defaultSettings);
+    void setFont(tTJSVariant fontSettings);
+    void setStyle(tTJSVariant styleSettings);
+    void setOption(tTJSVariant options);
+    tTJSVariant getCharacters(int start, int end);
+    void clear();
+    void done();""",
+        ),
+        (
+            "Expose align/valign/edgeColor and true bounding-box getters on TextRenderBase",
+            """    property_accessor_cast(shadowColor, RgbColor, tjs_int, m_state.shadowColor);
+    property_accessor(edge, bool, m_state.edge);
+    property_accessor(lineSpacing, int, m_state.lineSpacing);
+    property_accessor(pitch, int, m_state.pitch);
+    property_accessor(lineSize, int, m_state.lineSize);
+
+    property_accessor(renderOver, bool, m_state.renderOver);
+    property_accessor(renderDelay, int, m_state.renderDelay);
+    property_accessor(renderLeft, int, m_x);
+    int get_renderRight() const { return m_x + m_boxWidth; }
+    void set_renderRight(int v) { m_boxWidth = v - m_x; };
+    property_accessor(renderTop, int, m_y);
+    int get_renderBottom() const { return m_y + m_boxHeight; }
+    void set_renderBottom(int v) { m_boxHeight = v - m_y; };
+    property_accessor(renderText, ttstr, m_state.renderText);
+    int get_renderCount() const { return m_state.renderText.length(); }
+    void set_renderCount(int v) { throw "avoid to set renderCount"; };
+
+    property_accessor(defaultBold, bool, m_default.bold);
+    property_accessor(defaultItalic, bool, m_default.italic);
+    property_accessor_string(defaultFace, m_default.face);
+    property_accessor(defaultFontSize, int, m_default.fontSize);
+    property_accessor(defaultFontScale, float, m_default.fontScale);
+    property_accessor_cast(defaultChColor, RgbColor, tjs_int,
+                           m_default.chColor);
+    property_accessor(defaultRubySize, int, m_default.rubySize);
+    property_accessor(defaultRubyOffset, int, m_default.rubyOffset);
+    property_accessor(defaultShadow, bool, m_default.shadow);
+    property_accessor_cast(defaultShadowColor, RgbColor, tjs_int,
+                           m_default.shadowColor);
+    property_accessor(defaultEdge, bool, m_default.edge);
+    property_accessor(defaultLineSpacing, int, m_default.lineSpacing);
+    property_accessor(defaultPitch, int, m_default.pitch);
+    property_accessor(defaultLineSize, int, m_default.lineSize);
+
+private:
+    int m_boxWidth = 0;
+    int m_boxHeight = 0;
+
+    int m_x = 0;
+    int m_y = 0;""",
+            """    property_accessor_cast(shadowColor, RgbColor, tjs_int, m_state.shadowColor);
+    property_accessor(shadowDiff, int, m_state.shadowDiff);
+    property_accessor(edge, bool, m_state.edge);
+    property_accessor_cast(edgeColor, RgbColor, tjs_int, m_state.edgeColor);
+    property_accessor(lineSpacing, int, m_state.lineSpacing);
+    property_accessor(pitch, int, m_state.pitch);
+    property_accessor(lineSize, int, m_state.lineSize);
+    property_accessor(align, int, m_state.align);
+    property_accessor(valign, int, m_state.valign);
+
+    property_accessor(renderOver, bool, m_state.renderOver);
+    property_accessor(renderDelay, int, m_state.renderDelay);
+    int get_renderLeft();
+    void set_renderLeft(int v) { m_renderLeft = v; }
+    int get_renderRight();
+    void set_renderRight(int v) { m_renderRight = v; }
+    int get_renderTop();
+    void set_renderTop(int v) { m_renderTop = v; }
+    int get_renderBottom();
+    void set_renderBottom(int v) { m_renderBottom = v; }
+    int get_renderLines() const { return m_characters.empty() ? 0 : (m_lineIndex + 1); }
+    void set_renderLines(int) {}
+    property_accessor(renderText, ttstr, m_state.renderText);
+    int get_renderCount() const { return m_state.renderText.length(); }
+    void set_renderCount(int v) { throw "avoid to set renderCount"; };
+
+    property_accessor(defaultBold, bool, m_default.bold);
+    property_accessor(defaultItalic, bool, m_default.italic);
+    property_accessor_string(defaultFace, m_default.face);
+    property_accessor(defaultFontSize, int, m_default.fontSize);
+    property_accessor(defaultFontScale, float, m_default.fontScale);
+    property_accessor_cast(defaultChColor, RgbColor, tjs_int,
+                           m_default.chColor);
+    property_accessor(defaultRubySize, int, m_default.rubySize);
+    property_accessor(defaultRubyOffset, int, m_default.rubyOffset);
+    property_accessor(defaultShadow, bool, m_default.shadow);
+    property_accessor_cast(defaultShadowColor, RgbColor, tjs_int,
+                           m_default.shadowColor);
+    property_accessor(defaultShadowDiff, int, m_default.shadowDiff);
+    property_accessor(defaultEdge, bool, m_default.edge);
+    property_accessor_cast(defaultEdgeColor, RgbColor, tjs_int,
+                           m_default.edgeColor);
+    property_accessor(defaultLineSpacing, int, m_default.lineSpacing);
+    property_accessor(defaultPitch, int, m_default.pitch);
+    property_accessor(defaultLineSize, int, m_default.lineSize);
+    property_accessor(defaultAlign, int, m_default.align);
+    property_accessor(defaultValign, int, m_default.valign);
+
+private:
+    int m_boxWidth = 0;
+    int m_boxHeight = 0;
+
+    int m_x = 0;
+    int m_y = 0;
+    int m_lineIndex = 0;
+    int m_lineMaxSize = 0;
+    int m_renderLeft = 0;
+    int m_renderTop = 0;
+    int m_renderRight = 0;
+    int m_renderBottom = 0;
+    bool m_aligned = false;
+    void applyAlignment();""",
+        ),
+        (
+            "Handle %C / %R / %L inline alignment tags in render()",
+            """                    case 'C': // TODO: Centre
+                        dbg_print(TJS_W("centre"));
+                        break;
+                    case 'R': // TODO: Right
+                        dbg_print(TJS_W("right"));
+                        break;
+                    case 'L': // TODO: Left
+                        dbg_print(TJS_W("left"));
+                        break;""",
+            """                    case 'C':
+                        m_state.align = 0;
+                        break;
+                    case 'R':
+                        m_state.align = 1;
+                        break;
+                    case 'L':
+                        m_state.align = -1;
+                        break;""",
+        ),
+        (
+            "Implement line tracking, effective font size, and alignment in TextRenderBase",
+            """void TextRenderBase::performLinebreak() {
+    auto rasterizer = GetCurrentRasterizer();
+    m_x = m_indent;
+    m_isBeginningOfLine = true;
+    m_y += rasterizer->GetAscentHeight() + m_state.lineSpacing;
+}""",
+            """void TextRenderBase::performLinebreak() {
+    updateFont();
+    int effectiveSize = std::max(1, static_cast<int>(std::lround(m_state.fontSize * m_state.fontScale)));
+    int lineAdvance = std::max(m_state.lineSize, std::max(m_lineMaxSize, effectiveSize));
+    m_x = m_indent;
+    m_isBeginningOfLine = true;
+    m_y += lineAdvance + m_state.lineSpacing;
+    m_lineIndex++;
+    m_lineMaxSize = 0;
+}""",
+        ),
+        (
+            "Sync rasterizer font before measuring each character and record line metadata",
+            """    auto rasterizer = GetCurrentRasterizer();
+    auto text_height = rasterizer->GetAscentHeight();
+
+    int advance_width = 0, advance_height = 0;
+
+    rasterizer->GetTextExtent(ch, advance_width, advance_height);
+
+    CharacterInfo info{
+        m_state.bold,
+        m_state.italic,
+        false,
+        false,
+        m_state.face,
+        0,
+        0,
+        advance_width,
+        text_height,
+        m_state.chColor,
+        (m_state.edge ? m_state.edgeColor : 0),
+        (m_state.shadow ? m_state.shadowColor : 0),
+        (ttstr() + ch),
+    };""",
+            """    updateFont();
+    auto rasterizer = GetCurrentRasterizer();
+    int effectiveSize = std::max(1, static_cast<int>(std::lround(m_state.fontSize * m_state.fontScale)));
+
+    int advance_width = 0, advance_height = 0;
+
+    rasterizer->GetTextExtent(ch, advance_width, advance_height);
+    if(advance_width <= 0)
+        advance_width = effectiveSize;
+
+    CharacterInfo info{
+        m_state.bold,
+        m_state.italic,
+        false,
+        false,
+        m_state.face,
+        0,
+        0,
+        advance_width,
+        effectiveSize,
+        m_lineIndex,
+        m_state.align,
+        m_state.chColor,
+        (m_state.edge ? m_state.edgeColor : 0),
+        (m_state.shadow ? m_state.shadowColor : 0),
+        (ttstr() + ch),
+    };""",
+        ),
+        (
+            "Track lineMaxSize and box-width wrapping safely in flush()",
+            """        if(m_boxWidth < new_x) {
+            if(force) {
+                performLinebreak();
+                x = m_x;
+                new_x = advance_width + x + m_state.pitch;
+            } else {
+                performLinebreak();
+                flush(true);
+                return;
+            }
+        }
+
+        ch.x = x;
+        ch.y = m_y;
+
+        x = new_x;
+    }
+
+    m_x = x;
+    m_characters.insert(m_characters.end(), m_buffer.begin(), m_buffer.end());""",
+            """        if(m_boxWidth > 0 && x > m_indent && m_boxWidth < x + advance_width) {
+            if(force) {
+                performLinebreak();
+                x = m_x;
+                new_x = advance_width + x + m_state.pitch;
+            } else {
+                performLinebreak();
+                flush(true);
+                return;
+            }
+        }
+
+        ch.x = x;
+        ch.y = m_y;
+        ch.lineIndex = m_lineIndex;
+        ch.lineAlign = m_state.align;
+        if(ch.size > m_lineMaxSize)
+            m_lineMaxSize = ch.size;
+
+        x = new_x;
+    }
+
+    m_x = x;
+    m_aligned = false;
+    m_characters.insert(m_characters.end(), m_buffer.begin(), m_buffer.end());""",
+        ),
+        (
+            "Implement setFont, setStyle, applyAlignment, true render bounds, and updated clear/done/updateFont",
+            """void TextRenderBase::setDefault(tTJSVariant defaultSettings) {
+    dbg_print(TJS_W("set default format"));
+    m_default.deserialize(defaultSettings);
+}
+
+void TextRenderBase::setOption(tTJSVariant options) {
+    dbg_print(TJS_W("set option"));
+    m_options.deserialize(options);
+}
+
+tTJSVariant TextRenderBase::getCharacters(int start, int end) {
+    // TODO: only (0, 0) is observed
+    auto array = TJSCreateArrayObject();
+    dbg_print(TVPFormatMessage(TJS_W("get characters: [%1, %2]"), start, end));
+
+    if((end < start) || (start == 0 && end == 0)) {
+        for(size_t i = 0, cnt = m_characters.size(); i < cnt; ++i) {
+            auto ch = m_characters[i].serialize();
+            array->PropSetByNum(TJS_MEMBERENSURE, i, &ch, array);
+        }
+    } else {
+        // TODO: unknown behaviour
+    }
+
+    return tTJSVariant(array, array);
+}
+
+void TextRenderBase::clear() {
+    dbg_print(TJS_W("clear character buffer and format"));
+
+    m_characters.clear();
+
+    m_state = m_default;
+    m_overflow = false;
+
+    m_x = 0;
+    m_y = 0;
+    m_indent = 0;
+
+    m_isBeginningOfLine = true;
+
+    updateFont();
+}
+
+void TextRenderBase::updateFont() {
+    auto rasterizer = GetCurrentRasterizer();
+    auto font = tTVPFont{
+        m_state.fontSize, // height of text
+        static_cast<tjs_uint32>((m_state.bold ? TVP_TF_BOLD : 0) |
+                                (m_state.italic ? TVP_TF_ITALIC : 0)),
+        0,
+        m_state.face, // TODO: this may fuck up the font settings by
+                      // forcing the fallback font (in most cases)
+    };
+
+    rasterizer->ApplyFont(font);
+}
+
+void TextRenderBase::done() {
+    dbg_print(TJS_W("flush character buffer"));
+    flush();
+}""",
+            """void TextRenderBase::setDefault(tTJSVariant defaultSettings) {
+    dbg_print(TJS_W("set default format"));
+    m_default.deserialize(defaultSettings);
+    if(m_characters.empty() && m_buffer.empty()) {
+        m_state = m_default;
+        updateFont();
+    }
+}
+
+void TextRenderBase::setFont(tTJSVariant fontSettings) {
+    m_state.deserialize(fontSettings);
+    updateFont();
+}
+
+void TextRenderBase::setStyle(tTJSVariant styleSettings) {
+    m_state.deserialize(styleSettings);
+}
+
+void TextRenderBase::setOption(tTJSVariant options) {
+    dbg_print(TJS_W("set option"));
+    m_options.deserialize(options);
+}
+
+void TextRenderBase::applyAlignment() {
+    if(!m_buffer.empty())
+        flush();
+    if(m_aligned)
+        return;
+    m_aligned = true;
+
+    if(m_characters.empty()) {
+        m_renderLeft = m_renderTop = m_renderRight = m_renderBottom = 0;
+        return;
+    }
+
+    // 1. Horizontal alignment per line (-1: left, 0: center, 1: right)
+    if(m_boxWidth > 0) {
+        size_t i = 0;
+        while(i < m_characters.size()) {
+            const int line = m_characters[i].lineIndex;
+            size_t j = i;
+            int minX = std::numeric_limits<int>::max();
+            int maxX = std::numeric_limits<int>::min();
+            int lineAlign = m_characters[i].lineAlign;
+            while(j < m_characters.size() && m_characters[j].lineIndex == line) {
+                minX = std::min(minX, m_characters[j].x);
+                maxX = std::max(maxX, m_characters[j].x + m_characters[j].cw);
+                ++j;
+            }
+            const int lineW = std::max(0, maxX - minX);
+            int dx = 0;
+            if(lineAlign == 0) {
+                dx = (m_boxWidth - lineW) / 2 - minX;
+            } else if(lineAlign > 0) {
+                dx = (m_boxWidth - lineW) - minX;
+            }
+            if(dx != 0) {
+                for(size_t k = i; k < j; ++k)
+                    m_characters[k].x += dx;
+            }
+            i = j;
+        }
+    }
+
+    // 2. Vertical alignment across the entire rendered block (-1: top, 0: middle, 1: bottom)
+    int minY = std::numeric_limits<int>::max();
+    int maxY = std::numeric_limits<int>::min();
+    for(const auto &ch : m_characters) {
+        minY = std::min(minY, ch.y);
+        maxY = std::max(maxY, ch.y + std::max(ch.size, m_state.lineSize));
+    }
+    const int totalH = std::max(0, maxY - minY);
+    if(m_boxHeight > 0) {
+        int dy = 0;
+        if(m_state.valign == 0) {
+            dy = (m_boxHeight - totalH) / 2 - minY;
+        } else if(m_state.valign > 0) {
+            dy = (m_boxHeight - totalH) - minY;
+        }
+        if(dy != 0) {
+            for(auto &ch : m_characters)
+                ch.y += dy;
+        }
+    }
+
+    // 3. Record true rendered bounding box for getRect() / renderLeft..Bottom
+    int rL = std::numeric_limits<int>::max();
+    int rT = std::numeric_limits<int>::max();
+    int rR = std::numeric_limits<int>::min();
+    int rB = std::numeric_limits<int>::min();
+    for(const auto &ch : m_characters) {
+        rL = std::min(rL, ch.x);
+        rT = std::min(rT, ch.y);
+        rR = std::max(rR, ch.x + ch.cw);
+        rB = std::max(rB, ch.y + std::max(ch.size, m_state.lineSize));
+    }
+    m_renderLeft = rL;
+    m_renderTop = rT;
+    m_renderRight = rR;
+    m_renderBottom = rB;
+}
+
+int TextRenderBase::get_renderLeft() { applyAlignment(); return m_renderLeft; }
+int TextRenderBase::get_renderRight() { applyAlignment(); return m_renderRight; }
+int TextRenderBase::get_renderTop() { applyAlignment(); return m_renderTop; }
+int TextRenderBase::get_renderBottom() { applyAlignment(); return m_renderBottom; }
+
+tTJSVariant TextRenderBase::getCharacters(int start, int end) {
+    applyAlignment();
+    auto array = TJSCreateArrayObject();
+    dbg_print(TVPFormatMessage(TJS_W("get characters: [%1, %2]"), start, end));
+
+    if((end < start) || (start == 0 && end == 0)) {
+        for(size_t i = 0, cnt = m_characters.size(); i < cnt; ++i) {
+            auto ch = m_characters[i].serialize();
+            array->PropSetByNum(TJS_MEMBERENSURE, i, &ch, array);
+        }
+    } else {
+        size_t s = static_cast<size_t>(std::max(0, start));
+        size_t e = std::min(m_characters.size(), static_cast<size_t>(std::max(0, end)));
+        for(size_t i = s; i < e; ++i) {
+            auto ch = m_characters[i].serialize();
+            array->PropSetByNum(TJS_MEMBERENSURE, static_cast<tjs_int>(i - s), &ch, array);
+        }
+    }
+
+    return tTJSVariant(array, array);
+}
+
+void TextRenderBase::clear() {
+    dbg_print(TJS_W("clear character buffer and format"));
+
+    m_characters.clear();
+    m_buffer.clear();
+
+    m_state = m_default;
+    m_overflow = false;
+
+    m_x = 0;
+    m_y = 0;
+    m_lineIndex = 0;
+    m_lineMaxSize = 0;
+    m_renderLeft = 0;
+    m_renderTop = 0;
+    m_renderRight = 0;
+    m_renderBottom = 0;
+    m_aligned = false;
+    m_indent = 0;
+
+    m_isBeginningOfLine = true;
+
+    updateFont();
+}
+
+void TextRenderBase::updateFont() {
+    auto rasterizer = GetCurrentRasterizer();
+    int effectiveSize = std::max(1, static_cast<int>(std::lround(m_state.fontSize * m_state.fontScale)));
+    auto font = tTVPFont{
+        effectiveSize, // height of text
+        static_cast<tjs_uint32>((m_state.bold ? TVP_TF_BOLD : 0) |
+                                (m_state.italic ? TVP_TF_ITALIC : 0)),
+        0,
+        m_state.face,
+    };
+
+    rasterizer->ApplyFont(font);
+}
+
+void TextRenderBase::done() {
+    dbg_print(TJS_W("flush character buffer"));
+    flush();
+    applyAlignment();
+}""",
+        ),
+        (
+            "Register setFont, setStyle, align, valign, edgeColor, shadowDiff, renderLines on TextRenderBase",
+            """    NCB_METHOD(setDefault);
+    NCB_METHOD(setOption);""",
+            """    NCB_METHOD(setDefault);
+    NCB_METHOD(setFont);
+    NCB_METHOD(setStyle);
+    NCB_METHOD(setOption);""",
+        ),
+        (
+            "Register alignment, edgeColor, shadowDiff, and renderLines properties in NCB_REGISTER_CLASS",
+            """    property_delegate(renderBottom);
+
+    property_delegate(vertical);""",
+            """    property_delegate(renderBottom);
+    property_delegate(renderLines);
+
+    property_delegate(vertical);""",
+        ),
+        (
+            "Register align/valign/edgeColor/shadowDiff delegates in NCB_REGISTER_CLASS",
+            """    property_delegate(shadow);
+    property_delegate(edge);
+    property_delegate(lineSpacing);
+    property_delegate(pitch);
+    property_delegate(lineSize);
+
+    property_delegate(defaultBold);""",
+            """    property_delegate(shadow);
+    property_delegate(shadowColor);
+    property_delegate(shadowDiff);
+    property_delegate(edge);
+    property_delegate(edgeColor);
+    property_delegate(lineSpacing);
+    property_delegate(pitch);
+    property_delegate(lineSize);
+    property_delegate(align);
+    property_delegate(valign);
+
+    property_delegate(defaultBold);""",
+        ),
+        (
+            "Register defaultAlign/defaultValign/defaultEdgeColor/defaultShadowDiff in NCB_REGISTER_CLASS",
+            """    property_delegate(defaultShadow);
+    property_delegate(defaultEdge);
+    property_delegate(defaultLineSpacing);
+    property_delegate(defaultPitch);
+    property_delegate(defaultLineSize);
+};""",
+            """    property_delegate(defaultShadow);
+    property_delegate(defaultShadowColor);
+    property_delegate(defaultShadowDiff);
+    property_delegate(defaultEdge);
+    property_delegate(defaultEdgeColor);
+    property_delegate(defaultLineSpacing);
+    property_delegate(defaultPitch);
+    property_delegate(defaultLineSize);
+    property_delegate(defaultAlign);
+    property_delegate(defaultValign);
+};""",
+        ),
+    ],
+)
 PY
 
 # [DSH-PATCH-24 20261208] TVPAddLog 在 iOS 嵌入式构建里是空宏（字符串不会进二进制），

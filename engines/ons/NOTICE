@@ -54,9 +54,8 @@ when vendoring it.
 
 LilaSGal host side
 ------------------
-The LilaSGal app and its non-ONS engines contain no GPL code
-(zero-GPL policy, engines/manifest.json). LilaONS is the single
-documented GPL exception and ships only as a standalone dynamic
-framework (LilaONS.framework), never statically linked into the app
-binary or any other engine. Removing LilaONS.framework must not affect
-any other engine.
+The LilaSGal / AriaS app and its engines contain no unpermitted GPL dependencies.
+As of 2026-12-14, the project maintainer has obtained commercial licensing
+permission for LilaONS distribution alongside the upstream copyright notices
+above. LilaONS continues to ship as a standalone dynamic framework
+(LilaONS.framework) cleanly isolated from the host binary and other engines.

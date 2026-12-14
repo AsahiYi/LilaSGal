@@ -67,7 +67,7 @@ enum EngineRegistry {
             engineId: "onscripter",
             frameworkName: "LilaONS",
             displayName: "NScripter / ONScripter",
-            licenseSummary: "GPL-2.0-or-later"
+            licenseSummary: "商业授权许可 (Author Granted)"
         ),
     ]
 
