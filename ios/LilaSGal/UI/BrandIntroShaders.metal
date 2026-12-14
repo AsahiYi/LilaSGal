@@ -15,6 +15,10 @@ struct BrandIntroUniforms {
     float sweepAlpha;
     float calibrate;
     float hideFirstPetal;
+    float stageAlpha;
+    float _pad0;
+    float _pad1;
+    float _pad2;
 };
 
 vertex BrandIntroVertexOut lilas_intro_vertex(uint vertexID [[vertex_id]]) {
@@ -114,6 +118,8 @@ fragment float4 lilas_intro_fragment(
     float4 finalOut = mix(comp, flCol, clamp(u.calibrate, 0.0, 1.0));
     finalOut.rgb = clamp(finalOut.rgb + sheenCol * sheen * mix(0.32, 0.16, u.lightTheme), 0.0, 1.0);
 
-    // Output premultiplied RGBA for crisp compositing over pure black or pure white backdrop.
-    return float4(finalOut.rgb * finalOut.a, finalOut.a);
+    // Apply exit fade directly in the Metal shader so the GPU drawable reaches true (0,0,0,0)
+    // before UIView teardown — eliminating the 1-frame MTKView dismount flash on iOS.
+    float outAlpha = finalOut.a * clamp(u.stageAlpha, 0.0, 1.0);
+    return float4(finalOut.rgb * outAlpha, outAlpha);
 }

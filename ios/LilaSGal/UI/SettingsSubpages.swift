@@ -4,7 +4,12 @@ import UIKit
 // MARK: - 1. Supported Engines Subpage (Names Only, Clean Directory)
 
 struct SupportedEnginesView: View {
-    private let engineNames: [String] = EngineRegistry.allDescriptors.map(\.displayName) + ["TyranoScript"]
+    private let engineNames: [String] = EngineRegistry.allDescriptors.map(\.displayName) + [
+        "TyranoScript",
+        "RPG Maker MV",
+        "RPG Maker MZ",
+        "WebGAL",
+    ]
 
     var body: some View {
         ZStack {
@@ -37,7 +42,7 @@ struct SupportedEnginesView: View {
     }
 }
 
-// MARK: - 2. Brand Launch Animation Subpage (3 Skins 1-to-1 Mapped to Appearance Modes)
+// MARK: - 2. LilaS Intro Animation Subpage (3 Skins 1-to-1 Mapped to Appearance Modes)
 
 struct BrandIntroSettingsView: View {
     @AppStorage("lilas.appearanceMode") private var appearanceRaw: String = AppearanceMode.system.rawValue
@@ -58,7 +63,7 @@ struct BrandIntroSettingsView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("外观模式与开屏动画一一对应")
                                 .font(.system(size: 14, weight: .semibold, design: .rounded))
-                            Text("切换浅色 / 黑色 / 跟随系统时，冷启动自动呈现对应厂牌动画；点右侧可随时全屏预览。")
+                            Text("切换浅色 / 黑色 / 跟随系统时，启动自动播放对应 LilaS 动画；点击卡片可全屏预览完整版。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -79,71 +84,77 @@ struct BrandIntroSettingsView: View {
             }
             .lilasSoftScrollEdges()
         }
-        .navigationTitle("LilaS 厂牌动画")
+        .navigationTitle("LilaS")
         .navigationBarTitleDisplayMode(.inline)
         .fullScreenCover(item: $previewSkin) { skin in
-            LilaSBrandIntroView(skin: skin) {
+            LilaSBrandIntroView(skin: skin, startDelay: 0.44, holdExtra: 0.55) {
                 previewSkin = nil
             }
+            .presentationBackground(skin.backdropColor)
         }
     }
 
     private func skinPreviewRow(_ skin: BrandIntroSkin) -> some View {
         let isActive = (BrandIntroSkin.forAppearance(currentAppearance) == skin)
-        return HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(skin.isLight ? Color.white : Color.black)
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(
-                        isActive ? LilaSTheme.lilac : (skin.isLight ? Color.black.opacity(0.12) : Color.white.opacity(0.18)),
-                        lineWidth: isActive ? 1.8 : 0.8
-                    )
-                Text("LilaS")
-                    .font(.system(size: 13, weight: skin == .lightOutlineHD ? .light : .semibold, design: .serif))
-                    .italic()
-                    .foregroundStyle(
-                        skin == .darkHD
-                            ? Color.white
-                            : (skin == .lightOutlineHD ? LilaSTheme.lilac : Color(white: 0.22))
-                    )
-            }
-            .frame(width: 62, height: 44)
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(skin.title)
-                        .font(.subheadline.weight(.semibold))
-                    if isActive {
-                        Text("当前")
-                            .font(.system(size: 10, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(LilaSTheme.lilac, in: Capsule())
+        return Button {
+            LilaSHaptics.light()
+            previewSkin = skin
+        } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(skin.isLight ? Color.white : Color.black)
+                    if let artwork = skin.fullArtworkImage {
+                        Image(uiImage: artwork)
+                            .resizable()
+                            .scaledToFit()
+                            .padding(5)
+                    } else {
+                        Text("LilaS")
+                            .font(.system(size: 13, weight: .semibold, design: .serif))
+                            .italic()
+                            .foregroundStyle(skin.isLight ? LilaSTheme.lilac : .white)
                     }
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(
+                            isActive ? LilaSTheme.lilac : (skin.isLight ? Color.black.opacity(0.12) : Color.white.opacity(0.18)),
+                            lineWidth: isActive ? 1.8 : 0.8
+                        )
                 }
-                Text(skin.subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
+                .frame(width: 76, height: 56)
 
-            Spacer(minLength: 8)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(skin.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        if isActive {
+                            Text("当前")
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(LilaSTheme.lilac, in: Capsule())
+                        }
+                    }
+                    Text(skin.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
 
-            Button {
-                LilaSHaptics.light()
-                previewSkin = skin
-            } label: {
-                Label("预览", systemImage: "play.fill")
+                Spacer(minLength: 6)
+
+                Label("完整预览", systemImage: "play.fill")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 11)
                     .padding(.vertical, 7)
                     .background(LilaSTheme.lilac, in: Capsule())
             }
-            .buttonStyle(ScalePressButtonStyle(pressedScale: 0.94))
+            .contentShape(Rectangle())
         }
+        .buttonStyle(ScalePressButtonStyle(pressedScale: 0.97))
     }
 }
 
@@ -155,7 +166,7 @@ struct FloatingBallSettingsView: View {
             AmbientBackdropView(accentColor: LilaSTheme.lilac)
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("轻点悬浮球呼出便捷操作栏，长按进入完整控制菜单，按住拖动可自由停靠。")
+                    Text("轻点悬浮球圆形展开快捷操作，长按进入完整控制菜单，按住拖动可自由停靠。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 4)
@@ -457,7 +468,7 @@ struct GesturesGuideView: View {
         ("hand.tap.fill", "单指轻点 / 滑动", "左键点击、推进剧情或拖动游戏内滑块"),
         ("hand.point.up.left.fill", "双指轻点", "触发游戏右键菜单 / 取消"),
         ("arrow.up.and.down", "双指上下滑动", "模拟鼠标滚轮，用于查看历史对话"),
-        ("ellipsis.circle.fill", "悬浮球轻点", "就地展开 Liquid Glass 快捷操作栏"),
+        ("ellipsis.circle.fill", "悬浮球轻点", "就地圆形展开 Liquid Glass 快捷操作球"),
         ("hand.tap", "悬浮球长按 / 三指轻点", "呼出完整游玩控制面板"),
     ]
 

@@ -225,6 +225,13 @@ struct PlayerContainerView: View {
                     }
                 }
                 adoptKeptSessionIfAvailable()
+                #if targetEnvironment(simulator)
+                if ProcessInfo.processInfo.environment["LILAS_SIM_OPEN_QUICK_MENU"] == "1" {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
+                        showQuickMenu = true
+                    }
+                }
+                #endif
             }
             .onDisappear {
                 UIApplication.shared.isIdleTimerDisabled = false
@@ -752,7 +759,7 @@ struct PlayerContainerView: View {
                 }
 
                 Section("手势说明") {
-                    LabeledContent("悬浮球轻点 / 长按", value: "快捷条 / 完整控制")
+                    LabeledContent("悬浮球轻点 / 长按", value: "圆形快捷球 / 完整控制")
                     LabeledContent("单指轻点 / 滑动", value: "左键点击 / 推进剧情 / 拖拽")
                     LabeledContent("双指轻点", value: "右键菜单")
                     LabeledContent("双指上下滑", value: "鼠标滚轮 / 查看历史记录")

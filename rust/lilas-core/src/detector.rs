@@ -116,12 +116,16 @@ fn engine_meta(id: &str) -> EngineMeta {
         // "fvp" => EngineMeta { id: "fvp", name: "FVP (Favorite)", mode: RenderMode::NativeView, stage: 1 },
         "fvp" => EngineMeta { id: "fvp", name: "FVP (Favorite)", mode: RenderMode::CpuRgba8, stage: 1 },
         "tyrano" => EngineMeta { id: "tyrano", name: "TyranoScript", mode: RenderMode::WebView, stage: 1 },
+        "rpgmv" => EngineMeta { id: "rpgmv", name: "RPG Maker MV", mode: RenderMode::WebView, stage: 1 },
+        "rpgmz" => EngineMeta { id: "rpgmz", name: "RPG Maker MZ", mode: RenderMode::WebView, stage: 1 },
+        "webgal" => EngineMeta { id: "webgal", name: "WebGAL", mode: RenderMode::WebView, stage: 1 },
         "krkr" => EngineMeta { id: "krkr", name: "KiriKiri 2 / Z", mode: RenderMode::CpuRgba8, stage: 2 },
         // [Codex 2026-12-14] LilaCMVS.framework, originally stage 3.
         // "cmvs" => EngineMeta { id: "cmvs", name: "CMVS / CVNS", mode: RenderMode::CpuRgba8, stage: 3 },
         "cmvs" => EngineMeta { id: "cmvs", name: "CMVS / CVNS", mode: RenderMode::CpuRgba8, stage: 1 },
         "musica" => EngineMeta { id: "musica", name: "Musica (minori)", mode: RenderMode::CpuRgba8, stage: 3 },
-        "artemis" => EngineMeta { id: "artemis", name: "Artemis", mode: RenderMode::CpuRgba8, stage: 3 },
+        // [AGT-Neon 2026-12-15] artemis.framework (art3m1s-core, MPL-2.0), promoted from stage 3 to stage 1.
+        "artemis" => EngineMeta { id: "artemis", name: "Artemis Engine", mode: RenderMode::CpuRgba8, stage: 1 },
         "flash" => EngineMeta { id: "flash", name: "Flash (Ruffle)", mode: RenderMode::NativeView, stage: 3 },
         "mages" => EngineMeta { id: "mages", name: "MAGES. / 5pb.", mode: RenderMode::CpuRgba8, stage: 3 },
         "n2system" => EngineMeta { id: "n2system", name: "N2System (Nitro+)", mode: RenderMode::CpuRgba8, stage: 3 },
@@ -247,6 +251,8 @@ fn collect_scan_dirs(root: &Path) -> Vec<PathBuf> {
         "chs", "cn", "patch", "system", "resource", "resources",
         // [DSH-DETECT 20261209] SiglusEngine keeps its scenes in Scene/*.x
         "scene",
+        // [AGT-Neon 2026-12-15] HTML5 VN / RPG Maker MV/MZ / WebGAL roots
+        "www", "js",
     ];
     if let Ok(rd) = fs::read_dir(root) {
         for entry in rd.flatten().take(128) {
@@ -257,7 +263,7 @@ fn collect_scan_dirs(root: &Path) -> Vec<PathBuf> {
             let name_lower = entry.file_name().to_string_lossy().to_lowercase();
             if known_subdirs.iter().any(|s| *s == name_lower) {
                 let sub = entry.path();
-                // Also inspect nested Data/pack or AdvData/MES
+                // Also inspect nested Data/pack, AdvData/MES, or www/js
                 if name_lower == "data" {
                     let pack = sub.join("pack");
                     if pack.is_dir() {
@@ -271,6 +277,11 @@ fn collect_scan_dirs(root: &Path) -> Vec<PathBuf> {
                     let mes_l = sub.join("mes");
                     if mes_l.is_dir() && mes_l != sub.join("MES") {
                         dirs.push(mes_l);
+                    }
+                } else if name_lower == "www" {
+                    let www_js = sub.join("js");
+                    if www_js.is_dir() {
+                        dirs.push(www_js);
                     }
                 }
                 dirs.push(sub);
@@ -312,6 +323,10 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
     let mut pdt_rel: Option<String> = None;
     let mut has_tyrano_dir = false;
     let mut has_index_html = false;
+    let mut has_www_index_html = false;
+    let mut has_rpgmv_core = false;
+    let mut has_rpgmz_core = false;
+    let mut has_webgal_config = false;
     let mut best_cover: Option<(u8, String)> = None;
 
     // [Codex 2026-12-14] Prioritize a verified boot pair before scanning arbitrary archives.
@@ -418,7 +433,27 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
                     add_score(&mut scores, "reallive", 65, format!("file:{rel}"), Some(rel.clone()));
                 }
                 "index.html" => {
-                    has_index_html = true;
+                    if rel.eq_ignore_ascii_case("www/index.html") {
+                        has_www_index_html = true;
+                    } else if rel.eq_ignore_ascii_case("index.html") {
+                        has_index_html = true;
+                    }
+                }
+                "rpg_core.js" => {
+                    has_rpgmv_core = true;
+                }
+                "rmmz_core.js" => {
+                    has_rpgmz_core = true;
+                }
+                "config.txt" => {
+                    if rel.to_lowercase() == "game/config.txt" {
+                        if let Some(hdr) = budget.read_header(&path, 512) {
+                            let text = String::from_utf8_lossy(&hdr);
+                            if text.contains("Game_name:") || text.contains("Title_img:") || text.contains("Title_bgm:") {
+                                has_webgal_config = true;
+                            }
+                        }
+                    }
                 }
                 "0.txt" | "00.txt" | "nscript.dat" | "nscr_sec.dat" | "nscript.___" | "onscript.nt2" | "onscript.nt3" => {
                     add_score(&mut scores, "onscripter", 80, format!("file:{rel}"), Some(rel.clone()));
@@ -445,7 +480,19 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
                 "keys.v2" => {
                     add_score(&mut scores, "musica", 55, format!("file:{rel}"), None);
                 }
+                "startup.ast" => {
+                    add_score(&mut scores, "artemis", 85, format!("file:{rel}"), Some(rel.clone()));
+                }
                 _ => {}
+            }
+
+            // Multi-volume Artemis PFS patch archives (e.g. root.pfs.000, root.pfs.001)
+            if lower.contains(".pfs.") {
+                if let Some(hdr) = budget.read_header(&path, 8) {
+                    if hdr.starts_with(b"pf2") || hdr.starts_with(b"pf6") || hdr.starts_with(b"pf8") {
+                        add_score(&mut scores, "artemis", 90, format!("magic:PFS({rel})"), Some(rel.clone()));
+                    }
+                }
             }
 
             // Binary magic inspection by extension
@@ -602,6 +649,35 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
             Some("index.html".to_string()),
         );
     }
+    if has_rpgmz_core && (has_index_html || has_www_index_html) {
+        let entry = if has_index_html { "index.html" } else { "www/index.html" };
+        add_score(
+            &mut scores,
+            "rpgmz",
+            96,
+            format!("pair:{entry}+rmmz_core.js"),
+            Some(entry.to_string()),
+        );
+    }
+    if has_rpgmv_core && (has_www_index_html || has_index_html) {
+        let entry = if has_www_index_html { "www/index.html" } else { "index.html" };
+        add_score(
+            &mut scores,
+            "rpgmv",
+            95,
+            format!("pair:{entry}+rpg_core.js"),
+            Some(entry.to_string()),
+        );
+    }
+    if has_index_html && has_webgal_config {
+        add_score(
+            &mut scores,
+            "webgal",
+            92,
+            "pair:index.html+game/config.txt".to_string(),
+            Some("index.html".to_string()),
+        );
+    }
 
     let mut candidates: Vec<Candidate> = scores
         .into_iter()
@@ -729,6 +805,66 @@ mod tests {
         assert_eq!(rep.stage, 1);
         assert_eq!(rep.recommended_encoding, "utf8");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn detects_artemis_pfs8_and_multipart() {
+        let dir = unique_tmp_dir("artemis_pfs");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        write_file(&dir.join("root.pfs"), b"pf8\x00\x00\x00\x00\x00");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.engine_id, "artemis");
+        assert_eq!(rep.stage, 1);
+        assert_eq!(rep.confidence, 90);
+        assert_eq!(rep.entry_file, "root.pfs");
+        let _ = fs::remove_dir_all(&dir);
+
+        let dir2 = unique_tmp_dir("artemis_pfs_part");
+        let _ = fs::remove_dir_all(&dir2);
+        fs::create_dir_all(&dir2).unwrap();
+        write_file(&dir2.join("root.pfs.000"), b"pf8\x00\x00\x00\x00\x00");
+        let rep2 = detect_game_dir(&dir2).unwrap();
+        assert_eq!(rep2.engine_id, "artemis");
+        assert_eq!(rep2.stage, 1);
+        assert_eq!(rep2.confidence, 90);
+        let _ = fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn detects_rpgmv_rpgmz_and_webgal() {
+        let d_mv = unique_tmp_dir("rpgmv_test");
+        let _ = fs::remove_dir_all(&d_mv);
+        fs::create_dir_all(d_mv.join("www/js")).unwrap();
+        write_file(&d_mv.join("www/index.html"), b"<html></html>");
+        write_file(&d_mv.join("www/js/rpg_core.js"), b"// mv");
+        let r_mv = detect_game_dir(&d_mv).unwrap();
+        assert_eq!(r_mv.engine_id, "rpgmv");
+        assert_eq!(r_mv.entry_file, "www/index.html");
+        assert_eq!(r_mv.render_mode, RenderMode::WebView);
+        let _ = fs::remove_dir_all(&d_mv);
+
+        let d_mz = unique_tmp_dir("rpgmz_test");
+        let _ = fs::remove_dir_all(&d_mz);
+        fs::create_dir_all(d_mz.join("js")).unwrap();
+        write_file(&d_mz.join("index.html"), b"<html></html>");
+        write_file(&d_mz.join("js/rmmz_core.js"), b"// mz");
+        let r_mz = detect_game_dir(&d_mz).unwrap();
+        assert_eq!(r_mz.engine_id, "rpgmz");
+        assert_eq!(r_mz.entry_file, "index.html");
+        assert_eq!(r_mz.render_mode, RenderMode::WebView);
+        let _ = fs::remove_dir_all(&d_mz);
+
+        let d_wg = unique_tmp_dir("webgal_test");
+        let _ = fs::remove_dir_all(&d_wg);
+        fs::create_dir_all(d_wg.join("game")).unwrap();
+        write_file(&d_wg.join("index.html"), b"<html></html>");
+        write_file(&d_wg.join("game/config.txt"), b"Game_name:Demo;\nTitle_img:bg.png;\n");
+        let r_wg = detect_game_dir(&d_wg).unwrap();
+        assert_eq!(r_wg.engine_id, "webgal");
+        assert_eq!(r_wg.entry_file, "index.html");
+        assert_eq!(r_wg.render_mode, RenderMode::WebView);
+        let _ = fs::remove_dir_all(&d_wg);
     }
 
     // (a) krkr XP3 魔数：XP3 魔数头 +85，startup.tjs +45，合计 130 封顶 100。

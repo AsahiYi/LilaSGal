@@ -28,6 +28,12 @@ enum EngineRegistry {
             licenseSummary: "BSD / MIT / Apache-2.0"
         ),
         KnownEngine(
+            engineId: "artemis",
+            frameworkName: "artemis",
+            displayName: "Artemis Engine",
+            licenseSummary: "MPL-2.0"
+        ),
+        KnownEngine(
             engineId: "siglus",
             frameworkName: "siglus_rs",
             displayName: "Siglus / RealLive / AVG32",
@@ -96,6 +102,8 @@ enum EngineRegistry {
         switch engineId {
         case "krkr":
             return "krkr2"
+        case "artemis":
+            return "artemis"
         case "siglus", "reallive", "avg32", "uk2":
             return "siglus_rs"
         case "ethornell":

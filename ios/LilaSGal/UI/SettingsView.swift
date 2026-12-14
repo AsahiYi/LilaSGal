@@ -105,7 +105,7 @@ struct SettingsView: View {
                 } label: {
                     navRow(
                         icon: "sparkles",
-                        title: "LilaS 厂牌开屏动画",
+                        title: "LilaS",
                         trailing: BrandIntroSkin.forAppearance(appearanceMode).shortLabel
                     )
                 }

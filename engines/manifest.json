@@ -34,6 +34,23 @@
       "reentrant_notes": "Verified 2026-12-11: simulator REOPEN_LOOP=5 (6 sessions) passes after #72/#73/#75/#76, and Yi's real-device retest of 0.2.4 (15) on 天使纷扰 confirmed stop()+start() re-entry no longer crashes on either exit path. Same-process restart is reliable."
     },
     {
+      "id": "artemis",
+      "framework_name": "artemis",
+      "display_name": "Artemis Engine",
+      "abi": "shinki_v3",
+      "render_mode": "cpu_rgba8",
+      "license": "MPL-2.0",
+      "repo": "https://github.com/Project-Shinkirou/art3m1s-core",
+      "branch": "shinki",
+      "commit": "4fc7ce652cef11fabec965a2aea54252760ca6ef",
+      "upstream_repo": "https://github.com/Alphaly2K/art3m1s-core",
+      "upstream_commit": "eead53799b3add392d8acd7a6f15a26e59147330",
+      "asset_name": "artemis-ios-arm64.tar.gz",
+      "enabled": true,
+      "reentrant": true,
+      "notes": "[AGT-Neon 2026-12-15] Zero-GPL MPL-2.0 Rust Artemis engine (metal-backend + PF8/PFS + ASB VM + E-mote + FFmpeg media, Shinki ABI v3) built via scripts/build_artemis_ios.sh."
+    },
+    {
       "id": "siglus",
       "framework_name": "siglus_rs",
       "display_name": "Siglus / RealLive / AVG32 / UK2",

@@ -163,6 +163,55 @@ extension View {
     }
 
     @ViewBuilder
+    func lilasGlassCircle(tint: Color? = nil, interactive: Bool = true) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            if let tint {
+                if interactive {
+                    self.glassEffect(.regular.tint(tint).interactive(), in: Circle())
+                } else {
+                    self.glassEffect(.regular.tint(tint), in: Circle())
+                }
+            } else {
+                if interactive {
+                    self.glassEffect(.regular.interactive(), in: Circle())
+                } else {
+                    self.glassEffect(.regular, in: Circle())
+                }
+            }
+        } else {
+            self.lilasFallbackGlassCircle(tint: tint)
+        }
+        #else
+        self.lilasFallbackGlassCircle(tint: tint)
+        #endif
+    }
+
+    private func lilasFallbackGlassCircle(tint: Color?) -> some View {
+        self
+            .background {
+                ZStack {
+                    Circle().fill(.ultraThinMaterial)
+                    if let tint {
+                        Circle().fill(tint.opacity(0.28))
+                    }
+                }
+            }
+            .overlay {
+                Circle()
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [.white.opacity(0.48), .white.opacity(0.10)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.65
+                    )
+            }
+            .shadow(color: .black.opacity(0.18), radius: 10, x: 0, y: 5)
+    }
+
+    @ViewBuilder
     func lilasGlassCard(cornerRadius: CGFloat = 24, tint: Color? = nil, interactive: Bool = false) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         #if compiler(>=6.2)

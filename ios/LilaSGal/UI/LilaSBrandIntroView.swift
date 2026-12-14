@@ -5,7 +5,7 @@ import QuartzCore
 import SwiftUI
 import UIKit
 
-/// Concrete 2K visual skin for the LilaS Scheme C ("花瓣落笔 · 唤醒厂牌") brand launch animation.
+/// Concrete 2K visual skin for the LilaS Scheme C launch animation.
 enum BrandIntroSkin: String, CaseIterable, Identifiable {
     case darkHD = "dark_hd"
     case lightOutlineHD = "light_outline_hd"
@@ -45,6 +45,22 @@ enum BrandIntroSkin: String, CaseIterable, Identifiable {
         case .lightOutlineHD: return "浅色外观专属 · 铜版画双细线镂空"
         case .lightSolidHD: return "跟随系统专属 · 深丁香雾灰实心花体"
         }
+    }
+
+    @MainActor private static var thumbnailCache: [BrandIntroSkin: UIImage] = [:]
+
+    @MainActor var fullArtworkImage: UIImage? {
+        if let cached = Self.thumbnailCache[self] {
+            return cached
+        }
+        guard let full = loadBrandUIImage(named: "\(rawValue)_full") else { return nil }
+        let targetSide: CGFloat = 256
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: targetSide, height: targetSide))
+        let thumb = renderer.image { _ in
+            full.draw(in: CGRect(x: 0, y: 0, width: targetSide, height: targetSide))
+        }
+        Self.thumbnailCache[self] = thumb
+        return thumb
     }
 
     var backdropColor: Color {
@@ -159,8 +175,27 @@ private func makePremultipliedTexture(device: MTLDevice, named name: String) -> 
 // MARK: - Timing Helpers (1:1 with Scheme C HD Director)
 
 private enum IntroMath {
-    static let duration: Double = 2.35
+    static let baseDuration: Double = 2.35
     static let landT: Double = 0.62
+    static let exitStartBase: Double = 1.94
+
+    static func totalDuration(holdExtra: Double) -> Double {
+        baseDuration + max(0.0, holdExtra)
+    }
+
+    /// Maps wall elapsed time into canonical animation time (`0..2.35`), inserting an optional
+    /// crisp peak-clarity hold at `t = 1.94` so Settings preview displays the full uncut emblem
+    /// cleanly before the exit petals drift away.
+    static func canonicalTime(elapsed raw: Double, holdExtra: Double) -> Double {
+        let h = max(0.0, holdExtra)
+        if h <= 0.001 || raw <= exitStartBase {
+            return min(baseDuration, max(0.0, raw))
+        }
+        if raw <= exitStartBase + h {
+            return exitStartBase
+        }
+        return min(baseDuration, raw - h)
+    }
 
     static func clamp01(_ x: Double) -> Double {
         max(0.0, min(1.0, x))
@@ -206,14 +241,18 @@ private struct BrandIntroUniforms {
     var sweepAlpha: Float
     var calibrate: Float
     var hideFirstPetal: Float
+    var stageAlpha: Float
+    var pad0: Float = 0
+    var pad1: Float = 0
+    var pad2: Float = 0
 }
 
 private final class IntroClock {
     private var startTime: CFTimeInterval?
 
-    func startIfNeeded() {
+    func startIfNeeded(delay: Double = 0.0) {
         if startTime == nil {
-            startTime = CACurrentMediaTime()
+            startTime = CACurrentMediaTime() + max(0.0, delay)
         }
     }
 
@@ -235,8 +274,10 @@ private final class BrandIntroMetalRenderer: NSObject, MTKViewDelegate {
 
     private let skin: BrandIntroSkin
     private let clock: IntroClock
+    private let startDelay: Double
+    private let holdExtra: Double
 
-    init?(mtkView: MTKView, skin: BrandIntroSkin, clock: IntroClock) {
+    init?(mtkView: MTKView, skin: BrandIntroSkin, clock: IntroClock, startDelay: Double, holdExtra: Double) {
         guard let device = MTLCreateSystemDefaultDevice(),
               let queue = device.makeCommandQueue() else {
             return nil
@@ -245,6 +286,8 @@ private final class BrandIntroMetalRenderer: NSObject, MTKViewDelegate {
         self.commandQueue = queue
         self.skin = skin
         self.clock = clock
+        self.startDelay = startDelay
+        self.holdExtra = holdExtra
         super.init()
 
         mtkView.device = device
@@ -260,7 +303,7 @@ private final class BrandIntroMetalRenderer: NSObject, MTKViewDelegate {
         loadTextures()
         let texOK = strokesTex != nil && petalsTex != nil && fullTex != nil && strokeMapTex != nil && bloomMapTex != nil
         LaunchDiagnostics.log("[BrandIntro] skin=\(skin.rawValue) pipeline=\(pipeline != nil) texturesOK=\(texOK)")
-        clock.startIfNeeded()
+        clock.startIfNeeded(delay: startDelay)
     }
 
     private func buildPipeline(for view: MTKView) {
@@ -305,7 +348,7 @@ private final class BrandIntroMetalRenderer: NSObject, MTKViewDelegate {
 
         if let pipeline,
            let strokesTex, let petalsTex, let fullTex, let strokeMapTex, let bloomMapTex {
-            let t = min(IntroMath.duration, clock.elapsed)
+            let t = IntroMath.canonicalTime(elapsed: clock.elapsed, holdExtra: holdExtra)
             let landT = IntroMath.landT
             let hideFirstPetal: Float = t < (landT + 0.16) ? 1.0 : 0.0
             let rippleR = Float(IntroMath.easeOutCubic(IntroMath.seg(t, landT - 0.02, 1.56)) * 1.26)
@@ -314,6 +357,8 @@ private final class BrandIntroMetalRenderer: NSObject, MTKViewDelegate {
             let sweepX = Float(-0.5 + IntroMath.easeInOutCubic(IntroMath.seg(t, 1.44, 1.94)) * 1.9)
             let sweepAlpha = Float(sin(IntroMath.seg(t, 1.44, 1.94) * .pi) * 0.78)
             let calibrate = Float(IntroMath.seg(t, 1.56, 1.74))
+            let outP = IntroMath.easeInOutCubic(IntroMath.seg(t, IntroMath.exitStartBase, IntroMath.baseDuration - 0.04))
+            let stageAlpha = Float(1.0 - outP)
 
             var uniforms = BrandIntroUniforms(
                 lightTheme: skin.isLight ? 1.0 : 0.0,
@@ -323,7 +368,8 @@ private final class BrandIntroMetalRenderer: NSObject, MTKViewDelegate {
                 sweepX: sweepX,
                 sweepAlpha: sweepAlpha,
                 calibrate: calibrate,
-                hideFirstPetal: hideFirstPetal
+                hideFirstPetal: hideFirstPetal,
+                stageAlpha: stageAlpha
             )
 
             enc.setRenderPipelineState(pipeline)
@@ -345,6 +391,8 @@ private final class BrandIntroMetalRenderer: NSObject, MTKViewDelegate {
 private struct BrandIntroMetalView: UIViewRepresentable {
     let skin: BrandIntroSkin
     let clock: IntroClock
+    let startDelay: Double
+    let holdExtra: Double
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -355,11 +403,17 @@ private struct BrandIntroMetalView: UIViewRepresentable {
         view.backgroundColor = .clear
         view.autoResizeDrawable = true
         view.contentScaleFactor = UIScreen.main.scale
-        if let renderer = BrandIntroMetalRenderer(mtkView: view, skin: skin, clock: clock) {
+        if let renderer = BrandIntroMetalRenderer(
+            mtkView: view,
+            skin: skin,
+            clock: clock,
+            startDelay: startDelay,
+            holdExtra: holdExtra
+        ) {
             context.coordinator.renderer = renderer
             view.delegate = renderer
         } else {
-            clock.startIfNeeded()
+            clock.startIfNeeded(delay: startDelay)
         }
         return view
     }
@@ -379,10 +433,12 @@ private struct BrandIntroMetalView: UIViewRepresentable {
 
 // MARK: - Full-Screen Non-Skippable Brand Intro Overlay
 
-/// Plays the full 2.35s LilaS Scheme C ("花瓣落笔 · 唤醒厂牌") animation natively with Metal + Canvas.
-/// Intentionally non-skippable as the LilaS brand signature.
+/// Plays the full LilaS launch animation natively with Metal + Canvas.
+/// Intentionally non-skippable as the LilaS signature.
 struct LilaSBrandIntroView: View {
     let skin: BrandIntroSkin
+    var startDelay: Double = 0.0
+    var holdExtra: Double = 0.0
     let onFinished: () -> Void
 
     @State private var clock = IntroClock()
@@ -392,15 +448,21 @@ struct LilaSBrandIntroView: View {
 
     private let meta = BrandIntroMeta.shared
 
+    private var totalDuration: Double {
+        IntroMath.totalDuration(holdExtra: holdExtra)
+    }
+
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
             let _ = timeline.date
             let rawT = clock.elapsed
-            let t = min(IntroMath.duration, rawT)
-            let outP = IntroMath.easeInOutCubic(IntroMath.seg(t, 1.94, IntroMath.duration))
+            let t = IntroMath.canonicalTime(elapsed: rawT, holdExtra: holdExtra)
+            let outP = IntroMath.easeInOutCubic(IntroMath.seg(t, IntroMath.exitStartBase, IntroMath.baseDuration - 0.04))
             let stageScale = 0.985 + 0.02 * IntroMath.easeOutCubic(IntroMath.seg(t, IntroMath.landT, 1.96)) + outP * 0.025
             let stageAlpha = 1.0 - outP
-            let backdropAlpha = 1.0 - IntroMath.easeInOutCubic(IntroMath.seg(t, 2.04, IntroMath.duration))
+            let backdropAlpha = holdExtra > 0.0
+                ? 1.0
+                : (1.0 - IntroMath.easeInOutCubic(IntroMath.seg(t, 2.04, IntroMath.baseDuration)))
 
             GeometryReader { geo in
                 let boxSide = min(geo.size.width * 0.90, geo.size.height * 0.78)
@@ -410,18 +472,19 @@ struct LilaSBrandIntroView: View {
                         .ignoresSafeArea()
 
                     ZStack {
-                        BrandIntroMetalView(skin: skin, clock: clock)
+                        BrandIntroMetalView(skin: skin, clock: clock, startDelay: startDelay, holdExtra: holdExtra)
                         fxOverlayCanvas(elapsed: t, boxSide: boxSide)
+                            .opacity(stageAlpha)
                     }
                     .frame(width: boxSide, height: boxSide)
                     .scaleEffect(stageScale)
-                    .opacity(stageAlpha)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .ignoresSafeArea()
-            .allowsHitTesting(true) // Non-skippable brand mark: blocks stray taps until handoff completes.
-            .onChange(of: rawT >= IntroMath.duration) { _, finished in
+            .allowsHitTesting(true) // Non-skippable LilaS signature: blocks stray taps until handoff completes.
+            // Wait ~3 display frames (0.06s) after both Metal and Canvas reach alpha 0.0 before dismounting.
+            .onChange(of: rawT >= totalDuration + 0.06) { _, finished in
                 guard finished, !didComplete else { return }
                 didComplete = true
                 onFinished()
@@ -430,7 +493,7 @@ struct LilaSBrandIntroView: View {
         .onAppear {
             preloadFXSprites()
             // Hard fallback in case Metal cannot initialize in headless/test environment
-            DispatchQueue.main.asyncAfter(deadline: .now() + IntroMath.duration + 1.8) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + startDelay + totalDuration + 1.8) {
                 guard !didComplete else { return }
                 didComplete = true
                 onFinished()
@@ -593,8 +656,8 @@ struct LilaSBrandIntroView: View {
             }
 
             // 5. Exit Floating Petals Drift
-            if t > 1.94, let fpImg = fallingPetalImage {
-                let outP = IntroMath.easeInOutCubic(IntroMath.seg(t, 1.94, IntroMath.duration))
+            if t > IntroMath.exitStartBase, let fpImg = fallingPetalImage {
+                let outP = IntroMath.easeInOutCubic(IntroMath.seg(t, IntroMath.exitStartBase, IntroMath.baseDuration))
                 let fp = meta.fallingPetal
                 let resolved = context.resolve(Image(uiImage: fpImg))
                 let drifters: [(x: Double, y: Double, dx: Double, dy: Double, r: Double, s: CGFloat)] = [
