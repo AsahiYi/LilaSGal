@@ -7,7 +7,28 @@ import UIKit
 // 保留 last_launch.log、崩溃记录与独立诊断页。
 enum LaunchDiagnostics {
     private static let lock = NSLock()
-    private static var handlersInstalled = false
+    // [Codex 2026-12-14] 原无条件写日志。开关与缓冲共用锁，关闭时恢复原处理器。
+    static let preference = "lilas.debug.enabled"
+    private static var enabled = UserDefaults.standard.bool(forKey: preference)
+    static var isEnabled: Bool { lock.withLock { enabled } }
+    private static var previousActions: [Int32: sigaction] = [:]
+    private static var previousExceptionHandler: (@convention(c) (NSException) -> Void)?
+    private static var observersInstalled = false
+
+    static func setEnabled(_ value: Bool) {
+        lock.withLock {
+            enabled = value
+            if !value {
+                flushLogLocked()
+                for (sig, var action) in previousActions { sigaction(sig, &action, nil) }
+                if !previousActions.isEmpty { NSSetUncaughtExceptionHandler(previousExceptionHandler) }
+                previousActions.removeAll()
+                logFlushTimer?.cancel()
+                logFlushTimer = nil
+            }
+        }
+        if value { installCrashHandlersIfNeeded() }
+    }
     private static var cLogPathBuffer: UnsafeMutablePointer<CChar>? = nil
     private static var cCrashFlagPathBuffer: UnsafeMutablePointer<CChar>? = nil
     private static var backtraceBuffer: UnsafeMutablePointer<UnsafeMutableRawPointer?>? = nil
@@ -55,19 +76,21 @@ enum LaunchDiagnostics {
     static func installCrashHandlersIfNeeded() {
         lock.lock()
         defer { lock.unlock() }
-        guard !handlersInstalled else { return }
-        handlersInstalled = true
+        guard enabled, previousActions.isEmpty else { return }
 
         _ = logsDirectory
         // Auto-trim any oversized legacy log file (e.g. from an earlier signal loop) so UI stays instant.
         trimOversizedLogIfNeededLocked()
 
-        cLogPathBuffer = strdup(lastLaunchLogURL.path)
-        cCrashFlagPathBuffer = strdup(crashMarkerURL.path)
-        let btBuf = UnsafeMutablePointer<UnsafeMutableRawPointer?>.allocate(capacity: Int(backtraceCapacity))
-        btBuf.initialize(repeating: nil, count: Int(backtraceCapacity))
-        backtraceBuffer = btBuf
+        if cLogPathBuffer == nil {
+            cLogPathBuffer = strdup(lastLaunchLogURL.path)
+            cCrashFlagPathBuffer = strdup(crashMarkerURL.path)
+            let btBuf = UnsafeMutablePointer<UnsafeMutableRawPointer?>.allocate(capacity: Int(backtraceCapacity))
+            btBuf.initialize(repeating: nil, count: Int(backtraceCapacity))
+            backtraceBuffer = btBuf
 
+        }
+        previousExceptionHandler = NSGetUncaughtExceptionHandler()
         NSSetUncaughtExceptionHandler { exception in
             let reason = exception.reason ?? "(no reason)"
             let stack = exception.callStackSymbols.prefix(24).joined(separator: "\n  ")
@@ -81,38 +104,42 @@ enum LaunchDiagnostics {
             action.__sigaction_u.__sa_handler = lilasSignalCrashHandler
             action.sa_mask = 0
             action.sa_flags = SA_RESETHAND
-            sigaction(sig, &action, nil)
+            var old = sigaction()
+            if sigaction(sig, &action, &old) == 0 { previousActions[sig] = old }
         }
 
-        NotificationCenter.default.addObserver(
-            forName: UIApplication.didReceiveMemoryWarningNotification,
-            object: nil,
-            queue: .main
-        ) { _ in
-            let mb = LaunchDiagnostics.currentMemoryFootprintMB()
-            LaunchDiagnostics.log(String(format: "[WARN][MEM] iOS MemoryWarning received! physFootprint=%.1f MB", mb))
-        }
+        if !observersInstalled {
+            observersInstalled = true
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.didReceiveMemoryWarningNotification,
+                object: nil,
+                queue: .main
+            ) { _ in
+                let mb = LaunchDiagnostics.currentMemoryFootprintMB()
+                LaunchDiagnostics.log(String(format: "[WARN][MEM] iOS MemoryWarning received! physFootprint=%.1f MB", mb))
+            }
 
-        // [Muse 2026-12-11] 新增：退出时刷盘（log() 默认缓冲的配套）。willTerminate 在 iOS 上是
-        // best-effort（挂起后被系统杀掉时通常不回调），所以同时注册 didEnterBackground：App 进后台
-        // 是“可能再也回不来”的最后一个可靠时机，先落盘再挂起。两个观察者与上面内存警告观察者一样，
-        // token 不保留——App 生命周期内一直有效，进程结束即失效；flushLog() 在缓冲为空或未缓冲模式
-        // 下是空操作，多调无害。信号崩溃路径不走这里（直接写盘，见 writeFatalSignalAndBacktraceAsyncSafe）。
-        NotificationCenter.default.addObserver(
-            forName: UIApplication.willTerminateNotification,
-            object: nil,
-            queue: .main
-        ) { _ in
-            LaunchDiagnostics.flushLog()
-        }
-        NotificationCenter.default.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification,
-            object: nil,
-            queue: .main
-        ) { _ in
-            LaunchDiagnostics.flushLog()
-        }
+            // [Muse 2026-12-11] 新增：退出时刷盘（log() 默认缓冲的配套）。willTerminate 在 iOS 上是
+            // best-effort（挂起后被系统杀掉时通常不回调），所以同时注册 didEnterBackground：App 进后台
+            // 是“可能再也回不来”的最后一个可靠时机，先落盘再挂起。两个观察者与上面内存警告观察者一样，
+            // token 不保留——App 生命周期内一直有效，进程结束即失效；flushLog() 在缓冲为空或未缓冲模式
+            // 下是空操作，多调无害。信号崩溃路径不走这里（直接写盘，见 writeFatalSignalAndBacktraceAsyncSafe）。
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.willTerminateNotification,
+                object: nil,
+                queue: .main
+            ) { _ in
+                LaunchDiagnostics.flushLog()
+            }
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification,
+                object: nil,
+                queue: .main
+            ) { _ in
+                LaunchDiagnostics.flushLog()
+            }
 
+        }
         // [Muse 2026-12-11] 新增：2 秒定时刷盘，让“满 32 行或 2 秒刷一次”在日志稀疏时也成立——
         // 光靠 log() 到达时判断超时，最后一行可能久置到下一行日志才落盘。仅缓冲模式建 timer；
         // 挂起时 timer 不跑（由上面的 didEnterBackground 兜底），只在前台每 2 秒空转一次 flushLog()。
@@ -138,6 +165,7 @@ enum LaunchDiagnostics {
     }
 
     static func beginLaunchSession(gameTitle: String, engineId: String, frameworkName: String, gamePath: String) {
+        guard isEnabled else { return }
         installCrashHandlersIfNeeded()
         clearCrashMarker()
         // [Muse 2026-12-11] 新增：新会话写头之前先刷掉缓冲（缓冲模式下旧行的去向：先落盘，
@@ -162,6 +190,7 @@ enum LaunchDiagnostics {
         """
 
         lock.lock()
+        guard enabled else { lock.unlock(); return }
         let prevTail = readPreviousTailLocked(maxTailBytes: 4096, maxLines: 18)
         var initialContent = header + "\n"
         if !prevTail.isEmpty {
@@ -173,12 +202,16 @@ enum LaunchDiagnostics {
         lock.unlock()
     }
 
-    static func log(_ message: String) {
+    // [Codex 2026-12-14] 原 message: String 会在关闭时仍做每帧格式化。
+    static func log(_ makeMessage: @autoclosure () -> String) {
+        guard isEnabled else { return }
+        let message = makeMessage()
         let ts = String(format: "%.3f", ProcessInfo.processInfo.systemUptime)
         let formatted = "[\(ts)] \(message)"
         let line = formatted + "\n"
 
         lock.lock()
+        guard enabled else { lock.unlock(); return }
         if logBufferedMode {
             // [Muse 2026-12-11] 新增：缓冲模式——攒够行数/超时才一次写盘 + fsync；
             // [CRASH] 行不进缓冲，立即连同待刷行一起落盘（崩溃时尽量不丢最后几行）。

@@ -30,17 +30,22 @@ struct AlbumDisc: View {
                     LinearGradient(stops: [.init(color: .clear, location: 0.64),
                                            .init(color: .black.opacity(0.64), location: 1)],
                                    startPoint: .top, endPoint: .bottom)
-                    Circle().fill(spectrum).opacity(0.065).blendMode(.screen)
-                    Circle().fill(AngularGradient(colors: [.clear, .white.opacity(0.31), .clear, .clear,
-                                                           .clear, .white.opacity(0.15), .clear, .clear, .clear],
+                    Circle().fill(spectrum).opacity(0.13).blendMode(.screen)
+                    Circle().fill(AngularGradient(colors: [.clear, .white.opacity(0.38), .clear, .clear,
+                                                           .clear, .white.opacity(0.21), .clear, .clear, .clear],
                                                   center: .center, angle: .degrees(-76)))
                     inscription
                 }
-                .frame(width: d * 0.968, height: d * 0.968)
-                .mask(Annulus(inner: 0.188))
+                .frame(width: d * 0.945, height: d * 0.945)
+                .mask(Annulus(inner: 0.198))
                 .overlay(Circle().strokeBorder(.white.opacity(0.7), lineWidth: 0.7))
 
-                ForEach([0.986, 0.975, 0.951, 0.929, 0.186, 0.169, 0.137, 0.106], id: \.self) { s in
+                // [Codex 2026-12-14] 原 96.8% 满印。留出镀银读写环和压制内圈，静态光栅随整盘合成。
+                Circle().strokeBorder(.black.opacity(0.26), lineWidth: d * 0.006)
+                    .frame(width: d * 0.952, height: d * 0.952)
+                Circle().strokeBorder(spectrum, lineWidth: d * 0.012)
+                    .frame(width: d * 0.196, height: d * 0.196)
+                ForEach([0.988, 0.973, 0.966, 0.957, 0.939, 0.911, 0.189, 0.179, 0.166, 0.141, 0.123, 0.106], id: \.self) { s in
                     Circle().strokeBorder(.white.opacity(0.64), lineWidth: 0.65)
                         .frame(width: d * s, height: d * s)
                 }
@@ -74,7 +79,7 @@ struct AlbumDisc: View {
     }
 }
 
-private struct Annulus: Shape {
+struct Annulus: Shape {
     let inner: CGFloat
     func path(in rect: CGRect) -> Path {
         var p = Path(ellipseIn: rect)
@@ -93,28 +98,32 @@ struct AlbumPrint: View {
     var body: some View {
         GeometryReader { proxy in
             let size = proxy.size
+            // [Codex 2026-12-14] 原 onDisc && (0.92...1.08).contains(aspect) 仅处理方图。
+            // 盘面统一偏印，缩略图保留封面原构图；缺图也走相同的烫银工序。
             if let image {
-                // [Codex 2026-12-14] 原正中裁切会让盘心挡脸。方形图用偏左印刷，右侧留作烫银色带。
-                let aspect = image.size.width / max(1, image.size.height)
-                if onDisc && (0.92...1.08).contains(aspect) {
-                    LinearGradient(colors: [tint, .indigo, tint], startPoint: .topLeading, endPoint: .bottomTrailing)
-                    Image(uiImage: image).resizable().interpolation(.high).scaledToFill()
-                        .frame(width: size.width, height: size.height)
-                        .offset(x: -size.width * 0.21)
-                        .mask(LinearGradient(stops: [.init(color: .black, location: 0.58),
-                                                     .init(color: .clear, location: 0.79)],
-                                             startPoint: .leading, endPoint: .trailing))
-                    Text("AriaS").font(.system(size: size.width * 0.08, weight: .semibold, design: .serif))
-                        .italic().foregroundStyle(.white.opacity(0.88))
-                        .rotationEffect(.degrees(90)).position(x: size.width * 0.82, y: size.height * 0.5)
-                } else {
-                    let ratio = max(size.width / max(1, image.size.width), size.height / max(1, image.size.height))
-                    Image(uiImage: image).resizable().interpolation(.high)
-                        .frame(width: image.size.width * ratio, height: image.size.height * ratio)
-                        .position(x: size.width / 2, y: size.height / 2 + max(0, image.size.height * ratio - size.height) * 0.28)
-                }
+                let ratio = max(size.width / max(1, image.size.width), size.height / max(1, image.size.height))
+                if onDisc { tint }
+                Image(uiImage: image).resizable().interpolation(.high)
+                    .frame(width: image.size.width * ratio, height: image.size.height * ratio)
+                    .position(x: size.width * (onDisc ? 0.32 : 0.5),
+                              y: size.height / 2 + max(0, image.size.height * ratio - size.height) * 0.28)
             } else {
                 moonlight
+            }
+            if onDisc {
+                LinearGradient(stops: [.init(color: .clear, location: 0.53),
+                                       .init(color: tint, location: 0.81),
+                                       .init(color: .indigo, location: 1)],
+                               startPoint: .leading, endPoint: .trailing)
+                LinearGradient(colors: [.clear, .black.opacity(0.5)], startPoint: .center, endPoint: .trailing)
+                HStack(spacing: size.width * 0.025) {
+                    Capsule().frame(width: size.width * 0.065, height: 1)
+                    Text("AriaS").font(.system(size: size.width * 0.086, weight: .semibold, design: .serif)).italic()
+                    Capsule().frame(width: size.width * 0.065, height: 1)
+                }
+                .foregroundStyle(LinearGradient(colors: [.white, .cyan.opacity(0.8), .white], startPoint: .leading, endPoint: .trailing))
+                .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+                .rotationEffect(.degrees(90)).position(x: size.width * 0.818, y: size.height * 0.5)
             }
         }.clipped()
     }

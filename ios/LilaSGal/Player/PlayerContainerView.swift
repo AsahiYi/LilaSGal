@@ -37,7 +37,7 @@ final class TouchOverlayUIView: UIView {
     var onSecondaryTap: ((CGPoint, CGSize) -> Void)?
     var onWheelDelta: ((CGFloat, CGPoint, CGSize) -> Void)?
     var onOpenMenu: (() -> Void)?
-    var topRightExclusionSize: CGSize = CGSize(width: 88, height: 88)
+    // [Codex 2026-12-14] 原 topRightExclusionSize = 88×88。浮球由顶层命中，释放右上角的游戏输入。
     var isInputEnabled: Bool = true {
         didSet {
             if !isInputEnabled {
@@ -73,17 +73,6 @@ final class TouchOverlayUIView: UIView {
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard isInputEnabled else { return nil }
-        let topInset = safeAreaInsets.top
-        let rightInset = safeAreaInsets.right
-        let exclusionRect = CGRect(
-            x: bounds.width - rightInset - topRightExclusionSize.width,
-            y: 0,
-            width: topRightExclusionSize.width + rightInset,
-            height: topInset + topRightExclusionSize.height
-        )
-        if exclusionRect.contains(point) {
-            return nil
-        }
         return super.hitTest(point, with: event)
     }
 
@@ -247,8 +236,7 @@ struct PlayerContainerView: View {
     // [Codex 2026-12-13] 移除 showStartupDiagnostics、4 秒定时器与加载日志。手动诊断仍在菜单中。
     @State private var aspectFillMode = false
     @AppStorage("lilas.player.orientation") private var orientationPrefRaw: String = PlayerOrientationPreference.landscape.rawValue
-    // [DSH-AUTO-MODAL 20261208] 自动确认「提示类」游戏弹窗（默认关，设置里开关）
-    @AppStorage("lilas.player.autoConfirmInfoModal") private var autoConfirmInfoModal = false
+    @AppStorage(LaunchDiagnostics.preference) private var debugEnabled = false
     @State private var sessionStartDate = Date()
     @State private var resolvedRootURL: URL?
     @State private var stopScopeHandler: (() -> Void)?
@@ -293,15 +281,12 @@ struct PlayerContainerView: View {
         return true
     }
 
-    var body: some View {
+    private var gameCanvas: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             if let rootURL = resolvedRootURL {
                 playerSurface(rootURL: rootURL)
                     .overlay {
-                        // Full-screen touch & minimalist gesture overlay scoped strictly to the canvas.
-                        // `TouchOverlayUIView.hitTest` yields the top-right safe-area menu zone and
-                        // yields completely while overlays/menus/alerts are visible.
                         if game.renderMode != .webview {
                             MinimalGestureCaptureView(
                                 isInputEnabled: shouldCaptureGameTouches,
@@ -381,26 +366,18 @@ struct PlayerContainerView: View {
             }
 
         }
-        .overlay(alignment: .topTrailing) {
-            // Always-reachable Liquid Glass corner menu button (protected by TouchOverlayUIView.hitTest)
-            Button {
+        // [Codex 2026-12-14] 原固定右上 Button 及 10/14 pt 边距见 af34c51。拖动不发送游戏输入。
+        .overlay {
+            FloatingMenuButton {
                 LilaSHaptics.light()
                 LaunchDiagnostics.log("[UI] In-game menu button tapped")
                 showInGameMenu = true
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Circle())
-                    .lilasGlassCapsule(tint: nil, interactive: true)
             }
-            .buttonStyle(ScalePressButtonStyle(pressedScale: 0.90))
-            .padding(.top, 10)
-            .padding(.trailing, 14)
-            .accessibilityLabel("游玩控制菜单")
-            .zIndex(100)
         }
+    }
+
+    var body: some View {
+        gameCanvas
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
         .onAppear {
@@ -504,20 +481,18 @@ struct PlayerContainerView: View {
             LaunchDiagnostics.log("[UI] session finished, returning to library")
             requestExit()
         }
-        // [DSH-AUTO-MODAL 20261208] 提示类弹窗自动确认：真机与模拟器都生效，受「设置 → 游戏体验」开关控制；
-        // 模拟器另可用 LILAS_SIM_AUTO_MODAL=1 强制打开（调试用）。
+        // [Codex 2026-12-14] 原自动点击第一个按钮仅保留给模拟器单选提示测试。
+        #if targetEnvironment(simulator)
         .onChange(of: shinkiSession.activeModal?.id) { _, _ in
-            handleAutoModalIfNeeded()
+            handleTestPrompt()
         }
+        #endif
         .alert(
             shinkiSession.activeModal?.title ?? "游戏提示",
             isPresented: Binding(
                 get: { shinkiSession.activeModal != nil },
-                set: { isPresented in
-                    if !isPresented, let first = shinkiSession.activeModal?.buttons.first {
-                        shinkiSession.answerModal(buttonId: first.id)
-                    }
-                }
+                // 原关闭时抢答 first.id，改为只由具体按钮作答。
+                set: { _ in }
             )
         ) {
             if let modal = shinkiSession.activeModal {
@@ -584,10 +559,9 @@ struct PlayerContainerView: View {
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 320)
                 HStack(spacing: 12) {
-                    Button("查看日志") {
-                        showDiagnosticsLog = true
+                    if debugEnabled {
+                        Button("查看日志") { showDiagnosticsLog = true }.buttonStyle(.bordered)
                     }
-                    .buttonStyle(.bordered)
                     Button("返回游戏库") {
                         requestExit()
                     }
@@ -636,20 +610,17 @@ struct PlayerContainerView: View {
         }
     }
 
-    /// [DSH-AUTO-MODAL 20261208] 命中「提示类」弹窗时自动点第一个按钮。
-    /// 报错弹窗（caption 为 ios / Error，或正文含 exception / 失败）不会被自动确认。
-    private func handleAutoModalIfNeeded() {
-        guard let modal = shinkiSession.activeModal, let first = modal.buttons.first else { return }
-        var enabled = autoConfirmInfoModal
-        #if targetEnvironment(simulator)
-        if ProcessInfo.processInfo.environment["LILAS_SIM_AUTO_MODAL"] == "1" { enabled = true }
-        #endif
-        guard enabled, modal.isInformational else { return }
-        LaunchDiagnostics.log("[DSH-AUTO-MODAL] auto-confirm id=\(modal.id) title=\(modal.title) btn=\(first.label)")
+    #if targetEnvironment(simulator)
+    private func handleTestPrompt() {
+        guard ProcessInfo.processInfo.environment["LILAS_SIM_AUTO_MODAL"] == "1",
+              let modal = shinkiSession.activeModal, modal.buttons.count == 1,
+              let first = modal.buttons.first, modal.isInformational else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            guard shinkiSession.activeModal?.id == modal.id else { return }
             shinkiSession.answerModal(buttonId: first.id)
         }
     }
+    #endif
 
     private func loadingEngineCard(message: String) -> some View {
         VStack(spacing: 14) {
@@ -938,9 +909,10 @@ struct PlayerContainerView: View {
                 Section("当前会话") {
                     LabeledContent("游戏", value: shinkiSession.windowTitle.isEmpty ? game.title : shinkiSession.windowTitle)
                     LabeledContent("识别引擎", value: game.engineName)
-                    LabeledContent("渲染模式", value: usesLiveShinkiCore ? "Metal 实机渲染（节能自适应 60/15Hz）" : game.renderMode.label)
-                    // [Muse 2026-12-11] 新增：渲染管线错误状态；原因：buildPipeline 失败时原来只静默黑屏，诊断里看不到；现在失败记到 LaunchDiagnostics 并在这里可见。
-                    LabeledContent("渲染管线", value: metalRenderer?.lastPipelineError ?? "正常")
+                    if debugEnabled {
+                        LabeledContent("渲染模式", value: usesLiveShinkiCore ? "Metal" : game.renderMode.label)
+                        LabeledContent("渲染管线", value: metalRenderer?.lastPipelineError ?? "正常")
+                    }
                     LabeledContent("文本编码", value: game.encoding.displayName)
                     Picker("屏幕方向", selection: $orientationPrefRaw) {
                         ForEach(PlayerOrientationPreference.allCases) { option in
@@ -966,13 +938,15 @@ struct PlayerContainerView: View {
                 }
 
                 Section("快捷操作") {
-                    Button {
-                        showInGameMenu = false
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                            showDiagnosticsLog = true
+                    if debugEnabled {
+                        Button {
+                            showInGameMenu = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                                showDiagnosticsLog = true
+                            }
+                        } label: {
+                            Label("查看 / 导出启动诊断日志", systemImage: "doc.text.magnifyingglass")
                         }
-                    } label: {
-                        Label("查看 / 导出启动诊断日志", systemImage: "doc.text.magnifyingglass")
                     }
                     Button {
                         store.backupSaves(for: game)
@@ -988,7 +962,9 @@ struct PlayerContainerView: View {
                     }
                 }
 
-                Section("极简全屏手势说明") {
+                Section("悬浮球") { FloatingMenuPreferences() }
+
+                Section("手势说明") {
                     LabeledContent("单指轻点 / 滑动", value: "左键点击 / 推进剧情 / 拖拽")
                     LabeledContent("双指轻点", value: "右键菜单")
                     LabeledContent("双指上下滑", value: "鼠标滚轮 / 查看历史记录")

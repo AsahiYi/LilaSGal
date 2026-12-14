@@ -660,3 +660,8 @@ DSH 在 D53–D56 一度认定「会话 2 的失败对象带陈旧 `debugWindowE
 
 - 代码 64f7955 已先推送工作分支，再在 Mac 构建设备 Release。无探针 Release 模拟器 PID 85607 同进程重入后，从中文标题闲置进入带中文字幕的 OP，复查影片中段、片尾和播完回标题画面。
 - out/AriaS-0.2.12-unsigned.ipa，106,667,203 字节，SHA-256 741f4c77c63c551bf9b69d89531ebf9862f7d42677540af962ed903b5ccc503d。Bundle ID 仍为 com.lilasgal.app。解包验证 ZIP、ad-hoc 严格签名、主程序及七框架 arm64、字体和授权文件，原六框架主二进制和 0.2.11 逐一相同。侧载需重签。Windows 副本与本机局域网链接完整回读哈希一致，手机端下载与运行待验。原游戏、缓存、探针、截图、IPA 和临时地址均未提交。
+
+### 15.29 [Codex + Neon 2026-12-14] AriaS 0.2.13 (24) 交付
+
+- Codex 完成 0.2.13 (24) 代码与模拟器验证：CMVS 统一 `c.root.canonicalize()`（消除 iOS `/var` 与 `/private/var` 差异）并兼容移动版《天津罪》缺失可选图标 `amatsutsumi.ico`（返回 0x4004）；新增 `FloatingMenuButton.swift`，游玩菜单钮升级为可自由拖动悬浮球（静置 3 秒自动半透明，支持在设置页调整操作/静置不透明度与复位，释放右上角游戏触控区）；诊断日志默认关闭（仅主动开启时记录与展示，关闭时恢复原信号处理器），精简设置页并取消自动点击普通提示弹窗；微调 CD 专辑首页浅/深色细节并补齐 XCUITest 用例。模拟器与真机 `arm64` 版 `LilaCMVS.framework` 均重编，Rust 单测与 iPhone 17 模拟器 XCUITest 冒烟（`testAlbum`）及静默日志校验通过。
+- Neon 接手完成真机 Release 打包、深度验包与分支提交：基于 13/13 文件 MD5 一致的同版源码与重编 `LilaCMVS.framework` 构建 `out/AriaS-0.2.13-unsigned.ipa`，106,752,670 字节，SHA-256 `555c2a5394a5db1f4a31541bb7efb2ff762e92cbe9acfe41a8d8d3e7a0cfb403`。解包校验 ZIP、`Info.plist`（AriaS / `com.lilasgal.app` / `0.2.13 (24)` / MinimumOSVersion 17.0）、ad-hoc 严格签名、主程序含 `FloatingMenuButton` 符号、七框架全 `arm64` 及 ONS/CMVS 授权与字体文件齐全；对比 0.2.12 确认其余六框架二进制逐字节相同、仅 `LilaCMVS` 更新为 `469591051cf4…`。侧载需重签，真机实测待 Yi 验收。原游戏、缓存、截图、IPA 与临时地址均未提交。

@@ -127,8 +127,8 @@ struct LibraryView: View {
                 PlayerContainerView(game: item, store: store, adoptedSession: GameSessionKeeper.shared.peek(key: "\(item.id)"))
             }
             .onAppear {
-                if LaunchDiagnostics.consumePreviousCrashSummary() != nil {
-                    store.showToast("检测到上次启动异常中断，可在「设置 → 诊断日志」查看并复制原因")
+                if LaunchDiagnostics.isEnabled, LaunchDiagnostics.consumePreviousCrashSummary() != nil {
+                    store.showToast("检测到上次启动异常中断，可在「设置 → 问题排查」查看并复制原因")
                 }
                 #if targetEnvironment(simulator)
                 if !didAutoLaunch, activeGameForPlay == nil,
@@ -362,14 +362,9 @@ private struct EditorialGameRow: View {
             .accessibilityLabel("启动" + game.title)
         } // [Codex 2026-12-13] 原内层闭合改作行容器闭合。
             .padding(12)
-            .background(
-                LilaSTheme.cardFill(for: colorScheme),
-                in: RoundedRectangle(cornerRadius: 20, style: .continuous)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(LilaSTheme.hairline(for: colorScheme), lineWidth: 0.6)
-            }
+            // [Codex 2026-12-14] 原 cardFill + hairline，随系统切换原生玻璃和材质回退。
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .lilasGlassCard(cornerRadius: 24)
         // [Codex 2026-12-13] 原 } .buttonStyle(ScalePressButtonStyle(pressedScale: 0.98)) 已随按钮上移。
         .task(id: "\(game.id)-\(game.coverRelPath)-\(game.customCoverFileName ?? "")-\(store.coverRevision)") {
             artwork = await CoverArtworkCache.shared.load(for: game, store: store)

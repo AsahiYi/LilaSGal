@@ -16,6 +16,7 @@ struct EngineModalPrompt: Identifiable {
     let message: String
     let buttons: [EngineModalButton]
 
+    #if targetEnvironment(simulator)
     /// [DSH-AUTO-MODAL 20261208] 是否为「提示类」弹窗（可自动确认）。
     /// 只认标题含 Information / 提示 / 情報，且正文不含 exception / 失败 / error 等字样，
     /// 避免把报错弹窗也吞掉。
@@ -28,6 +29,7 @@ struct EngineModalPrompt: Identifiable {
         let errorHit = errorHints.contains { lowerMessage.contains($0) }
         return titleHit && !errorHit
     }
+    #endif
 }
 
 struct EngineSessionMenuItem: Identifiable, Hashable {
@@ -96,7 +98,8 @@ private enum ShinkiCoreLoader {
     private static var logCounter: Int = 0
 
     private static let diagEmit: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<ShinkiEmuLogRecord>?) -> Void = { _, recordPtr in
-        guard let record = recordPtr?.pointee else { return }
+        // [Codex 2026-12-14] 原每条记录都解码。默认关闭时跳过系统日志和文件日志。
+        guard LaunchDiagnostics.isEnabled, let record = recordPtr?.pointee else { return }
         let msg = ShinkiCoreLoader.decodeBytes(record.message)
         if msg.isEmpty { return }
         let target = ShinkiCoreLoader.decodeBytes(record.target)

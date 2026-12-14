@@ -46,23 +46,27 @@ struct AlbumHome: View {
 
     var body: some View {
         GeometryReader { geo in
-            let w = min(geo.size.width, 650)
+            // [Codex 2026-12-14] 原单列固定渐变见 af34c51。横向分盘与控制台，纵向留足换盘手势区。
             let h = geo.size.height
-            let d = min(w * 0.845, max(202, h * (current == nil ? 0.49 : 0.426)))
+            let wide = geo.size.width >= 740 && !typeSize.isAccessibilitySize
+            let w = min(geo.size.width, wide ? 1160 : 650)
+            let d = wide ? min(w * 0.46, max(230, (h - 92) * 0.85)) : min(w * 0.87, max(202, h * 0.44))
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 0) {
+                VStack(spacing: 12) {
                     header.padding(.top, 8)
-                    Spacer(minLength: 16)
-                    AlbumStage(pages: pages, diameter: d, hue: hue, onTap: tapDisc, onStep: move)
-                    Spacer(minLength: 22)
-                    if let game = current {
-                        info(game)
-                        Spacer(minLength: 22)
-                        rail
-                    } else {
-                        empty
-                        Spacer(minLength: 28)
+                    let layout = wide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 12))
+                    layout {
+                        AlbumStage(pages: pages, diameter: d, hue: hue, onTap: tapDisc, onStep: move)
+                            .frame(maxWidth: .infinity).clipped()
+                        VStack(spacing: 18) {
+                            if let game = current {
+                                info(game)
+                                rail
+                            } else { empty }
+                        }
+                        .frame(maxWidth: wide ? w * 0.46 : .infinity)
                     }
+                    .frame(maxHeight: .infinity)
                 }
                 .frame(width: w)
                 .padding(.bottom, 12)
@@ -73,12 +77,16 @@ struct AlbumHome: View {
             .background {
                 ZStack {
                     paper
-                    RadialGradient(colors: [hue.opacity(0.42), hue.opacity(0.14), .clear],
-                                   center: UnitPoint(x: 0.24, y: 0.31), startRadius: 8, endRadius: w * 1.1)
-                    RadialGradient(colors: [.pink.opacity(0.19), .clear],
-                                   center: UnitPoint(x: 1, y: 0.48), startRadius: 1, endRadius: w * 0.86)
-                    RadialGradient(colors: [.indigo.opacity(0.22), .clear],
-                                   center: UnitPoint(x: 0.12, y: 0.94), startRadius: 2, endRadius: w * 0.79)
+                    if let id = current?.id, let image = covers[id]?.image {
+                        Image(uiImage: image).resizable().scaledToFill()
+                            .frame(width: geo.size.width, height: h).clipped()
+                            .blur(radius: 38).opacity(scheme == .dark ? 0.42 : 0.52)
+                            .id(id).transition(.opacity)
+                    }
+                    LinearGradient(colors: [paper.opacity(0.6), hue.opacity(0.24), paper.opacity(0.88)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                    RadialGradient(colors: [.pink.opacity(0.24), .clear],
+                                   center: UnitPoint(x: 1, y: 0.68), startRadius: 1, endRadius: w * 0.74)
                 }.ignoresSafeArea()
             }
         }
@@ -128,50 +136,40 @@ struct AlbumHome: View {
     }
 
     private func info(_ game: GameItem) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 9) {
-                Text(String(format: "DISC %02d", index + 1)).tracking(1.3)
-                Rectangle().frame(width: 22, height: 0.7)
-                Text(game.engineId.uppercased()).tracking(1.1)
-            }
-            .font(.system(size: 11, weight: .medium, design: .monospaced)).foregroundStyle(.secondary)
-            .padding(.horizontal, 14).padding(.vertical, 6)
-            .lilasGlassCapsule(interactive: false)
-            Text(game.title)
-                .contentTransition(.opacity)
-                .font(.system(.title, design: .serif, weight: .semibold))
-                .multilineTextAlignment(.center).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-                .minimumScaleFactor(0.76).padding(.top, 9)
-            HStack(spacing: 6) {
-                if let date = game.lastPlayedAt {
-                    Text(date.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)))
-                    Text("·  已玩 " + playTime(game.playSeconds))
-                } else {
-                    Text("尚未游玩")
+        // [Codex 2026-12-14] 原三枚并排按钮见 af34c51。播放与曲目合成一块玻璃，搜索归入收藏。
+        HStack(spacing: 12) {
+            Button { onDetail(game) } label: {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(String(format: "DISC %02d", index + 1) + "   /   " + game.engineId.uppercased())
+                        .font(.caption2.monospaced().weight(.semibold)).tracking(1.25).foregroundStyle(.secondary)
+                    HStack(spacing: 5) {
+                        Text(game.title).font(.system(.title2, design: .serif, weight: .bold))
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 2).minimumScaleFactor(0.76)
+                        Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
+                    }
+                    if let date = game.lastPlayedAt {
+                        Text(date.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)) + " · 已玩 " + playTime(game.playSeconds))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        Text("尚未游玩").font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
-            }.font(.subheadline).foregroundStyle(.primary.opacity(0.72)).padding(.top, 7)
-
-            HStack(spacing: 12) {
-                Button { onDetail(game) } label: {
-                    Image(systemName: "ellipsis").font(.title3.bold()).frame(width: 52, height: 52)
-                        .lilasGlassCapsule()
-                }.accessibilityLabel("详情与封面").accessibilityIdentifier("album.detail")
-                Button { onPlay(game) } label: {
-                    Label(game.lastPlayedAt == nil ? "开始游戏" : "继续游玩", systemImage: "play.fill")
-                        .font(.headline).lineLimit(1).minimumScaleFactor(0.7)
-                        .frame(maxWidth: .infinity, minHeight: 54)
-                        .foregroundStyle(.white)
-                        .lilasGlassCapsule(tint: Color(red: 0.32, green: 0.235, blue: 0.64))
-                }
-                Button(action: onCollection) {
-                    Image(systemName: "magnifyingglass").font(.title3).frame(width: 52, height: 52)
-                        .lilasGlassCapsule()
-                }.accessibilityLabel("搜索全部收藏")
-            }
-            .buttonStyle(.plain)
-            .frame(maxWidth: 370)
-            .padding(.top, 19)
-        }.padding(.horizontal, 24)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }.accessibilityLabel(game.title + "，详情与封面").accessibilityIdentifier("album.detail")
+            Button { onPlay(game) } label: {
+                Image(systemName: "play.fill").font(.system(size: 26)).padding(.leading, 4)
+                    .frame(width: 68, height: 68).foregroundStyle(.white)
+                    .background(LinearGradient(colors: [hue, .indigo], startPoint: .topLeading,
+                                               endPoint: .bottomTrailing), in: Circle())
+                    .overlay(Circle().strokeBorder(.white.opacity(0.58), lineWidth: 1))
+                    .shadow(color: hue.opacity(0.4), radius: 9, y: 5)
+            }.accessibilityLabel(game.lastPlayedAt == nil ? "开始游戏" : "继续游玩")
+        }
+        .buttonStyle(ScalePressButtonStyle(pressedScale: 0.94))
+        .padding(20)
+        .lilasGlassCard(cornerRadius: 34)
+        .padding(.horizontal, 18)
     }
 
     private var rail: some View {
@@ -182,12 +180,12 @@ struct AlbumHome: View {
                     Text("我的收藏").font(.headline)
                     Text("\(store.games.count)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                     Spacer()
-                    Image(systemName: "list.bullet").font(.body)
-                    Text("全部").font(.subheadline)
+                    Image(systemName: "magnifyingglass").font(.subheadline)
+                    Text("搜索与管理").font(.subheadline)
                     Image(systemName: "chevron.right").font(.caption2.bold())
                 }.frame(minHeight: 44).contentShape(Rectangle())
             }
-            .buttonStyle(.plain).padding(.horizontal, 17)
+            .buttonStyle(.plain).padding(.horizontal, 12)
             .accessibilityIdentifier("album.collection")
             ScrollViewReader { reader in
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -214,7 +212,7 @@ struct AlbumHome: View {
         }
         .padding(.bottom, 7)
         .padding(.top, 2)
-        .lilasGlassCard(cornerRadius: 29)
+        // 原整条 .lilasGlassCard(cornerRadius: 29)，改作单张唱片选中环。
         .padding(.horizontal, 14)
     }
 
@@ -281,21 +279,22 @@ private struct AlbumTile: View {
     @State private var image: UIImage?
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        let shape = Circle()
         let palette = ProceduralPosterPalette.palette(for: game)
         AlbumPrint(image: image, tint: palette.accent, seed: Int(game.id.uuid.0))
             .frame(width: 64, height: 64)
-            .overlay(alignment: .bottomLeading) {
+            .overlay(alignment: .center) {
                 if image == nil {
                     Text(game.title).font(.caption.bold()).foregroundStyle(.white)
                         .lineLimit(2).minimumScaleFactor(0.75).truncationMode(.middle)
-                        .multilineTextAlignment(.leading).shadow(radius: 3).padding(5)
+                        .multilineTextAlignment(.center).shadow(radius: 3).padding(7)
                 }
             }
             .clipShape(shape)
             .overlay(shape.strokeBorder(.white.opacity(0.45), lineWidth: 0.7))
-            .overlay(shape.inset(by: -3).strokeBorder(.primary.opacity(active ? 0.68 : 0), lineWidth: 1.5))
-            .scaleEffect(active ? 1 : 0.92)
+            .overlay(shape.inset(by: -3).strokeBorder(.primary.opacity(active ? 0.78 : 0), lineWidth: 1.6))
+            .shadow(color: .black.opacity(0.18), radius: 4, y: 4)
+            .scaleEffect(active ? 1 : 0.84)
             .task(id: "\(game.id)-\(game.coverRelPath)-\(store.coverRevision)") {
                 let result = await CoverArtworkCache.shared.load(for: game, store: store)
                 if !Task.isCancelled { image = result.image }
@@ -326,14 +325,11 @@ private struct AlbumStage: View {
         let travel = d * 0.94
         let progress = reduceMotion || pages.count < 2 ? 0 : min(1, max(-1, pull / travel))
         ZStack {
-            Circle().stroke(hue.opacity(0.52), style: StrokeStyle(lineWidth: 0.9, dash: [1, 5]))
-                .frame(width: d * 1.09, height: d * 1.09)
-            Circle().stroke(.primary.opacity(0.11), lineWidth: 0.5)
-                .frame(width: d * 1.135, height: d * 1.135)
-            Image(systemName: "sparkle").font(.system(size: 18)).foregroundStyle(.primary.opacity(0.65))
-                .offset(x: -d * 0.395, y: -d * 0.405)
-            Image(systemName: "sparkle").font(.system(size: 12)).foregroundStyle(.primary.opacity(0.65))
-                .offset(x: d * 0.449, y: d * 0.346)
+            // [Codex 2026-12-14] 原虚线和星点改为半透明唱盘托架，反光角度跟手。
+            Circle().fill(.ultraThinMaterial)
+                .overlay(Circle().strokeBorder(.white.opacity(0.46), lineWidth: 1))
+                .frame(width: d * 1.075, height: d * 1.075)
+                .shadow(color: .black.opacity(0.14), radius: d * 0.041, y: d * 0.042)
             if pages.isEmpty {
                 AlbumDisc(image: nil, tint: hue, number: 0, seed: 0)
                     .frame(width: d, height: d)
@@ -347,7 +343,13 @@ private struct AlbumStage: View {
                 AlbumDisc(image: page.art?.image, tint: tint, number: page.number, seed: Int(page.id.uuid.0))
                     .frame(width: d, height: d)
                     .drawingGroup()
-                    .shadow(color: .black.opacity(0.18), radius: d * 0.037, y: d * 0.055)
+                    .overlay {
+                        Circle().fill(AngularGradient(colors: [.clear, .white.opacity(0.26), .clear,
+                            .clear, .clear, .white.opacity(0.16), .clear, .clear, .clear], center: .center))
+                            .mask(Annulus(inner: 0.106))
+                            .rotationEffect(.degrees(-88 - Double(progress) * 85))
+                    }
+                    .shadow(color: .black.opacity(0.3), radius: d * 0.02, y: d * 0.02)
                     .rotationEffect(.degrees(reduceMotion ? 0 : Double(x) * 32))
                     .rotation3DEffect(.degrees(reduceMotion ? 0 : Double(x) * -24), axis: (0, 1, 0), perspective: 0.55)
                     .scaleEffect(reduceMotion ? 1 : 1 - depth * 0.22)

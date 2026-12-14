@@ -3,6 +3,7 @@ import SwiftUI
 
 struct GameDetailSheet: View {
     @State var game: GameItem
+    @AppStorage(LaunchDiagnostics.preference) private var debugEnabled = false
     @ObservedObject var store: GameLibraryStore
     var onLaunch: ((GameItem) -> Void)? = nil
 
@@ -39,14 +40,16 @@ struct GameDetailSheet: View {
                                 Divider().opacity(0.35)
                                 infoRow("识别引擎", game.engineName)
                                 Divider().opacity(0.35)
-                                infoRow("渲染管线", game.renderMode.label)
-                                Divider().opacity(0.35)
+                                if debugEnabled {
+                                    infoRow("渲染管线", game.renderMode.label)
+                                    Divider().opacity(0.35)
+                                }
                                 infoRow("导入方式", game.importMode.badgeText)
                                 if game.playSeconds > 0 {
                                     Divider().opacity(0.35)
                                     infoRow("累计游玩", formattedPlayDuration(game.playSeconds))
                                 }
-                                if !game.entryFile.isEmpty {
+                                if debugEnabled, !game.entryFile.isEmpty {
                                     Divider().opacity(0.35)
                                     infoRow("入口文件", game.entryFile, monospaced: true)
                                 }
@@ -180,8 +183,12 @@ struct GameDetailSheet: View {
                         }
 
                         // Save Snapshots Time Machine Card
-                        detailSectionCard(title: "存档时光机") {
+                        detailSectionCard(title: "存档备份") {
                             VStack(alignment: .leading, spacing: 12) {
+                                if game.engineId == "cmvs" {
+                                    Text("包含存档和游戏设置。重新导入后不会自动关联旧存档。")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
                                 Button {
                                     LilaSHaptics.medium()
                                     store.backupSaves(for: game)
@@ -190,7 +197,7 @@ struct GameDetailSheet: View {
                                     HStack {
                                         Image(systemName: "externaldrive.badge.plus")
                                             .foregroundStyle(LilaSTheme.lilac)
-                                        Text("立即备份当前 savedata 存档快照")
+                                        Text("备份当前存档")
                                             .font(.subheadline.weight(.semibold))
                                         Spacer()
                                     }
@@ -222,54 +229,57 @@ struct GameDetailSheet: View {
                                         }
                                     }
                                 } else {
-                                    Text("暂无历史快照；备份会安全存入本机隔离目录，不覆盖原档。")
+                                    Text("暂无快照。备份会单独保存在本机。")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
                             }
                         }
 
-                        // Rust Core Detection Confidence & Signals
-                        detailSectionCard(title: "Rust 内核识别报告") {
-                            VStack(alignment: .leading, spacing: 12) {
-                                HStack {
-                                    Text("识别置信度")
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
-                                    Spacer()
-                                    Text("\(game.confidence)%")
-                                        .font(.subheadline.monospaced().weight(.semibold))
-                                        .foregroundStyle(LilaSTheme.lilac)
-                                }
-
-                                GeometryReader { geo in
-                                    ZStack(alignment: .leading) {
-                                        Capsule().fill(.secondary.opacity(0.18))
-                                        Capsule()
-                                            .fill(
-                                                LinearGradient(
-                                                    colors: [LilaSTheme.lilac, LilaSTheme.roseMist],
-                                                    startPoint: .leading,
-                                                    endPoint: .trailing
-                                                )
-                                            )
-                                            .frame(width: geo.size.width * CGFloat(max(0, min(game.confidence, 100))) / 100.0)
+                        // [Codex 2026-12-14] 原识别报告常驻，技术细节随 Debug 显示。
+                        if debugEnabled {
+                            // Rust Core Detection Confidence & Signals
+                            detailSectionCard(title: "Rust 内核识别报告") {
+                                VStack(alignment: .leading, spacing: 12) {
+                                    HStack {
+                                        Text("识别置信度")
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                        Spacer()
+                                        Text("\(game.confidence)%")
+                                            .font(.subheadline.monospaced().weight(.semibold))
+                                            .foregroundStyle(LilaSTheme.lilac)
                                     }
-                                }
-                                .frame(height: 6)
 
-                                if !game.signals.isEmpty {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        ForEach(game.signals, id: \.self) { sig in
-                                            Text(sig)
-                                                .font(.caption2.monospaced())
-                                                .foregroundStyle(.secondary)
-                                                .padding(.horizontal, 10)
-                                                .padding(.vertical, 5)
-                                                .background(.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    GeometryReader { geo in
+                                        ZStack(alignment: .leading) {
+                                            Capsule().fill(.secondary.opacity(0.18))
+                                            Capsule()
+                                                .fill(
+                                                    LinearGradient(
+                                                        colors: [LilaSTheme.lilac, LilaSTheme.roseMist],
+                                                        startPoint: .leading,
+                                                        endPoint: .trailing
+                                                    )
+                                                )
+                                                .frame(width: geo.size.width * CGFloat(max(0, min(game.confidence, 100))) / 100.0)
                                         }
                                     }
-                                    .padding(.top, 2)
+                                    .frame(height: 6)
+
+                                    if !game.signals.isEmpty {
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            ForEach(game.signals, id: \.self) { sig in
+                                                Text(sig)
+                                                    .font(.caption2.monospaced())
+                                                    .foregroundStyle(.secondary)
+                                                    .padding(.horizontal, 10)
+                                                    .padding(.vertical, 5)
+                                                    .background(.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                            }
+                                        }
+                                        .padding(.top, 2)
+                                    }
                                 }
                             }
                         }
@@ -327,7 +337,7 @@ struct GameDetailSheet: View {
                 get: { pendingRestoreSnapshot != nil },
                 set: { if !$0 { pendingRestoreSnapshot = nil } }
             )) {
-                Button("恢复并覆盖当前 savedata", role: .destructive) {
+                Button("恢复并覆盖同名文件", role: .destructive) {
                     if let snap = pendingRestoreSnapshot {
                         store.restoreSaveSnapshot(snap, for: game)
                     }
@@ -338,7 +348,7 @@ struct GameDetailSheet: View {
                 }
             } message: {
                 if let snap = pendingRestoreSnapshot {
-                    Text("将把快照 \(snap.name)（\(snap.formattedSize)）写回游戏目录的 savedata。")
+                    Text("将把快照 \(snap.name)（\(snap.formattedSize)）写回此游戏的存档目录。")
                 }
             }
             .onChange(of: pickedPhotoItem) { _, newItem in
@@ -428,14 +438,9 @@ struct GameDetailSheet: View {
 
             content()
                 .padding(16)
-                .background(
-                    LilaSTheme.cardFill(for: colorScheme),
-                    in: RoundedRectangle(cornerRadius: 20, style: .continuous)
-                )
-                .overlay {
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .strokeBorder(LilaSTheme.hairline(for: colorScheme), lineWidth: 0.6)
-                }
+                // [Codex 2026-12-14] 原 cardFill + hairline，随系统切换原生玻璃和材质回退。
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .lilasGlassCard(cornerRadius: 24)
         }
         .padding(.horizontal, 18)
     }

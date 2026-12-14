@@ -278,13 +278,23 @@ final class GameLibraryStore: ObservableObject {
         .sorted { $0.name > $1.name }
     }
 
+    // [Codex 2026-12-14] 原两处 resolved.url.appendingPathComponent("savedata") 误指向 CMVS 游戏包。
+    private func resolveSaveDirectory(for item: GameItem) -> (url: URL, stopScope: () -> Void)? {
+        if item.engineId == "cmvs" {
+            guard let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
+            return (support.appendingPathComponent("AriaS/CMVS/\(item.id.uuidString)", isDirectory: true), {})
+        }
+        guard let root = resolveGameURL(for: item) else { return nil }
+        return (root.url.appendingPathComponent("savedata", isDirectory: true), root.stopScope)
+    }
+
     func restoreSaveSnapshot(_ snapshot: SaveSnapshotInfo, for item: GameItem) {
-        guard let resolved = resolveGameURL(for: item) else {
-            showToast("无法访问游戏目录，请重新授权。")
+        guard let resolved = resolveSaveDirectory(for: item) else {
+            showToast("无法访问存档目录，请检查授权。")
             return
         }
         defer { resolved.stopScope() }
-        let saveDir = resolved.url.appendingPathComponent("savedata", isDirectory: true)
+        let saveDir = resolved.url
         let rc = LilaSCoreBridge.restoreSaveDir(from: snapshot.url, to: saveDir)
         showToast(rc == 0 ? "已恢复存档快照（\(snapshot.name)）" : "恢复存档失败（错误码 \(rc)）")
     }
@@ -583,15 +593,14 @@ final class GameLibraryStore: ObservableObject {
     }
 
     func backupSaves(for item: GameItem) {
-        guard let resolved = resolveGameURL(for: item) else {
-            showToast("无法访问游戏目录，请重新授权。")
+        guard let resolved = resolveSaveDirectory(for: item) else {
+            showToast("无法访问存档目录，请检查授权。")
             return
         }
         defer { resolved.stopScope() }
-
-        let saveDir = resolved.url.appendingPathComponent("savedata", isDirectory: true)
+        let saveDir = resolved.url
         guard fm.fileExists(atPath: saveDir.path) else {
-            showToast("当前游戏目录下暂无 savedata 存档目录。")
+            showToast("还没有可备份的存档。")
             return
         }
 

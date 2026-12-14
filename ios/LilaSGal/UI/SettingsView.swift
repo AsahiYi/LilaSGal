@@ -6,12 +6,10 @@ struct SettingsView: View {
     @AppStorage("lilas.appearanceMode") private var appearanceRaw: String = AppearanceMode.system.rawValue
     @Environment(\.colorScheme) private var colorScheme
     @State private var showDiagnosticsLog = false
-    // [DSH-AUTO-MODAL 20261208] 自动确认「提示类」游戏弹窗
-    @AppStorage("lilas.player.autoConfirmInfoModal") private var autoConfirmInfoModal = false
-
-    private var appearanceMode: AppearanceMode {
-        AppearanceMode(rawValue: appearanceRaw) ?? .system
-    }
+    // [Codex 2026-12-14] 原 lilas.player.autoConfirmInfoModal 根据标题猜测操作，改由玩家决定。
+    @AppStorage(LaunchDiagnostics.preference) private var debugEnabled = false
+    @Environment(\.dismiss) private var dismiss
+    private let engines = EngineRegistry.allDescriptors
 
     private var activeFontInfo: InstalledFontInfo? {
         guard let selected = store.defaultFontFileName else { return nil }
@@ -33,13 +31,13 @@ struct SettingsView: View {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 20) {
                         appearanceCard
-                        gameplayCard
+                        floatingCard
+                        diagnosticsCard
                         bundledEnginesCard
                         fontWorkshopCard
                         localizationCard
                         gesturesGuideCard
-                        diagnosticsCard
-                        coreArchitectureCard
+                        aboutCard
                         Spacer().frame(height: 36)
                     }
                     .padding(.horizontal, 18)
@@ -49,6 +47,9 @@ struct SettingsView: View {
             }
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
             .onAppear {
                 store.refreshInstalledFonts()
             }
@@ -58,141 +59,48 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - 1. Visual Appearance Switcher (System / Light / Dark)
-
+    // [Codex 2026-12-14] 原 miniPhonePreview 和逐行许可证见 af34c51。用系统分段选项，按收藏分组。
     private var appearanceCard: some View {
-        settingsCard(title: "外观与色彩", subtitle: "浅色通透水晶 / 黑色影院沉浸，实时生效") {
-            HStack(spacing: 12) {
-                ForEach(AppearanceMode.allCases) { mode in
-                    let isSelected = (appearanceMode == mode)
-                    Button {
-                        LilaSHaptics.selection()
-                        withAnimation(LilaSMotion.snappy) {
-                            appearanceRaw = mode.rawValue
-                        }
-                    } label: {
-                        VStack(spacing: 9) {
-                            miniPhonePreview(for: mode)
-                                .frame(height: 78)
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .strokeBorder(
-                                            isSelected ? LilaSTheme.lilac : LilaSTheme.hairline(for: colorScheme),
-                                            lineWidth: isSelected ? 2.2 : 0.8
-                                        )
-                                }
-                                .shadow(
-                                    color: isSelected ? LilaSTheme.lilac.opacity(0.32) : .clear,
-                                    radius: 10,
-                                    x: 0,
-                                    y: 4
-                                )
-
-                            HStack(spacing: 4) {
-                                Image(systemName: mode.iconName)
-                                    .font(.system(size: 11, weight: .semibold))
-                                Text(mode.title)
-                                    .font(.system(size: 12, weight: isSelected ? .bold : .medium, design: .rounded))
-                            }
-                            .foregroundStyle(isSelected ? LilaSTheme.lilac : .secondary)
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(ScalePressButtonStyle(pressedScale: 0.95))
-                }
-            }
+        settingsCard(title: "外观与色彩") {
+            Picker("外观", selection: $appearanceRaw) {
+                ForEach(AppearanceMode.allCases) { mode in Text(mode.title).tag(mode.rawValue) }
+            }.pickerStyle(.segmented)
         }
     }
 
-    private func miniPhonePreview(for mode: AppearanceMode) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        return ZStack {
-            switch mode {
-            case .light:
-                Color(red: 0.96, green: 0.95, blue: 0.98)
-                VStack(spacing: 6) {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(LinearGradient(colors: [LilaSTheme.lilac.opacity(0.65), LilaSTheme.roseMist.opacity(0.55)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                        .frame(height: 28)
-                    HStack(spacing: 5) {
-                        RoundedRectangle(cornerRadius: 4).fill(Color.black.opacity(0.08))
-                        RoundedRectangle(cornerRadius: 4).fill(Color.black.opacity(0.08))
-                    }
-                }
-                .padding(8)
-
-            case .dark:
-                Color(red: 0.06, green: 0.06, blue: 0.09)
-                VStack(spacing: 6) {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(LinearGradient(colors: [LilaSTheme.lilac.opacity(0.75), Color.indigo.opacity(0.55)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                        .frame(height: 28)
-                    HStack(spacing: 5) {
-                        RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.14))
-                        RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.14))
-                    }
-                }
-                .padding(8)
-
-            case .system:
-                HStack(spacing: 0) {
-                    Color(red: 0.96, green: 0.95, blue: 0.98)
-                    Color(red: 0.06, green: 0.06, blue: 0.09)
-                }
-                VStack(spacing: 6) {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(LinearGradient(colors: [LilaSTheme.lilac.opacity(0.75), LilaSTheme.roseMist.opacity(0.60)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                        .frame(height: 28)
-                    Capsule()
-                        .fill(.ultraThinMaterial)
-                        .frame(width: 34, height: 10)
-                }
-                .padding(8)
-            }
+    private var floatingCard: some View {
+        settingsCard(title: "游戏悬浮球", subtitle: "拖动改变位置，轻点打开菜单。三指轻点也能打开。") {
+            FloatingMenuPreferences()
         }
-        .clipShape(shape)
     }
-
-    // MARK: - 1b. Bundled Dynamic Engine Frameworks
 
     private var bundledEnginesCard: some View {
-        settingsCard(title: "内置运行引擎", subtitle: "每个引擎独立隔离为嵌入式 .framework，按需动态加载") {
-            VStack(spacing: 11) {
-                ForEach(Array(EngineRegistry.allDescriptors.enumerated()), id: \.element.id) { idx, eng in
-                    if idx > 0 {
-                        Divider().opacity(0.30)
-                    }
-                    HStack(spacing: 10) {
-                        Circle()
-                            .fill(eng.isInstalled ? Color.green : Color.secondary.opacity(0.35))
-                            .frame(width: 8, height: 8)
-                            .shadow(color: eng.isInstalled ? .green.opacity(0.6) : .clear, radius: 4)
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(eng.displayName)
-                                .font(.subheadline.weight(.medium))
-                            Text(eng.licenseSummary)
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.secondary)
+        let counts = Dictionary(grouping: store.games.compactMap { EngineRegistry.frameworkName(for: $0.engineId) }, by: { $0 }).mapValues(\.count)
+        let others = engines.filter { counts[$0.frameworkName] == nil }
+        return settingsCard(title: "游戏引擎", subtitle: "导入时自动匹配，已内置 \(engines.filter(\.isInstalled).count) 种。") {
+            VStack(spacing: 14) {
+                ForEach(engines.filter { counts[$0.frameworkName] != nil }) { engine in
+                    engineRow(engine, count: counts[engine.frameworkName] ?? 0)
+                }
+                if !others.isEmpty {
+                    DisclosureGroup(counts.isEmpty ? "查看全部引擎" : "其他引擎") {
+                        ForEach(others) { engine in
+                            engineRow(engine, count: 0).padding(.top, 12)
                         }
-
-                        Spacer()
-
-                        // [Muse 2026-12-11] 未内置引擎（含开发中的 ONS）如实标「开发中」，
-                        // 原文是「规划中」；框架随包内置后自动变「已内置就绪」。
-                        Text(eng.isInstalled ? "已内置就绪" : "开发中")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(eng.isInstalled ? Color.green : .secondary)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(
-                                (eng.isInstalled ? Color.green : Color.secondary).opacity(0.14),
-                                in: Capsule()
-                            )
-                    }
+                    }.font(.subheadline)
                 }
             }
         }
+    }
+
+    private func engineRow(_ engine: BundledEngineDescriptor, count: Int) -> some View {
+        HStack {
+            Image(systemName: engine.isInstalled ? "checkmark.circle.fill" : "exclamationmark.circle")
+                .foregroundStyle(engine.isInstalled ? Color.green : Color.orange)
+            Text(engine.displayName)
+            Spacer()
+            Text(engine.isInstalled ? (count == 0 ? "已内置" : "\(count) 部") : "未安装").foregroundStyle(.secondary)
+        }.font(.subheadline)
     }
 
     // MARK: - 2. Live Chinese Font Workshop (Galgame Dialogue Preview)
@@ -200,7 +108,7 @@ struct SettingsView: View {
     private var fontWorkshopCard: some View {
         // [Codex 2026-12-13] 原行将 Swift 闭合符号注释掉，恢复调用，保留 AriaS 文案。
         // settingsCard(title: "中文字体工坊", subtitle: "将 .ttf / .otf / .ttc 放入「文件 → AriaS → Fonts」即可实时试看" // [Muse 2026-12-13] 原 LilaSGal，改名 AriaS) {
-        settingsCard(title: "中文字体工坊", subtitle: "将 .ttf / .otf / .ttc 放入「文件 → AriaS → Fonts」即可实时试看") {
+        settingsCard(title: "对话字体", subtitle: "将字体放入「文件 → AriaS → Fonts」。支持自定义字体的游戏会使用此选择。") {
             VStack(alignment: .leading, spacing: 14) {
                 // Miniature Visual Novel Dialogue Stage
                 ZStack(alignment: .bottomLeading) {
@@ -293,7 +201,7 @@ struct SettingsView: View {
     // MARK: - 3. Default Localization Encoding
 
     private var localizationCard: some View {
-        settingsCard(title: "中文汉化默认配置") {
+        settingsCard(title: "文字编码") {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("新导入游戏默认编码")
@@ -316,7 +224,7 @@ struct SettingsView: View {
     // MARK: - 4. Visual Gesture Guide Grid
 
     private var gesturesGuideCard: some View {
-        settingsCard(title: "极简全屏手势") {
+        settingsCard(title: "手势指南") {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
                 gestureTile(icon: "hand.tap.fill", title: "单指轻点", desc: "推进剧情 / 左键")
                 gestureTile(icon: "hand.point.up.left.fill", title: "双指轻点", desc: "呼出游戏右键菜单")
@@ -348,117 +256,36 @@ struct SettingsView: View {
         )
     }
 
-    // MARK: - 4b. Engine Launch Diagnostics Log
-
+    // [Codex 2026-12-14] 原常驻诊断、核心架构与 gameplayCard 见 af34c51。日志仅在主动开启时显示。
     private var diagnosticsCard: some View {
-        // [Codex 2026-12-13] 原行将 Swift 闭合符号注释掉，恢复调用，保留 AriaS 文案。
-        // settingsCard(title: "启动诊断日志", subtitle: "实时落盘至「文件 → AriaS → Logs」，遇闪退或报错可一键复制定位" // [Muse 2026-12-13] 原 LilaSGal，改名 AriaS) {
-        settingsCard(title: "启动诊断日志", subtitle: "实时落盘至「文件 → AriaS → Logs」，遇闪退或报错可一键复制定位") {
-            Button {
-                LilaSHaptics.light()
-                showDiagnosticsLog = true
-            } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "doc.text.magnifyingglass")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(LilaSTheme.lilac)
-                        .frame(width: 34, height: 34)
-                        .background(LilaSTheme.lilac.opacity(0.15), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        settingsCard(title: "问题排查") {
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle("Debug 调试模式", isOn: $debugEnabled).accessibilityIdentifier("settings.debug")
+                    .onChange(of: debugEnabled) { _, enabled in LaunchDiagnostics.setEnabled(enabled) }
+                if debugEnabled {
+                    Text("日志保存在本机，可能包含游戏名和文件路径。分享前请检查内容。关闭后保留已有记录。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button { showDiagnosticsLog = true } label: {
+                        Label("查看与导出日志", systemImage: "doc.text.magnifyingglass")
+                    }.accessibilityIdentifier("settings.logs")
+                }
+            }
+        }
+    }
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("查看 / 复制上次启动日志")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                        Text("包含框架加载、引擎日志与异常信号轨迹")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+    private var aboutCard: some View {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        return settingsCard(title: "关于") {
+            VStack(spacing: 12) {
+                LabeledContent("AriaS by LilaS", value: "\(version) (\(build))")
+                DisclosureGroup("引擎开源许可") {
+                    ForEach(engines) { engine in
+                        LabeledContent(engine.displayName, value: engine.licenseSummary).font(.caption).padding(.top, 8)
                     }
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
                 }
-            }
-            .buttonStyle(ScalePressButtonStyle(pressedScale: 0.98))
-        }
-    }
-
-    // MARK: - 5. Rust Core & Architecture Status
-
-    private var coreArchitectureCard: some View {
-        settingsCard(title: "核心架构与合规状态") {
-            VStack(spacing: 11) {
-                HStack {
-                    HStack(spacing: 7) {
-                        Circle()
-                            .fill(Color.green)
-                            .frame(width: 8, height: 8)
-                            .shadow(color: .green.opacity(0.65), radius: 4)
-                        Text("Rust 内核")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Text(LilaSCoreBridge.versionString)
-                        .font(.caption.monospaced().weight(.medium))
-                }
-                Divider().opacity(0.35)
-                statusRow(
-                    "App 版本",
-                    "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?") (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"))"
-                )
-                Divider().opacity(0.35)
-                statusRow("C ABI 协议", "v\(LilaSCoreBridge.abiVersion)")
-                Divider().opacity(0.35)
-                statusRow("渲染管线", "SwiftUI + Metal 三模宿主")
-                Divider().opacity(0.35)
-                statusRow("JIT 需求", "零 JIT（通用自签 / 商店兼容）")
-                Divider().opacity(0.35)
-                // [Muse 2026-12-11] 原文：「零 GPL / AGPL；后续接入的嵌入式引擎框架严格限定 MIT / Apache-2.0 / BSD / ISC / MPL-2.0」；
-                // 原因：ONS 已作为唯一 GPL 例外内置（独立框架、附 GPL 文本与上游声明），原文与事实矛盾（UI 审查事实错误项）。
-                Text("AriaS 外壳与 Rust 核心均为 100% 干净自研（Clean-room）；嵌入式引擎以 MIT / Apache-2.0 / BSD / ISC / MPL-2.0 合规开源实现为主，ONS 为唯一 GPL 例外（独立框架，包内附 GPL 文本与上游声明）。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 2)
-                // [Muse 2026-12-13] 改名署名：AriaS 为主名，LilaS 为品牌衬托（Yi 拍板，类似 by LilaS）
-                Text("AriaS by LilaS")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 2)
-            }
-        }
-    }
-
-    private func statusRow(_ label: String, _ value: String) -> some View {
-        HStack {
-            Text(label)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            Spacer()
-            Text(value)
-                .font(.subheadline.weight(.medium))
-        }
-    }
-
-    // MARK: - [DSH-AUTO-MODAL 20261208] 游戏体验
-    // TODO(Neon): 这张卡片的**位置、文案、视觉样式归 Neon 重做**。
-    //              苏苏这里只提供逻辑与一个最小可用卡片（默认关，不影响现有行为）；
-    //              要挪到别的分组、换图标/配色/说明，直接改这个 gameplayCard 即可。
-
-    private var gameplayCard: some View {
-        settingsCard(title: "游戏体验", subtitle: "提示弹窗的自动处理") {
-            Toggle(isOn: $autoConfirmInfoModal) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("自动确认游戏提示")
-                        .font(.system(size: 15, weight: .semibold, design: .rounded))
-                    Text("仅自动关闭 Information / 提示类弹窗；报错与选择框不会自动确认。")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .tint(LilaSTheme.lilac)
+            }.font(.subheadline)
         }
     }
 
@@ -482,14 +309,9 @@ struct SettingsView: View {
 
             content()
                 .padding(16)
-                .background(
-                    LilaSTheme.cardFill(for: colorScheme),
-                    in: RoundedRectangle(cornerRadius: 22, style: .continuous)
-                )
-                .overlay {
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .strokeBorder(LilaSTheme.hairline(for: colorScheme), lineWidth: 0.6)
-                }
+                // [Codex 2026-12-14] 原 cardFill + hairline，随系统切换原生玻璃和材质回退。
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .lilasGlassCard(cornerRadius: 24)
         }
     }
 }

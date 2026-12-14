@@ -31,10 +31,38 @@ final class Album: XCTestCase {
     sleep(1)
     app.buttons["设置"].tap()
     XCTAssertTrue(app.staticTexts["外观与色彩"].waitForExistence(timeout: 6))
+    // [Codex 2026-12-14] 测试模拟器默认关闭，验证开关往返及入口可见性。
+    let debug = app.switches["settings.debug"].firstMatch
+    let logs = app.buttons["settings.logs"]
+    XCTAssertTrue(debug.waitForExistence(timeout: 5))
+    XCTAssertFalse(logs.exists)
+    let toggle = debug.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5))
+    toggle.tap()
+    XCTAssertTrue(logs.waitForExistence(timeout: 4))
+    toggle.tap()
+    XCTAssertTrue(logs.waitForNonExistence(timeout: 4))
   }
 }
 extension Album {
     // [Codex 2026-12-14] Optional fixture, includes first conversion on a cold cache.
+    // [Codex 2026-12-14] 独立运行，要求已导入天津罪并创建存档。仅备份，不覆盖原槽位。
+    @MainActor func testCMVSSnapshot() {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "com.lilasgal.app")
+        app.launch()
+        let disc = app.buttons["album.disc"]
+        XCTAssertTrue(disc.waitForExistence(timeout: 12))
+        if !disc.label.contains("天津罪") { app.buttons["天津罪"].firstMatch.tap() }
+        XCTAssertTrue(disc.label.contains("天津罪"))
+        disc.tap()
+        let backup = app.buttons["备份当前存档"]
+        XCTAssertTrue(backup.waitForExistence(timeout: 8))
+        for _ in 0..<5 where !backup.isHittable { app.swipeUp() }
+        let count = app.buttons.matching(identifier: "恢复").count
+        backup.tap()
+        XCTAssertTrue(app.buttons.matching(identifier: "恢复").element(boundBy: count).waitForExistence(timeout: 5))
+    }
+
     @MainActor func testCMVSExit() { checkExit("天津罪") }
     @MainActor func testONSExit() { checkExit("妹调") }
     @MainActor func testKrkrExit() { checkExit("星光咖啡馆") }
@@ -42,6 +70,8 @@ extension Album {
     @MainActor private func checkExit(_ name: String) {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "com.lilasgal.app")
+        // [Codex 2026-12-14] 只给测试进程开启诊断，run.sh 需要读取本次开关记录。
+        app.launchArguments += ["-lilas.debug.enabled", "YES"]
         app.launchEnvironment["LILAS_SIM_AUTO_MODAL"] = "1"
         app.launch()
         let collection = app.buttons["album.collection"]
@@ -62,6 +92,13 @@ extension Album {
         sleep(name == "天津罪" ? 15 : 4) // 原 sleep(4)
         print("player",app.frame,"exposed",exposed)
         XCTAssertGreaterThan(app.frame.width,app.frame.height)
+        if name == "天津罪" {
+            let start = menu.frame.midX
+            let target = app.coordinate(withNormalizedOffset: CGVector(dx: start > app.frame.midX ? 0.23 : 0.77, dy: 0.38))
+            menu.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.25, thenDragTo: target)
+            XCTAssertGreaterThan(abs(menu.frame.midX - start), 70)
+            XCTAssertFalse(app.collectionViews.firstMatch.exists)
+        }
         menu.tap()
         let exit = app.buttons["退出当前游戏"]
         let list = app.collectionViews.firstMatch

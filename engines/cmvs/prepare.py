@@ -53,8 +53,12 @@ patch(core+"host/filesystem.rs", "    /// Open an existing file for reading.\n  
       "    fn aria_cache(&self) -> Option<&Path> { None }\n    /// Open an existing file for reading.\n    fn open_read")
 patch(apple+"src/lib.rs", "mod inspect;", "mod inspect;\nmod overlay;")
 patch(apple+"src/lib.rs", "    user: PathBuf,", "    user: PathBuf,\n    cache: Option<PathBuf>,")
+# [Codex 2026-12-14] Use one Rust canonical root for key.cfg, boot, audio and resource checks.
+# Foundation can give us /var/... while realpath returns /private/var/... .
+patch(apple+"src/lib.rs", "fn open(c: Config) -> Result<Self> {", """fn open(mut c: Config) -> Result<Self> {
+        c.root = c.root.canonicalize()?;""")
 patch(apple+"src/lib.rs", "let boot = inspect::bootstrap(&c.root, c.profile.as_deref(), &c.encoding)?;", """let boot = if let Some(cache) = c.cache {
-            let fs = overlay::Overlay { root: c.root.canonicalize()?, cache };
+            let fs = overlay::Overlay { root: c.root.clone(), cache };
             cmvs_host::GameBootstrap::load(std::sync::Arc::new(fs), &c.root, Some("cmvs-20160201"),
                 cmvs_host::EncodingPolicy::Explicit(cmvs_font::text_codec::parse("utf-8")?))?
         } else { inspect::bootstrap(&c.root, c.profile.as_deref(), &c.encoding)? };""")
@@ -103,3 +107,17 @@ patch(core+"host/movie.rs", "        relative.extend_from_slice(name);", r"""   
             relative = b"Pk\\".to_vec();
         }
         relative.extend_from_slice(name);""")
+
+# [Codex 2026-12-14] An iPhone has no Windows title-bar icon. The mobile
+# Amatsutsumi distribution omits this one optional asset. Keep errors for
+# invalid files, path escapes, permission failures and every other resource.
+patch(core+"host/platform.rs", "                let bytes = assets.read(&name)?;", """                let bytes = match assets.read(&name) {
+                    #[cfg(target_os = "ios")]
+                    Err(e) if name.eq_ignore_ascii_case(b"amatsutsumi.ico") && e
+                        .downcast_ref::<crate::host::filesystem::PathError>()
+                        .is_some_and(|error| error.is_not_found()) => {
+                        call.complete(0x4004)?;
+                        return Ok(PlatformEvent::Applied);
+                    }
+                    other => other?,
+                };""")
