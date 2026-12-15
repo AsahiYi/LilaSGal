@@ -373,7 +373,29 @@ struct GameDetailSheet: View {
                     }
                 }
                 .lilasSoftScrollEdges()
+
+                if let banner = store.statusBanner {
+                    VStack {
+                        HStack(spacing: 8) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(LilaSTheme.lilacBright)
+                            Text(banner)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .lilasGlassCapsule(interactive: false)
+                        .padding(.top, 8)
+                        .padding(.horizontal, 18)
+                        Spacer()
+                    }
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
+                }
             }
+            .animation(LilaSMotion.snappy, value: store.statusBanner)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {

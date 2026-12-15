@@ -702,8 +702,9 @@ final class GameLibraryStore: ObservableObject {
                 showToast("所选压缩包里没有存档文件。")
                 return
             }
+            let effectiveSource = resolveEffectiveGameRoot(in: stageDir)
             try fm.createDirectory(at: saveDir, withIntermediateDirectories: true)
-            let rc = LilaSCoreBridge.backupSaveDir(from: stageDir, to: saveDir)
+            let rc = LilaSCoreBridge.backupSaveDir(from: effectiveSource, to: saveDir)
             showToast(rc == 0 ? "已从文件导入 \(count) 个存档文件（原存档已自动备份）" : "写入存档失败（错误码 \(rc)）")
         } catch {
             showToast("导入存档失败：\(error.localizedDescription)")

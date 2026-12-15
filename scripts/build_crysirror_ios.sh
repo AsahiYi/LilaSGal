@@ -78,15 +78,81 @@ fi
   git checkout --force "${COMMIT}"
 )
 
-# Disable unity-player feature in crysirror-shinkiemu to keep binary focused on 2D VN/RPG engines
+# 1) Disable unity-player feature in crysirror-shinkiemu to keep binary focused on 2D VN/RPG engines
+# 2) Register the 7 additional already-compiled 2D engines (LiveMaker, RGSS XP/VX/VXAce, RPG2k/2003, WOLF)
+#    in crysirror-shinkiemu's ENGINES + APIS tables so Shinki ABI open() accepts them directly.
 python3 - "${SRC_DIR}" << 'PY'
 import pathlib, sys
-p = pathlib.Path(sys.argv[1]) / "crates/crysirror-shinkiemu/Cargo.toml"
-txt = p.read_text(encoding="utf-8")
+
+root = pathlib.Path(sys.argv[1])
+p_toml = root / "crates/crysirror-shinkiemu/Cargo.toml"
+txt = p_toml.read_text(encoding="utf-8")
 old = 'crysirror-launch = { path = "../crysirror-launch", features = ["unity-player"] }'
 new = 'crysirror-launch = { path = "../crysirror-launch" }'
 if old in txt:
-    p.write_text(txt.replace(old, new), encoding="utf-8")
+    p_toml.write_text(txt.replace(old, new), encoding="utf-8")
+
+p_lib = root / "crates/crysirror-shinkiemu/src/lib.rs"
+src = p_lib.read_text(encoding="utf-8")
+marker = '        upstream: "Naughty Dog (Uncharted 2)",\n        family: "naughty-dog",\n        plugin: "crysirror-naughty-dog",\n        configuration: THREE_D_CONFIGURATION,\n    },\n];'
+extra_engines = '''        upstream: "Naughty Dog (Uncharted 2)",
+        family: "naughty-dog",
+        plugin: "crysirror-naughty-dog",
+        configuration: THREE_D_CONFIGURATION,
+    },
+    Engine {
+        upstream: "LiveMaker",
+        family: "livemaker",
+        plugin: "crysirror-livemaker",
+        configuration: COMMON_CONFIGURATION,
+    },
+    Engine {
+        upstream: "RPG Maker XP",
+        family: "rgss",
+        plugin: "crysirror-rgss-xp",
+        configuration: COMMON_CONFIGURATION,
+    },
+    Engine {
+        upstream: "RPG Maker VX",
+        family: "rgss",
+        plugin: "crysirror-rgss-vx",
+        configuration: COMMON_CONFIGURATION,
+    },
+    Engine {
+        upstream: "RPG Maker VX Ace",
+        family: "rgss",
+        plugin: "crysirror-rgss-vxace",
+        configuration: COMMON_CONFIGURATION,
+    },
+    Engine {
+        upstream: "RPG Maker 2000",
+        family: "rpg2k",
+        plugin: "crysirror-rpg2k",
+        configuration: COMMON_CONFIGURATION,
+    },
+    Engine {
+        upstream: "RPG Maker 2003",
+        family: "rpg2k",
+        plugin: "crysirror-rpg2k3",
+        configuration: COMMON_CONFIGURATION,
+    },
+    Engine {
+        upstream: "WOLF RPG Editor",
+        family: "wolf",
+        plugin: "crysirror-wolf",
+        configuration: COMMON_CONFIGURATION,
+    },
+];'''
+
+if 'upstream: "LiveMaker"' not in src:
+    assert "const ENGINES: [Engine; 33] = [" in src, "Expected ENGINES[33]"
+    assert marker in src, "Expected ENGINES end marker"
+    assert "    api::<32>(),\n];" in src, "Expected APIS end marker"
+    src = src.replace("const ENGINES: [Engine; 33] = [", "const ENGINES: [Engine; 40] = [", 1)
+    src = src.replace(marker, extra_engines, 1)
+    extra_apis = "\n".join(f"    api::<{i}>()," for i in range(32, 40)) + "\n];"
+    src = src.replace("    api::<32>(),\n];", extra_apis, 1)
+    p_lib.write_text(src, encoding="utf-8")
 PY
 
 SDK_PATH="$(xcrun --sdk "${SDK_NAME}" --show-sdk-path)"

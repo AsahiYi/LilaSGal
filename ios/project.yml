@@ -8,10 +8,10 @@ options:
 
 settings:
   base:
-    # [AGT-Neon 2026-12-15] 0.2.16 (27): CrySirror 2D unified core (18+ engines), zero-flash async LilaS intro & uncut leaf preview,
-    # streaming ZIP64 extractor, Bluetooth GCController, radial quick shortcuts, iCloud/Files save archive export/import.
-    MARKETING_VERSION: "0.2.16"
-    CURRENT_PROJECT_VERSION: "27"
+    # [AGT-Neon 2026-12-15] 0.2.17 (28): occluded-teardown zero-flash LilaS intro, lightweight inward-arc floating ball,
+    # CrySirror whitelist completion (+LiveMaker/RGSS/RPG2k/WOLF), inline GameDetailSheet toast & save archive unwrap.
+    MARKETING_VERSION: "0.2.17"
+    CURRENT_PROJECT_VERSION: "28"
     # [Codex 2026-12-14] 原 0.2.11 (22)，新增 CMVS。
     # [Codex 2026-12-13] 原 0.2.10 (21)，修复退出与启动显示，更新盘面。
     # [Codex 2026-12-13] 新版 CD 首页。原 MARKETING_VERSION 为 "0.2.9"，CURRENT_PROJECT_VERSION 为 "20"。

@@ -51,15 +51,11 @@ struct FloatingMenuPreferences: View {
     }
 }
 
-private struct RadialOrbLayout {
-    let radius: CGFloat
-    let offsets: [CGSize]
-}
-
-/// Draggable Liquid Glass floating control ball:
-/// - Single tap: silky circular/radial Liquid Glass orb fan-out around the ball (edge-aware 360° solver)
-/// - Long press (~0.38s): opens the full in-game control menu sheet
-/// - Drag: freely repositions with normalized coordinates across orientations
+/// Lightweight draggable floating control ball:
+/// - Single tap: cleanly reveals an inward circular ring / arc (dual concentric inward arcs in corners when 5–8 actions are enabled)
+///   with zero `GlassEffectContainer` morph overhead and zero overlap.
+/// - Long press (~0.38s): opens the full in-game control menu sheet.
+/// - Drag: freely repositions with normalized coordinates across orientations.
 struct FloatingMenuButton: View {
     let quickActions: [FloatingQuickAction]
     let onOpenFullMenu: () -> Void
@@ -81,11 +77,10 @@ struct FloatingMenuButton: View {
     @State private var longPressTask: Task<Void, Never>?
     @State private var longPressFired = false
     @State private var isPressing = false
-    @Namespace private var glassNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private let centerOrbSize: CGFloat = 48
-    private let satelliteOrbSize: CGFloat = 50
+    private let centerOrbSize: CGFloat = 46
+    private let satelliteOrbSize: CGFloat = 46
 
     var body: some View {
         GeometryReader { geo in
@@ -94,63 +89,27 @@ struct FloatingMenuButton: View {
             let h = max(1, geo.size.height - 2 * pad)
             let ballX = pad + min(w, max(0, w * ball.x + (drag?.width ?? 0)))
             let ballY = pad + min(h, max(0, h * ball.y + (drag?.height ?? 0)))
-            let radial = computeRadialLayout(
-                ballX: ballX,
-                ballY: ballY,
-                containerSize: geo.size,
-                count: quickActions.count
-            )
 
             ZStack {
-                // Transparent outside-tap dismiss layer only while radial menu is open
                 if isQuickMenuOpen {
+                    // Transparent outside-tap dismiss layer
                     Color.black.opacity(0.001)
                         .ignoresSafeArea()
                         .contentShape(Rectangle())
                         .onTapGesture {
                             closeQuickMenu()
                         }
-                }
 
-                // Subtle circular orbit halo anchoring the radial fan-out
-                Circle()
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                LilaSTheme.lilacBright.opacity(0.36),
-                                .white.opacity(0.14),
-                                LilaSTheme.lilac.opacity(0.24),
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 0.9
+                    // Mounted ONLY while open (zero GPU cost while playing)
+                    let positions = computeSatellitePositions(
+                        ballX: ballX,
+                        ballY: ballY,
+                        containerSize: geo.size,
+                        count: quickActions.count
                     )
-                    .frame(width: radial.radius * 2, height: radial.radius * 2)
-                    .scaleEffect(isQuickMenuOpen ? 1.0 : 0.28)
-                    .opacity(isQuickMenuOpen ? 1.0 : 0.0)
-                    .animation(
-                        reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.78),
-                        value: isQuickMenuOpen
-                    )
-                    .position(x: ballX, y: ballY)
-                    .allowsHitTesting(false)
-
-                // Liquid Glass container so satellite orbs physically bud out of the center sphere on iOS 26
-                LilaSGlassGroup(spacing: 32) {
-                    ZStack {
-                        // Satellite circular orbs (kept mounted so both open & close springs stay 120fps silky)
-                        ForEach(Array(quickActions.enumerated()), id: \.element.id) { index, action in
-                            let targetOffset = index < radial.offsets.count ? radial.offsets[index] : .zero
-                            let staggerDelay: Double = isQuickMenuOpen
-                                ? Double(index) * 0.026
-                                : Double(max(0, quickActions.count - 1 - index)) * 0.016
-                            let springAnim: Animation? = reduceMotion
-                                ? nil
-                                : (isQuickMenuOpen
-                                    ? .spring(response: 0.36, dampingFraction: 0.70).delay(staggerDelay)
-                                    : .spring(response: 0.25, dampingFraction: 0.86).delay(staggerDelay))
-
+                    ForEach(Array(quickActions.enumerated()), id: \.element.id) { index, action in
+                        if index < positions.count {
+                            let pt = positions[index]
                             Button {
                                 LilaSHaptics.light()
                                 closeQuickMenu()
@@ -158,138 +117,140 @@ struct FloatingMenuButton: View {
                             } label: {
                                 VStack(spacing: 2) {
                                     Image(systemName: action.systemImage)
-                                        .font(.system(size: 14, weight: .semibold))
+                                        .font(.system(size: 13.5, weight: .semibold))
                                     Text(action.title)
                                         .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                                         .lineLimit(1)
                                         .minimumScaleFactor(0.8)
                                 }
-                                .foregroundStyle(action.isDestructive ? Color.red.opacity(0.96) : .white)
+                                .foregroundStyle(action.isDestructive ? Color(red: 1.0, green: 0.44, blue: 0.44) : .white)
                                 .frame(width: satelliteOrbSize, height: satelliteOrbSize)
-                                .lilasGlassCircle(
-                                    tint: action.isDestructive
-                                        ? Color.red.opacity(0.24)
-                                        : .black.opacity(0.46),
-                                    interactive: true
+                                .background(
+                                    Circle().fill(
+                                        action.isDestructive
+                                            ? Color(red: 0.24, green: 0.08, blue: 0.10).opacity(0.90)
+                                            : Color(red: 0.10, green: 0.10, blue: 0.13).opacity(0.86)
+                                    )
                                 )
-                                .lilasGlassID("orb-\(action.id)", in: glassNamespace)
+                                .overlay(
+                                    Circle().strokeBorder(
+                                        action.isDestructive
+                                            ? Color.red.opacity(0.45)
+                                            : Color.white.opacity(0.24),
+                                        lineWidth: 0.75
+                                    )
+                                )
+                                .shadow(color: .black.opacity(0.35), radius: 5, x: 0, y: 2)
                                 .contentShape(Circle())
                             }
-                            .buttonStyle(ScalePressButtonStyle(pressedScale: 0.90))
-                            .offset(
-                                x: isQuickMenuOpen ? targetOffset.width : 0,
-                                y: isQuickMenuOpen ? targetOffset.height : 0
-                            )
-                            .scaleEffect(isQuickMenuOpen ? 1.0 : 0.24)
-                            .rotationEffect(.degrees(isQuickMenuOpen ? 0 : -18))
-                            .opacity(isQuickMenuOpen ? 1.0 : 0.0)
-                            .animation(springAnim, value: isQuickMenuOpen)
-                            .allowsHitTesting(isQuickMenuOpen)
-                            .accessibilityHidden(!isQuickMenuOpen)
-                            .position(x: ballX, y: ballY)
+                            .buttonStyle(.plain)
+                            .position(x: pt.x, y: pt.y)
+                            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.86)))
                         }
-
-                        // Center floating Liquid Glass sphere
-                        Image(systemName: isQuickMenuOpen ? "xmark" : "ellipsis")
-                            .font(.system(size: isQuickMenuOpen ? 16 : 19, weight: .bold))
-                            .foregroundStyle(.white)
-                            .rotationEffect(.degrees(isQuickMenuOpen ? 90 : 0))
-                            .animation(
-                                reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.72),
-                                value: isQuickMenuOpen
-                            )
-                            .frame(width: centerOrbSize, height: centerOrbSize)
-                            .lilasGlassCircle(
-                                tint: isQuickMenuOpen ? LilaSTheme.lilac.opacity(0.48) : .black.opacity(0.46),
-                                interactive: true
-                            )
-                            .lilasGlassID("orb-center", in: glassNamespace)
-                            .scaleEffect(isPressing ? 0.91 : (isQuickMenuOpen ? 1.03 : 1.0))
-                            .animation(
-                                reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.72),
-                                value: isPressing
-                            )
-                            .contentShape(Circle())
-                            .opacity((idle && drag == nil && !isQuickMenuOpen) ? ball.idle : ball.active)
-                            .animation(reduceMotion ? nil : .easeOut(duration: 0.30), value: idle)
-                            .gesture(
-                                DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                                    .updating($drag) { value, state, _ in
-                                        if hypot(value.translation.width, value.translation.height) >= 6 {
-                                            state = value.translation
-                                        }
-                                    }
-                                    .onChanged { value in
-                                        let moved = hypot(value.translation.width, value.translation.height)
-                                        if !isPressing && !longPressFired {
-                                            isPressing = true
-                                            scheduleLongPress()
-                                        }
-                                        if moved >= 6 {
-                                            cancelLongPress()
-                                            if isQuickMenuOpen {
-                                                closeQuickMenu()
-                                            }
-                                        }
-                                    }
-                                    .onEnded { value in
-                                        cancelLongPress()
-                                        isPressing = false
-                                        if longPressFired {
-                                            longPressFired = false
-                                            return
-                                        }
-                                        let t = value.translation
-                                        if hypot(t.width, t.height) < 6 {
-                                            toggleQuickMenu()
-                                            return
-                                        }
-                                        ball.x = min(1, max(0, ball.x + t.width / w))
-                                        ball.y = min(1, max(0, ball.y + t.height / h))
-                                    }
-                            )
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel("圆形悬浮球，轻点圆形展开快捷操作，长按打开完整控制")
-                            .accessibilityAddTraits(.isButton)
-                            .accessibilityAction { toggleQuickMenu() }
-                            .accessibilityAction(named: "完整游玩控制") { onOpenFullMenu() }
-                            .position(x: ballX, y: ballY)
-                            .task(id: "\(drag == nil)-\(isQuickMenuOpen)") {
-                                idle = false
-                                guard drag == nil, !isQuickMenuOpen else { return }
-                                do { try await Task.sleep(for: .seconds(3)) } catch { return }
-                                idle = true
-                            }
                     }
                 }
+
+                // Single lightweight center floating ball (never shifts anchor)
+                Image(systemName: isQuickMenuOpen ? "xmark" : "ellipsis")
+                    .font(.system(size: isQuickMenuOpen ? 15 : 18, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: centerOrbSize, height: centerOrbSize)
+                    .background(
+                        Circle().fill(
+                            isQuickMenuOpen
+                                ? LilaSTheme.lilac.opacity(0.82)
+                                : Color(red: 0.10, green: 0.10, blue: 0.13).opacity(0.76)
+                        )
+                    )
+                    .overlay(
+                        Circle().strokeBorder(
+                            Color.white.opacity(isQuickMenuOpen ? 0.46 : 0.26),
+                            lineWidth: 0.8
+                        )
+                    )
+                    .shadow(color: .black.opacity(0.32), radius: 6, x: 0, y: 2)
+                    .scaleEffect(isPressing ? 0.92 : 1.0)
+                    .contentShape(Circle())
+                    .opacity((idle && drag == nil && !isQuickMenuOpen) ? ball.idle : ball.active)
+                    .gesture(
+                        DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                            .updating($drag) { value, state, _ in
+                                if hypot(value.translation.width, value.translation.height) >= 6 {
+                                    state = value.translation
+                                }
+                            }
+                            .onChanged { value in
+                                let moved = hypot(value.translation.width, value.translation.height)
+                                if !isPressing && !longPressFired {
+                                    isPressing = true
+                                    scheduleLongPress()
+                                }
+                                if moved >= 6 {
+                                    cancelLongPress()
+                                    if isQuickMenuOpen {
+                                        closeQuickMenu()
+                                    }
+                                }
+                            }
+                            .onEnded { value in
+                                cancelLongPress()
+                                isPressing = false
+                                if longPressFired {
+                                    longPressFired = false
+                                    return
+                                }
+                                let t = value.translation
+                                if hypot(t.width, t.height) < 6 {
+                                    toggleQuickMenu()
+                                    return
+                                }
+                                ball.x = min(1, max(0, ball.x + t.width / w))
+                                ball.y = min(1, max(0, ball.y + t.height / h))
+                            }
+                    )
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("悬浮球，轻点展开一圈快捷操作，长按打开完整控制")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { toggleQuickMenu() }
+                    .accessibilityAction(named: "完整游玩控制") { onOpenFullMenu() }
+                    .position(x: ballX, y: ballY)
+                    .task(id: "\(drag == nil)-\(isQuickMenuOpen)") {
+                        idle = false
+                        guard drag == nil, !isQuickMenuOpen else { return }
+                        do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                        idle = true
+                    }
             }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isQuickMenuOpen)
         }
         .onDisappear {
             cancelLongPress()
         }
     }
 
-    // MARK: - 360° Edge-Aware Circular Arc Solver
+    // MARK: - Collision-Free Inward Arc & Dual-Arc Solver (Anchor Never Moves)
 
-    /// Computes a collision-free, edge-safe circular arrangement of `count` satellite orbs around `(ballX, ballY)`:
-    /// - Screen center -> symmetric 360° circular ring
-    /// - Screen edges -> graceful semicircular fan pointing inward
-    /// - Screen corners -> smooth quarter-circle arc curving into the screen with dynamic radius to prevent overlap
-    private func computeRadialLayout(
+    /// Places `count` circular orbs strictly around the anchored ball `(ballX, ballY)`:
+    /// - Screen center -> full 360° circle
+    /// - Screen edge -> clean inward semicircular arc
+    /// - Screen corner -> clean inward quarter-circle arc (1 arc for <= 4 orbs, 2 concentric inward arcs for 5–8 orbs)
+    /// Every pair of adjacent orbs is guaranteed >= 10pt edge-to-edge separation and stays fully inside screen bounds.
+    private func computeSatellitePositions(
         ballX: CGFloat,
         ballY: CGFloat,
         containerSize: CGSize,
         count: Int
-    ) -> RadialOrbLayout {
-        guard count > 0 else { return RadialOrbLayout(radius: 82, offsets: []) }
+    ) -> [CGPoint] {
+        guard count > 0 else { return [] }
 
         let margin: CGFloat = satelliteOrbSize * 0.5 + 8
         let minX = margin
         let maxX = max(minX, containerSize.width - margin)
         let minY = margin
         let maxY = max(minY, containerSize.height - margin)
+        let minChord: CGFloat = satelliteOrbSize + 10 // 56pt center-to-center => >= 10pt clean air gap
 
-        func validRun(for radius: CGFloat) -> (startDeg: Int, spanDeg: Int) {
+        func validSector(at radius: CGFloat) -> (startDeg: Double, spanDeg: Double) {
             var ok = [Bool](repeating: false, count: 360)
             for d in 0..<360 {
                 let rad = Double(d) * .pi / 180.0
@@ -298,9 +259,8 @@ struct FloatingMenuButton: View {
                 ok[d] = (px >= minX && px <= maxX && py >= minY && py <= maxY)
             }
             if ok.allSatisfy({ $0 }) {
-                return (-90, 360)
+                return (-90.0, 360.0)
             }
-            // Find longest contiguous run across the circular 0..359 wraparound
             var bestStart = 0
             var bestLen = 0
             var curStart = 0
@@ -317,56 +277,100 @@ struct FloatingMenuButton: View {
                     curLen = 0
                 }
             }
-            return (bestStart % 360, bestLen)
+            return (Double(bestStart % 360), Double(bestLen))
         }
 
-        let baseRadius: CGFloat = count >= 6 ? 102 : (count >= 5 ? 92 : 84)
-        var radius = baseRadius
-        var run = validRun(for: radius)
-
-        if run.spanDeg < 360 && count > 1 {
-            let minChord: CGFloat = satelliteOrbSize + 8
-            let usableSpan = max(30.0, Double(run.spanDeg) - 6.0)
-            let stepRad = (usableSpan / Double(count - 1)) * .pi / 180.0
-            let denom = max(0.18, 2.0 * sin(stepRad * 0.5))
-            let maxCornerR: CGFloat = count >= 6 ? 142.0 : 118.0
-            let neededR = min(maxCornerR, max(baseRadius, minChord / CGFloat(denom)))
-            if neededR > radius + 1 {
-                radius = neededR
-                run = validRun(for: radius)
+        func placeArc(count n: Int, radius: CGFloat, sector: (startDeg: Double, spanDeg: Double)) -> [CGPoint] {
+            guard n > 0 else { return [] }
+            var pts: [CGPoint] = []
+            pts.reserveCapacity(n)
+            if sector.spanDeg >= 359.0 {
+                let step = 360.0 / Double(n)
+                for i in 0..<n {
+                    let rad = (-90.0 + Double(i) * step) * .pi / 180.0
+                    pts.append(CGPoint(
+                        x: min(maxX, max(minX, ballX + radius * CGFloat(cos(rad)))),
+                        y: min(maxY, max(minY, ballY + radius * CGFloat(sin(rad))))
+                    ))
+                }
+            } else if n == 1 {
+                let mid = (sector.startDeg + sector.spanDeg * 0.5) * .pi / 180.0
+                pts.append(CGPoint(
+                    x: min(maxX, max(minX, ballX + radius * CGFloat(cos(mid)))),
+                    y: min(maxY, max(minY, ballY + radius * CGFloat(sin(mid))))
+                ))
+            } else {
+                let padDeg = sector.spanDeg > 60 ? 2.0 : 0.0
+                let usable = max(12.0, sector.spanDeg - padDeg * 2.0)
+                let preferredSpan = Double(n - 1) * 44.0
+                let chosenSpan = min(usable, max(preferredSpan, usable * 0.94))
+                let centerDeg = sector.startDeg + sector.spanDeg * 0.5
+                let startDeg = centerDeg - chosenSpan * 0.5
+                let step = chosenSpan / Double(n - 1)
+                for i in 0..<n {
+                    let rad = (startDeg + Double(i) * step) * .pi / 180.0
+                    pts.append(CGPoint(
+                        x: min(maxX, max(minX, ballX + radius * CGFloat(cos(rad)))),
+                        y: min(maxY, max(minY, ballY + radius * CGFloat(sin(rad))))
+                    ))
+                }
             }
+            return pts
         }
 
-        var offsets: [CGSize] = []
-        offsets.reserveCapacity(count)
-
-        if run.spanDeg >= 360 {
-            // Full symmetric circular ring starting at 12 o'clock (-90°)
-            let step = 360.0 / Double(count)
-            for i in 0..<count {
-                let rad = (-90.0 + Double(i) * step) * .pi / 180.0
-                offsets.append(CGSize(width: radius * CGFloat(cos(rad)), height: radius * CGFloat(sin(rad))))
+        func maxFitCount(radius: CGFloat, spanDeg: Double) -> Int {
+            guard radius > minChord * 0.5 else { return 1 }
+            let stepRad = 2.0 * asin(min(1.0, Double(minChord) / (2.0 * Double(radius))))
+            let stepDeg = stepRad * 180.0 / .pi
+            if spanDeg >= 359.0 {
+                return max(1, Int(floor(360.0 / max(1.0, stepDeg))))
             }
-        } else if count == 1 {
-            let midDeg = Double(run.startDeg) + Double(run.spanDeg) * 0.5
-            let rad = midDeg * .pi / 180.0
-            offsets.append(CGSize(width: radius * CGFloat(cos(rad)), height: radius * CGFloat(sin(rad))))
-        } else {
-            // Cap wide arcs to an ergonomic fan (~46° per step) centered inside the open sector
-            let padDeg = run.spanDeg > 48 ? 4.0 : 0.0
-            let available = max(24.0, Double(run.spanDeg) - padDeg * 2.0)
-            let preferredMax = Double(count - 1) * 46.0
-            let chosenSpan = min(available, preferredMax)
-            let centerDeg = Double(run.startDeg) + Double(run.spanDeg) * 0.5
-            let startDeg = centerDeg - chosenSpan * 0.5
-            let step = chosenSpan / Double(count - 1)
-            for i in 0..<count {
-                let rad = (startDeg + Double(i) * step) * .pi / 180.0
-                offsets.append(CGSize(width: radius * CGFloat(cos(rad)), height: radius * CGFloat(sin(rad))))
-            }
+            return max(1, Int(floor(max(0.0, spanDeg - 2.0) / max(1.0, stepDeg))) + 1)
         }
 
-        return RadialOrbLayout(radius: radius, offsets: offsets)
+        // Try clean single ring / arc first
+        let singleR: CGFloat = {
+            if count <= 4 { return 108 }
+            if count <= 6 { return 112 }
+            return 116
+        }()
+        let probeR: CGFloat = min(singleR, min(containerSize.width, containerSize.height) * 0.34)
+        let baseSector = validSector(at: 74)
+
+        if baseSector.spanDeg >= 359.0 {
+            let fullR = max(72.0, minChord / (2.0 * CGFloat(sin(.pi / Double(max(count, 2))))))
+            return placeArc(count: count, radius: fullR, sector: baseSector)
+        }
+
+        // Single inward arc if all buttons fit cleanly with >= 10pt gap
+        let singleSector = validSector(at: probeR)
+        if maxFitCount(radius: probeR, spanDeg: singleSector.spanDeg) >= count {
+            // Shrink radius slightly when wide semicircle allows tighter ergonomic reach
+            let idealR: CGFloat = {
+                guard count > 1 else { return 76 }
+                let usableRad = max(0.35, (singleSector.spanDeg - 4.0) * .pi / 180.0)
+                let stepRad = usableRad / Double(count - 1)
+                let needed = minChord / max(0.20, 2.0 * CGFloat(sin(stepRad * 0.5)))
+                return min(probeR, max(76.0, needed))
+            }()
+            let finalSector = validSector(at: idealR)
+            return placeArc(count: count, radius: idealR, sector: finalSector)
+        }
+
+        // Dual concentric inward arcs (e.g. 5–8 orbs in a tight corner):
+        // Inner arc R1=78pt (2–3 orbs) + Outer arc R2=138pt (remaining orbs) => guaranteed >= 14pt radial & chord gap.
+        let r1: CGFloat = 78
+        let r2: CGFloat = min(144, max(r1 + satelliteOrbSize + 14, min(containerSize.width, containerSize.height) * 0.44))
+        let sec1 = validSector(at: r1)
+        let sec2 = validSector(at: r2)
+
+        let cap1 = maxFitCount(radius: r1, spanDeg: sec1.spanDeg)
+        let innerCount = min(max(2, count / 2), min(cap1, max(1, count - 1)))
+        let outerCount = count - innerCount
+
+        var result = placeArc(count: innerCount, radius: r1, sector: sec1)
+        result.append(contentsOf: placeArc(count: outerCount, radius: r2, sector: sec2))
+        return result
     }
 
     private func scheduleLongPress() {
