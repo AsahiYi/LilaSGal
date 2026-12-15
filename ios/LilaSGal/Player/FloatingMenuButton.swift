@@ -125,22 +125,12 @@ struct FloatingMenuButton: View {
                                 }
                                 .foregroundStyle(action.isDestructive ? Color(red: 1.0, green: 0.44, blue: 0.44) : .white)
                                 .frame(width: satelliteOrbSize, height: satelliteOrbSize)
-                                .background(
-                                    Circle().fill(
-                                        action.isDestructive
-                                            ? Color(red: 0.24, green: 0.08, blue: 0.10).opacity(0.90)
-                                            : Color(red: 0.10, green: 0.10, blue: 0.13).opacity(0.86)
-                                    )
+                                .lilasGlassCircle(
+                                    tint: action.isDestructive
+                                        ? Color.red.opacity(0.28)
+                                        : .black.opacity(0.46),
+                                    interactive: true
                                 )
-                                .overlay(
-                                    Circle().strokeBorder(
-                                        action.isDestructive
-                                            ? Color.red.opacity(0.45)
-                                            : Color.white.opacity(0.24),
-                                        lineWidth: 0.75
-                                    )
-                                )
-                                .shadow(color: .black.opacity(0.35), radius: 5, x: 0, y: 2)
                                 .contentShape(Circle())
                             }
                             .buttonStyle(.plain)
@@ -150,25 +140,17 @@ struct FloatingMenuButton: View {
                     }
                 }
 
-                // Single lightweight center floating ball (never shifts anchor)
+                // Single lightweight native Liquid Glass center ball (never shifts anchor; zero GlassEffectContainer morphing)
                 Image(systemName: isQuickMenuOpen ? "xmark" : "ellipsis")
                     .font(.system(size: isQuickMenuOpen ? 15 : 18, weight: .bold))
                     .foregroundStyle(.white)
                     .frame(width: centerOrbSize, height: centerOrbSize)
-                    .background(
-                        Circle().fill(
-                            isQuickMenuOpen
-                                ? LilaSTheme.lilac.opacity(0.82)
-                                : Color(red: 0.10, green: 0.10, blue: 0.13).opacity(0.76)
-                        )
+                    .lilasGlassCircle(
+                        tint: isQuickMenuOpen
+                            ? LilaSTheme.lilac.opacity(0.46)
+                            : .black.opacity(0.44),
+                        interactive: true
                     )
-                    .overlay(
-                        Circle().strokeBorder(
-                            Color.white.opacity(isQuickMenuOpen ? 0.46 : 0.26),
-                            lineWidth: 0.8
-                        )
-                    )
-                    .shadow(color: .black.opacity(0.32), radius: 6, x: 0, y: 2)
                     .scaleEffect(isPressing ? 0.92 : 1.0)
                     .contentShape(Circle())
                     .opacity((idle && drag == nil && !isQuickMenuOpen) ? ball.idle : ball.active)

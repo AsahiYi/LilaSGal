@@ -357,16 +357,17 @@ final class BrandIntroAssetCache {
 private enum IntroMath {
     static let landT: Double = 0.62
     static let exitStartBase: Double = 1.94
-    static let logoCoverEndBase: Double = 2.30
+    static let logoCoverDuration: Double = 0.36
+    static let logoCoverEndBase: Double = exitStartBase + logoCoverDuration
     static let metalTeardownHold: Double = 0.06
-    static let curtainFadeOutDuration: Double = 0.34
+    static let curtainFadeOutDuration: Double = 0.42
     static let previewCurtainInDuration: Double = 0.16
 
-    static func logoCoverEndElapsed(holdExtra: Double) -> Double {
-        logoCoverEndBase + max(0.0, holdExtra)
+    static func exitStartElapsed(holdExtra: Double) -> Double {
+        exitStartBase + max(0.0, holdExtra)
     }
 
-    /// Maps wall playback time (`0 ..< logoCoverEndElapsed`) into canonical animation time (`0 ..< 2.30`),
+    /// Maps wall playback time into canonical animation time (`0 ..< 2.30`),
     /// inserting an optional crisp peak-clarity hold at `t = 1.94` for Settings preview.
     static func canonicalTime(elapsed raw: Double, holdExtra: Double) -> Double {
         let h = max(0.0, holdExtra)
@@ -377,16 +378,6 @@ private enum IntroMath {
             return exitStartBase
         }
         return min(logoCoverEndBase, raw - h)
-    }
-
-    /// Opacity of the solid top veil (`0 -> 1`) that smoothly dissolves the logo into 100% solid
-    /// black/white BEFORE `MTKView` is dismantled — making hardware `CAMetalLayer` teardown invisible.
-    static func topVeilAlpha(canonical t: Double) -> Double {
-        easeInOutCubic(seg(t, exitStartBase, logoCoverEndBase))
-    }
-
-    static func stageAlpha(canonical t: Double) -> Double {
-        clamp01(1.0 - topVeilAlpha(canonical: t))
     }
 
     static func clamp01(_ x: Double) -> Double {
@@ -731,27 +722,98 @@ enum BrandIntroPreviewPresenter {
     }
 }
 
-// MARK: - Full-Screen Non-Skippable Brand Intro Overlay
+// MARK: - Persistent Native UIKit/CoreAnimation Top Curtain (Zero Structural Swap)
 
-/// Plays the full LilaS launch animation natively with Metal + Canvas, then tears down `MTKView`
-/// while 100% occluded behind a solid pure-color curtain before fading the single curtain to 0.
-/// Intentionally non-skippable as the LilaS signature.
-struct LilaSBrandIntroView: View {
-    private enum StagePhase: Equatable {
-        case playing
-        case occludedTeardown
-        case fadingCurtain
-        case finished
+/// Owns a single persistent UIKit solid-color `UIView` mounted ABOVE `MTKView + Canvas` for the
+/// entire intro lifecycle. Because it is NEVER inside a SwiftUI `if/else` branch and NEVER recreated,
+/// CoreAnimation locks `alpha == 1.0` continuously while `MTKView` is unmounted underneath, making
+/// end-of-intro teardown physically incapable of producing a 1-frame flash.
+@MainActor
+private final class PersistentCurtainController {
+    weak var curtainView: UIView?
+    private var didStartExit = false
+
+    func beginExitSequence(
+        coverDuration: Double,
+        teardownHold: Double,
+        fadeOutDuration: Double,
+        onCovered: @escaping @MainActor () -> Void,
+        onFinished: @escaping @MainActor () -> Void
+    ) {
+        guard !didStartExit else { return }
+        didStartExit = true
+
+        guard let view = curtainView else {
+            onCovered()
+            onFinished()
+            return
+        }
+
+        // Phase 1: Smoothly dissolve the live Metal + Canvas stage into 100% opaque solid color.
+        UIView.animate(
+            withDuration: coverDuration,
+            delay: 0,
+            options: [.curveEaseInOut, .beginFromCurrentState]
+        ) {
+            view.alpha = 1.0
+        } completion: { _ in
+            // Phase 2: Screen is 100% covered by this persistent opaque UIView -> safely unmount MTKView underneath.
+            Task { @MainActor in
+                onCovered()
+                try? await Task.sleep(for: .milliseconds(Int(teardownHold * 1000)))
+                // Phase 3: Pure single-layer CoreAnimation fade-out (MTKView is already gone).
+                UIView.animate(
+                    withDuration: fadeOutDuration,
+                    delay: 0,
+                    options: [.curveEaseInOut]
+                ) {
+                    view.alpha = 0.0
+                } completion: { _ in
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(30))
+                        onFinished()
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct PersistentCurtainView: UIViewRepresentable {
+    let color: UIColor
+    let controller: PersistentCurtainController
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = color
+        view.alpha = 0.0
+        view.isUserInteractionEnabled = false
+        controller.curtainView = view
+        return view
     }
 
+    func updateUIView(_ uiView: UIView, context: Context) {
+        uiView.backgroundColor = color
+        if controller.curtainView == nil {
+            controller.curtainView = uiView
+        }
+    }
+}
+
+// MARK: - Full-Screen Non-Skippable Brand Intro Overlay
+
+/// Plays the full 1:1 LilaS Scheme C launch animation natively with Metal + Canvas, then uses a
+/// single persistent CoreAnimation top curtain to occlude `MTKView` teardown before fading cleanly
+/// into the underlying screen with zero flash.
+struct LilaSBrandIntroView: View {
     let skin: BrandIntroSkin
     var isPreview: Bool = false
     var holdExtra: Double = 0.0
     let onFinished: () -> Void
 
     @State private var sync: IntroPlaybackSync
-    @State private var stagePhase: StagePhase = .playing
-    @State private var curtainOpacity: Double = 1.0
+    @State private var curtainController = PersistentCurtainController()
+    @State private var mountPlayingStage = true
     @State private var didComplete = false
 
     private let meta = BrandIntroMeta.shared
@@ -769,25 +831,24 @@ struct LilaSBrandIntroView: View {
         self._sync = State(initialValue: IntroPlaybackSync(isPreview: isPreview))
     }
 
-    private var coverDoneThreshold: Double {
-        IntroMath.logoCoverEndElapsed(holdExtra: holdExtra)
+    private var exitTriggerElapsed: Double {
+        IntroMath.exitStartElapsed(holdExtra: holdExtra)
     }
 
     var body: some View {
         ZStack {
-            if stagePhase == .playing {
+            if mountPlayingStage {
                 playingStage
-            } else {
-                // Pure single-layer SwiftUI solid curtain: MTKView, Canvas, and TimelineView are
-                // already completely unmounted while this curtain was 100% opaque (opacity == 1.0),
-                // making the final fade-out physically incapable of producing a Metal teardown flash.
-                skin.backdropColor
-                    .opacity(curtainOpacity)
-                    .ignoresSafeArea()
             }
+            // Persistent UIKit top curtain — NEVER swapped by if/else, NEVER recreated!
+            PersistentCurtainView(
+                color: skin.isLight ? .white : .black,
+                controller: curtainController
+            )
+            .ignoresSafeArea()
         }
         .ignoresSafeArea()
-        .allowsHitTesting(stagePhase == .playing || stagePhase == .occludedTeardown)
+        .allowsHitTesting(mountPlayingStage)
         .onAppear {
             sync.markViewMounted()
             if let cached = BrandIntroAssetCache.shared.cached(for: skin) {
@@ -797,8 +858,8 @@ struct LilaSBrandIntroView: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) {
                 guard !didComplete else { return }
                 let snap = sync.snapshot(now: CACurrentMediaTime())
-                if !snap.hasStarted || stagePhase == .playing && snap.rawElapsed >= coverDoneThreshold {
-                    beginOccludedExit()
+                if !snap.hasStarted || (mountPlayingStage && snap.rawElapsed >= exitTriggerElapsed) {
+                    triggerPersistentExit()
                 }
             }
         }
@@ -810,10 +871,9 @@ struct LilaSBrandIntroView: View {
             let now = CACurrentMediaTime()
             let snap = sync.snapshot(now: now)
             let t = snap.hasStarted ? IntroMath.canonicalTime(elapsed: snap.rawElapsed, holdExtra: holdExtra) : 0.0
-            let veilAlpha = snap.hasStarted ? IntroMath.topVeilAlpha(canonical: t) : 0.0
-            let stageAlpha = snap.hasStarted ? IntroMath.stageAlpha(canonical: t) : 0.0
-            let stageScale = 0.985 + 0.02 * IntroMath.easeOutCubic(IntroMath.seg(t, IntroMath.landT, 1.96)) + veilAlpha * 0.025
-            let covered = snap.hasStarted && snap.rawElapsed >= coverDoneThreshold
+            let exitOutP = IntroMath.easeInOutCubic(IntroMath.seg(t, IntroMath.exitStartBase, IntroMath.logoCoverEndBase))
+            let stageScale = 0.985 + 0.02 * IntroMath.easeOutCubic(IntroMath.seg(t, IntroMath.landT, 1.96)) + exitOutP * 0.025
+            let reachedExit = snap.hasStarted && snap.rawElapsed >= exitTriggerElapsed
 
             GeometryReader { geo in
                 let boxSide = min(geo.size.width * 0.90, geo.size.height * 0.78)
@@ -824,7 +884,7 @@ struct LilaSBrandIntroView: View {
 
                     ZStack {
                         BrandIntroMetalView(skin: skin, sync: sync, holdExtra: holdExtra)
-                        if snap.hasStarted && stageAlpha > 0.001 {
+                        if snap.hasStarted {
                             fxOverlayCanvas(
                                 elapsed: t,
                                 boxSide: boxSide,
@@ -835,44 +895,32 @@ struct LilaSBrandIntroView: View {
                     }
                     .frame(width: boxSide, height: boxSide)
                     .scaleEffect(stageScale)
-
-                    // Top solid veil dissolves the Metal + Canvas stage seamlessly into 100% opaque
-                    // solid black/white BEFORE `MTKView` is dismantled.
-                    skin.backdropColor
-                        .opacity(veilAlpha)
-                        .ignoresSafeArea()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .ignoresSafeArea()
-            .onChange(of: covered) { _, isCovered in
-                if isCovered {
-                    beginOccludedExit()
+            .onChange(of: reachedExit) { _, shouldExit in
+                if shouldExit {
+                    triggerPersistentExit()
                 }
             }
         }
     }
 
-    private func beginOccludedExit() {
-        guard stagePhase == .playing else { return }
-        curtainOpacity = 1.0
-        // Step 1: Unmount MTKView + Canvas + TimelineView while 100% covered by opaque solid curtain.
-        stagePhase = .occludedTeardown
-        // Step 2: Wait ~60ms (4-7 vsync frames) for CAMetalLayer teardown to settle completely invisible.
-        DispatchQueue.main.asyncAfter(deadline: .now() + IntroMath.metalTeardownHold) {
-            guard stagePhase == .occludedTeardown else { return }
-            stagePhase = .fadingCurtain
-            withAnimation(.easeOut(duration: IntroMath.curtainFadeOutDuration)) {
-                curtainOpacity = 0.0
-            }
-            // Step 3: Remove the now-empty 0-alpha curtain only after CoreAnimation fade completes.
-            DispatchQueue.main.asyncAfter(deadline: .now() + IntroMath.curtainFadeOutDuration + 0.05) {
+    private func triggerPersistentExit() {
+        curtainController.beginExitSequence(
+            coverDuration: IntroMath.logoCoverDuration,
+            teardownHold: IntroMath.metalTeardownHold,
+            fadeOutDuration: IntroMath.curtainFadeOutDuration,
+            onCovered: {
+                mountPlayingStage = false
+            },
+            onFinished: {
                 guard !didComplete else { return }
                 didComplete = true
-                stagePhase = .finished
                 onFinished()
             }
-        }
+        )
     }
 
     @ViewBuilder
