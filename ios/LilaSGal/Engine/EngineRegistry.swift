@@ -75,6 +75,12 @@ enum EngineRegistry {
             displayName: "NScripter / ONScripter",
             licenseSummary: "商业授权许可 (Author Granted)"
         ),
+        KnownEngine(
+            engineId: "crysirror",
+            frameworkName: "crysirror",
+            displayName: "CrySirror 2D 多引擎核心",
+            licenseSummary: "商业授权许可 (Author Granted)"
+        ),
     ]
 
     static func frameworkBinaryURL(named frameworkName: String) -> URL? {
@@ -116,6 +122,12 @@ enum EngineRegistry {
         // [Muse 2026-12-11] ONS：detector 给 "onscripter"，manifest 给 "ons"。
         case "onscripter", "ons":
             return "LilaONS"
+        // [AGT-Neon 2026-12-15] CrySirror 2D unified core (18+ VN & RPG engines, author-granted)
+        case "crysirror", "renpy", "catsystem2", "qlie", "advhd", "willplus",
+             "system4", "system-nnn", "adv32", "circus", "livemaker", "majiro",
+             "musica", "n2system", "malie", "exhibit", "rgss", "rpg2k", "wolf",
+             "flash", "sugarpot", "rscript", "n-system":
+            return "crysirror"
         default:
             return nil
         }

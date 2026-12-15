@@ -77,7 +77,7 @@ enum BrandIntroSkin: String, CaseIterable, Identifiable {
     }
 }
 
-// MARK: - Metadata & Resource Loader
+// MARK: - Metadata & Off-Main-Thread Texture Cache
 
 private struct BrandIntroMeta: Decodable {
     struct MiniFlower: Decodable {
@@ -126,7 +126,14 @@ private func loadBrandUIImage(named name: String) -> UIImage? {
     return UIImage(contentsOfFile: url.path)
 }
 
-private func makePremultipliedTexture(device: MTLDevice, named name: String) -> MTLTexture? {
+private struct DecodedTextureBytes {
+    let width: Int
+    let height: Int
+    let bytesPerRow: Int
+    let pixels: [UInt8]
+}
+
+private func decodePremultipliedRGBA8(named name: String) -> DecodedTextureBytes? {
     // Use UIImage(contentsOfFile:) rather than CGImage(pngDataProviderSource:) because Xcode's
     // `copypng -compress` packs iOS bundle PNGs into Apple's CgBI format which raw libpng refuses.
     guard let url = brandResourceURL(named: name, ext: "png"),
@@ -154,47 +161,233 @@ private func makePremultipliedTexture(device: MTLDevice, named name: String) -> 
     }
     ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
     ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+    return DecodedTextureBytes(width: width, height: height, bytesPerRow: bytesPerRow, pixels: pixels)
+}
 
+private func uploadTexture(device: MTLDevice, from raw: DecodedTextureBytes) -> MTLTexture? {
     let desc = MTLTextureDescriptor.texture2DDescriptor(
         pixelFormat: .rgba8Unorm,
-        width: width,
-        height: height,
+        width: raw.width,
+        height: raw.height,
         mipmapped: false
     )
     desc.usage = [.shaderRead]
     guard let tex = device.makeTexture(descriptor: desc) else { return nil }
-    tex.replace(
-        region: MTLRegionMake2D(0, 0, width, height),
-        mipmapLevel: 0,
-        withBytes: pixels,
-        bytesPerRow: bytesPerRow
-    )
+    raw.pixels.withUnsafeBytes { buf in
+        guard let base = buf.baseAddress else { return }
+        tex.replace(
+            region: MTLRegionMake2D(0, 0, raw.width, raw.height),
+            mipmapLevel: 0,
+            withBytes: base,
+            bytesPerRow: raw.bytesPerRow
+        )
+    }
     return tex
 }
 
-// MARK: - Timing Helpers (1:1 with Scheme C HD Director)
+private final class PreparedBrandIntroAssets {
+    let strokesTex: MTLTexture
+    let petalsTex: MTLTexture
+    let fullTex: MTLTexture
+    let strokeMapTex: MTLTexture
+    let bloomMapTex: MTLTexture
+    let fallingPetalImage: UIImage?
+    let miniFlowerImages: [String: UIImage]
 
-private enum IntroMath {
-    static let baseDuration: Double = 2.35
-    static let landT: Double = 0.62
-    static let exitStartBase: Double = 1.94
+    init(
+        strokesTex: MTLTexture,
+        petalsTex: MTLTexture,
+        fullTex: MTLTexture,
+        strokeMapTex: MTLTexture,
+        bloomMapTex: MTLTexture,
+        fallingPetalImage: UIImage?,
+        miniFlowerImages: [String: UIImage]
+    ) {
+        self.strokesTex = strokesTex
+        self.petalsTex = petalsTex
+        self.fullTex = fullTex
+        self.strokeMapTex = strokeMapTex
+        self.bloomMapTex = bloomMapTex
+        self.fallingPetalImage = fallingPetalImage
+        self.miniFlowerImages = miniFlowerImages
+    }
+}
 
-    static func totalDuration(holdExtra: Double) -> Double {
-        baseDuration + max(0.0, holdExtra)
+/// Async off-main-thread decoder and in-memory GPU texture cache for LilaS brand skins.
+/// Prevents the 1.5–2.7s main-thread PNG decode stall that previously ate the opening falling petal
+/// and caused early-timeout dismount flashes.
+final class BrandIntroAssetCache {
+    static let shared = BrandIntroAssetCache()
+
+    private let lock = NSLock()
+    private var prepared: [BrandIntroSkin: PreparedBrandIntroAssets] = [:]
+    private var sharedStrokeMap: MTLTexture?
+    private var sharedBloomMap: MTLTexture?
+    private var inFlight: [BrandIntroSkin: [(PreparedBrandIntroAssets?) -> Void]] = [:]
+
+    private init() {
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.evictAll()
+        }
     }
 
-    /// Maps wall elapsed time into canonical animation time (`0..2.35`), inserting an optional
-    /// crisp peak-clarity hold at `t = 1.94` so Settings preview displays the full uncut emblem
-    /// cleanly before the exit petals drift away.
+    func evictAll() {
+        lock.lock()
+        prepared.removeAll()
+        sharedStrokeMap = nil
+        sharedBloomMap = nil
+        lock.unlock()
+    }
+
+    fileprivate func cached(for skin: BrandIntroSkin) -> PreparedBrandIntroAssets? {
+        lock.lock()
+        defer { lock.unlock() }
+        return prepared[skin]
+    }
+
+    func prewarm(skin: BrandIntroSkin) {
+        guard let device = MTLCreateSystemDefaultDevice() else { return }
+        load(skin: skin, device: device) { _ in }
+    }
+
+    fileprivate func load(
+        skin: BrandIntroSkin,
+        device: MTLDevice,
+        completion: @escaping (PreparedBrandIntroAssets?) -> Void
+    ) {
+        lock.lock()
+        if let existing = prepared[skin] {
+            lock.unlock()
+            DispatchQueue.main.async { completion(existing) }
+            return
+        }
+        if inFlight[skin] != nil {
+            inFlight[skin]?.append(completion)
+            lock.unlock()
+            return
+        }
+        inFlight[skin] = [completion]
+        let existingStrokeMap = sharedStrokeMap
+        let existingBloomMap = sharedBloomMap
+        lock.unlock()
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let prefix = skin.rawValue
+            guard let stBytes = decodePremultipliedRGBA8(named: "\(prefix)_strokes"),
+                  let ptBytes = decodePremultipliedRGBA8(named: "\(prefix)_petals"),
+                  let flBytes = decodePremultipliedRGBA8(named: "\(prefix)_full") else {
+                self.finishLoad(skin: skin, assets: nil)
+                return
+            }
+
+            let strokeMapTex: MTLTexture?
+            if let existingStrokeMap {
+                strokeMapTex = existingStrokeMap
+            } else if let smBytes = decodePremultipliedRGBA8(named: "map_stroke_time") {
+                strokeMapTex = uploadTexture(device: device, from: smBytes)
+            } else {
+                strokeMapTex = nil
+            }
+
+            let bloomMapTex: MTLTexture?
+            if let existingBloomMap {
+                bloomMapTex = existingBloomMap
+            } else if let bmBytes = decodePremultipliedRGBA8(named: "map_petal_bloom") {
+                bloomMapTex = uploadTexture(device: device, from: bmBytes)
+            } else {
+                bloomMapTex = nil
+            }
+
+            guard let strokesTex = uploadTexture(device: device, from: stBytes),
+                  let petalsTex = uploadTexture(device: device, from: ptBytes),
+                  let fullTex = uploadTexture(device: device, from: flBytes),
+                  let strokeMapTex,
+                  let bloomMapTex else {
+                self.finishLoad(skin: skin, assets: nil)
+                return
+            }
+
+            let fallingPetal = loadBrandUIImage(named: "\(prefix)_falling_petal")
+            var minis: [String: UIImage] = [:]
+            for name in ["mini1", "mini2", "mini3"] {
+                if let img = loadBrandUIImage(named: "\(prefix)_\(name)") {
+                    minis[name] = img
+                }
+            }
+
+            let bundle = PreparedBrandIntroAssets(
+                strokesTex: strokesTex,
+                petalsTex: petalsTex,
+                fullTex: fullTex,
+                strokeMapTex: strokeMapTex,
+                bloomMapTex: bloomMapTex,
+                fallingPetalImage: fallingPetal,
+                miniFlowerImages: minis
+            )
+
+            self.lock.lock()
+            self.sharedStrokeMap = strokeMapTex
+            self.sharedBloomMap = bloomMapTex
+            self.prepared[skin] = bundle
+            self.lock.unlock()
+
+            self.finishLoad(skin: skin, assets: bundle)
+        }
+    }
+
+    private func finishLoad(skin: BrandIntroSkin, assets: PreparedBrandIntroAssets?) {
+        lock.lock()
+        let callbacks = inFlight.removeValue(forKey: skin) ?? []
+        lock.unlock()
+        DispatchQueue.main.async {
+            for cb in callbacks {
+                cb(assets)
+            }
+        }
+    }
+}
+
+// MARK: - Timing Helpers (1:1 with Scheme C HD Director + Zero-Flash Two-Stage Exit)
+
+private enum IntroMath {
+    static let landT: Double = 0.62
+    static let exitStartBase: Double = 1.94
+    static let logoFadeEndBase: Double = 2.34
+    static let backdropFadeStartBase: Double = 2.24
+    static let backdropFadeEndBase: Double = 2.64
+    static let postInvisibleHold: Double = 0.06
+    static let previewCurtainInDuration: Double = 0.16
+
+    static func totalPlayDuration(holdExtra: Double) -> Double {
+        backdropFadeEndBase + max(0.0, holdExtra)
+    }
+
+    /// Maps wall playback time (`0 ..< totalPlayDuration`) into canonical animation time (`0 ..< 2.64`),
+    /// inserting an optional crisp peak-clarity hold at `t = 1.94` for Settings preview.
     static func canonicalTime(elapsed raw: Double, holdExtra: Double) -> Double {
         let h = max(0.0, holdExtra)
         if h <= 0.001 || raw <= exitStartBase {
-            return min(baseDuration, max(0.0, raw))
+            return min(backdropFadeEndBase, max(0.0, raw))
         }
         if raw <= exitStartBase + h {
             return exitStartBase
         }
-        return min(baseDuration, raw - h)
+        return min(backdropFadeEndBase, raw - h)
+    }
+
+    static func stageAlpha(canonical t: Double) -> Double {
+        let outP = easeInOutCubic(seg(t, exitStartBase, logoFadeEndBase))
+        return clamp01(1.0 - outP)
+    }
+
+    static func backdropExitAlpha(canonical t: Double) -> Double {
+        let bgOut = easeInOutCubic(seg(t, backdropFadeStartBase, backdropFadeEndBase))
+        return clamp01(1.0 - bgOut)
     }
 
     static func clamp01(_ x: Double) -> Double {
@@ -230,6 +423,97 @@ private enum IntroMath {
     }
 }
 
+// MARK: - Unified Synchronization State (Metal + SwiftUI Canvas Share One Clock)
+
+private final class IntroPlaybackSync {
+    private let lock = NSLock()
+    private let isPreview: Bool
+    private var curtainStart: CFTimeInterval?
+    private var playStart: CFTimeInterval?
+    private var readyAssets: PreparedBrandIntroAssets?
+
+    init(isPreview: Bool) {
+        self.isPreview = isPreview
+    }
+
+    func markViewMounted() {
+        lock.lock()
+        if isPreview && curtainStart == nil {
+            curtainStart = CACurrentMediaTime()
+        }
+        lock.unlock()
+    }
+
+    func setAssetsReady(_ assets: PreparedBrandIntroAssets) {
+        lock.lock()
+        readyAssets = assets
+        lock.unlock()
+    }
+
+    /// Called by `MTKView.draw(in:)` once textures are loaded and the drawable has valid size.
+    /// Ensures the animation clock NEVER begins during launch-screen fade or texture decoding,
+    /// guaranteeing frame 0 always displays the opening falling leaf/petal.
+    func startPlaybackIfReady(now: CFTimeInterval) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard readyAssets != nil else { return false }
+        if isPreview {
+            let cs = curtainStart ?? now
+            if now - cs < IntroMath.previewCurtainInDuration {
+                return false
+            }
+        }
+        if playStart == nil {
+            // Brief 40ms breath after first ready vsync so frame 0 starts completely settled
+            playStart = now + 0.04
+        }
+        return true
+    }
+
+    func snapshot(now: CFTimeInterval) -> (
+        hasStarted: Bool,
+        rawElapsed: Double,
+        curtainAlpha: Double,
+        fallingPetalImage: UIImage?,
+        miniFlowerImages: [String: UIImage]
+    ) {
+        lock.lock()
+        let ps = playStart
+        let cs = curtainStart
+        let preview = isPreview
+        let assets = readyAssets
+        lock.unlock()
+
+        let curtainIn: Double
+        if preview {
+            if let cs {
+                curtainIn = IntroMath.easeOutCubic(IntroMath.clamp01((now - cs) / IntroMath.previewCurtainInDuration))
+            } else {
+                curtainIn = 0.0
+            }
+        } else {
+            curtainIn = 1.0
+        }
+
+        if let ps {
+            return (
+                true,
+                max(0.0, now - ps),
+                curtainIn,
+                assets?.fallingPetalImage,
+                assets?.miniFlowerImages ?? [:]
+            )
+        }
+        return (
+            false,
+            0.0,
+            curtainIn,
+            assets?.fallingPetalImage,
+            assets?.miniFlowerImages ?? [:]
+        )
+    }
+}
+
 // MARK: - Native Metal Shader Pass
 
 private struct BrandIntroUniforms {
@@ -247,37 +531,22 @@ private struct BrandIntroUniforms {
     var pad2: Float = 0
 }
 
-private final class IntroClock {
-    private var startTime: CFTimeInterval?
-
-    func startIfNeeded(delay: Double = 0.0) {
-        if startTime == nil {
-            startTime = CACurrentMediaTime() + max(0.0, delay)
-        }
-    }
-
-    var elapsed: Double {
-        guard let startTime else { return 0.0 }
-        return max(0.0, CACurrentMediaTime() - startTime)
-    }
-}
-
 private final class BrandIntroMetalRenderer: NSObject, MTKViewDelegate {
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
     private var pipeline: MTLRenderPipelineState?
-    private var strokesTex: MTLTexture?
-    private var petalsTex: MTLTexture?
-    private var fullTex: MTLTexture?
-    private var strokeMapTex: MTLTexture?
-    private var bloomMapTex: MTLTexture?
+    private var assets: PreparedBrandIntroAssets?
 
     private let skin: BrandIntroSkin
-    private let clock: IntroClock
-    private let startDelay: Double
+    private let sync: IntroPlaybackSync
     private let holdExtra: Double
 
-    init?(mtkView: MTKView, skin: BrandIntroSkin, clock: IntroClock, startDelay: Double, holdExtra: Double) {
+    init?(
+        mtkView: MTKView,
+        skin: BrandIntroSkin,
+        sync: IntroPlaybackSync,
+        holdExtra: Double
+    ) {
         guard let device = MTLCreateSystemDefaultDevice(),
               let queue = device.makeCommandQueue() else {
             return nil
@@ -285,8 +554,7 @@ private final class BrandIntroMetalRenderer: NSObject, MTKViewDelegate {
         self.device = device
         self.commandQueue = queue
         self.skin = skin
-        self.clock = clock
-        self.startDelay = startDelay
+        self.sync = sync
         self.holdExtra = holdExtra
         super.init()
 
@@ -297,13 +565,21 @@ private final class BrandIntroMetalRenderer: NSObject, MTKViewDelegate {
         mtkView.backgroundColor = .clear
         mtkView.isPaused = false
         mtkView.enableSetNeedsDisplay = false
-        mtkView.preferredFramesPerSecond = 60
+        mtkView.preferredFramesPerSecond = 120
 
         buildPipeline(for: mtkView)
-        loadTextures()
-        let texOK = strokesTex != nil && petalsTex != nil && fullTex != nil && strokeMapTex != nil && bloomMapTex != nil
-        LaunchDiagnostics.log("[BrandIntro] skin=\(skin.rawValue) pipeline=\(pipeline != nil) texturesOK=\(texOK)")
-        clock.startIfNeeded(delay: startDelay)
+
+        if let cached = BrandIntroAssetCache.shared.cached(for: skin) {
+            self.assets = cached
+            self.sync.setAssetsReady(cached)
+        } else {
+            BrandIntroAssetCache.shared.load(skin: skin, device: device) { [weak self] loaded in
+                guard let self, let loaded else { return }
+                self.assets = loaded
+                self.sync.setAssetsReady(loaded)
+                LaunchDiagnostics.log("[BrandIntro] async assets ready skin=\(self.skin.rawValue) hasLeaf=\(loaded.fallingPetalImage != nil)")
+            }
+        }
     }
 
     private func buildPipeline(for view: MTKView) {
@@ -327,59 +603,54 @@ private final class BrandIntroMetalRenderer: NSObject, MTKViewDelegate {
         pipeline = try? device.makeRenderPipelineState(descriptor: desc)
     }
 
-    private func loadTextures() {
-        let prefix = skin.rawValue
-        strokesTex = makePremultipliedTexture(device: device, named: "\(prefix)_strokes")
-        petalsTex = makePremultipliedTexture(device: device, named: "\(prefix)_petals")
-        fullTex = makePremultipliedTexture(device: device, named: "\(prefix)_full")
-        strokeMapTex = makePremultipliedTexture(device: device, named: "map_stroke_time")
-        bloomMapTex = makePremultipliedTexture(device: device, named: "map_petal_bloom")
-    }
-
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
     func draw(in view: MTKView) {
-        guard let drawable = view.currentDrawable,
+        guard view.drawableSize.width > 0, view.drawableSize.height > 0,
+              let drawable = view.currentDrawable,
               let pass = view.currentRenderPassDescriptor,
               let cmd = commandQueue.makeCommandBuffer(),
               let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else {
             return
         }
 
-        if let pipeline,
-           let strokesTex, let petalsTex, let fullTex, let strokeMapTex, let bloomMapTex {
-            let t = IntroMath.canonicalTime(elapsed: clock.elapsed, holdExtra: holdExtra)
-            let landT = IntroMath.landT
-            let hideFirstPetal: Float = t < (landT + 0.16) ? 1.0 : 0.0
-            let rippleR = Float(IntroMath.easeOutCubic(IntroMath.seg(t, landT - 0.02, 1.56)) * 1.26)
-            let textP = Float(IntroMath.easeInOutCubic(IntroMath.seg(t, landT + 0.05, 1.54)))
-            let bloomP = Float(IntroMath.easeOutCubic(IntroMath.seg(t, landT, 1.46)))
-            let sweepX = Float(-0.5 + IntroMath.easeInOutCubic(IntroMath.seg(t, 1.44, 1.94)) * 1.9)
-            let sweepAlpha = Float(sin(IntroMath.seg(t, 1.44, 1.94) * .pi) * 0.78)
-            let calibrate = Float(IntroMath.seg(t, 1.56, 1.74))
-            let outP = IntroMath.easeInOutCubic(IntroMath.seg(t, IntroMath.exitStartBase, IntroMath.baseDuration - 0.04))
-            let stageAlpha = Float(1.0 - outP)
+        let now = CACurrentMediaTime()
+        if let pipeline, let assets, sync.startPlaybackIfReady(now: now) {
+            let snap = sync.snapshot(now: now)
+            let t = IntroMath.canonicalTime(elapsed: snap.rawElapsed, holdExtra: holdExtra)
+            let stageAlpha = Float(IntroMath.stageAlpha(canonical: t))
 
-            var uniforms = BrandIntroUniforms(
-                lightTheme: skin.isLight ? 1.0 : 0.0,
-                textP: textP,
-                bloomP: bloomP,
-                rippleR: rippleR,
-                sweepX: sweepX,
-                sweepAlpha: sweepAlpha,
-                calibrate: calibrate,
-                hideFirstPetal: hideFirstPetal,
-                stageAlpha: stageAlpha
-            )
+            if stageAlpha > 0.0005 {
+                let landT = IntroMath.landT
+                let hideFirstPetal: Float = t < (landT + 0.16) ? 1.0 : 0.0
+                let rippleR = Float(IntroMath.easeOutCubic(IntroMath.seg(t, landT - 0.02, 1.56)) * 1.26)
+                let textP = Float(IntroMath.easeInOutCubic(IntroMath.seg(t, landT + 0.05, 1.54)))
+                let bloomP = Float(IntroMath.easeOutCubic(IntroMath.seg(t, landT, 1.46)))
+                let sweepX = Float(-0.5 + IntroMath.easeInOutCubic(IntroMath.seg(t, 1.44, 1.94)) * 1.9)
+                let sweepAlpha = Float(sin(IntroMath.seg(t, 1.44, 1.94) * .pi) * 0.78)
+                let calibrate = Float(IntroMath.seg(t, 1.56, 1.74))
 
-            enc.setRenderPipelineState(pipeline)
-            enc.setFragmentTexture(strokesTex, index: 0)
-            enc.setFragmentTexture(petalsTex, index: 1)
-            enc.setFragmentTexture(fullTex, index: 2)
-            enc.setFragmentTexture(strokeMapTex, index: 3)
-            enc.setFragmentTexture(bloomMapTex, index: 4)
-            enc.setFragmentBytes(&uniforms, length: MemoryLayout<BrandIntroUniforms>.stride, index: 0)
-            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+                var uniforms = BrandIntroUniforms(
+                    lightTheme: skin.isLight ? 1.0 : 0.0,
+                    textP: textP,
+                    bloomP: bloomP,
+                    rippleR: rippleR,
+                    sweepX: sweepX,
+                    sweepAlpha: sweepAlpha,
+                    calibrate: calibrate,
+                    hideFirstPetal: hideFirstPetal,
+                    stageAlpha: stageAlpha
+                )
+
+                enc.setRenderPipelineState(pipeline)
+                enc.setFragmentTexture(assets.strokesTex, index: 0)
+                enc.setFragmentTexture(assets.petalsTex, index: 1)
+                enc.setFragmentTexture(assets.fullTex, index: 2)
+                enc.setFragmentTexture(assets.strokeMapTex, index: 3)
+                enc.setFragmentTexture(assets.bloomMapTex, index: 4)
+                enc.setFragmentBytes(&uniforms, length: MemoryLayout<BrandIntroUniforms>.stride, index: 0)
+                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            }
         }
 
         enc.endEncoding()
@@ -390,8 +661,7 @@ private final class BrandIntroMetalRenderer: NSObject, MTKViewDelegate {
 
 private struct BrandIntroMetalView: UIViewRepresentable {
     let skin: BrandIntroSkin
-    let clock: IntroClock
-    let startDelay: Double
+    let sync: IntroPlaybackSync
     let holdExtra: Double
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -406,14 +676,11 @@ private struct BrandIntroMetalView: UIViewRepresentable {
         if let renderer = BrandIntroMetalRenderer(
             mtkView: view,
             skin: skin,
-            clock: clock,
-            startDelay: startDelay,
+            sync: sync,
             holdExtra: holdExtra
         ) {
             context.coordinator.renderer = renderer
             view.delegate = renderer
-        } else {
-            clock.startIfNeeded(delay: startDelay)
         }
         return view
     }
@@ -431,38 +698,91 @@ private struct BrandIntroMetalView: UIViewRepresentable {
     }
 }
 
+// MARK: - Zero-Slide Full-Screen Preview Presenter (For Settings → LilaS)
+
+/// Presents the full, uncut LilaS animation directly over the topmost UIViewController
+/// (including above SwiftUI `.sheet` Settings) without UIKit's 0.5s `.fullScreenCover` slide-up,
+/// so the opening falling leaf/petal plays identically to cold launch and exits with zero flash.
+@MainActor
+enum BrandIntroPreviewPresenter {
+    private static weak var activeController: UIViewController?
+
+    static func present(skin: BrandIntroSkin) {
+        guard activeController == nil else { return }
+        guard let topVC = topMostViewController() else { return }
+
+        var holder: UIHostingController<LilaSBrandIntroView>?
+        let view = LilaSBrandIntroView(skin: skin, isPreview: true, holdExtra: 0.45) {
+            guard let vc = holder else { return }
+            holder = nil
+            activeController = nil
+            vc.dismiss(animated: false)
+        }
+        let hosting = UIHostingController(rootView: view)
+        hosting.modalPresentationStyle = .overFullScreen
+        hosting.view.backgroundColor = .clear
+        holder = hosting
+        activeController = hosting
+        topVC.present(hosting, animated: false)
+    }
+
+    private static func topMostViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let keyWindow = scenes.flatMap(\.windows).first(where: \.isKeyWindow)
+            ?? scenes.flatMap(\.windows).first
+        var vc = keyWindow?.rootViewController
+        while let presented = vc?.presentedViewController, !presented.isBeingDismissed {
+            vc = presented
+        }
+        return vc
+    }
+}
+
 // MARK: - Full-Screen Non-Skippable Brand Intro Overlay
 
 /// Plays the full LilaS launch animation natively with Metal + Canvas.
 /// Intentionally non-skippable as the LilaS signature.
 struct LilaSBrandIntroView: View {
     let skin: BrandIntroSkin
-    var startDelay: Double = 0.0
+    var isPreview: Bool = false
     var holdExtra: Double = 0.0
     let onFinished: () -> Void
 
-    @State private var clock = IntroClock()
+    @State private var sync: IntroPlaybackSync
     @State private var didComplete = false
-    @State private var fallingPetalImage: UIImage?
-    @State private var miniFlowerImages: [String: UIImage] = [:]
 
     private let meta = BrandIntroMeta.shared
 
-    private var totalDuration: Double {
-        IntroMath.totalDuration(holdExtra: holdExtra)
+    init(
+        skin: BrandIntroSkin,
+        isPreview: Bool = false,
+        holdExtra: Double = 0.0,
+        onFinished: @escaping () -> Void
+    ) {
+        self.skin = skin
+        self.isPreview = isPreview
+        self.holdExtra = holdExtra
+        self.onFinished = onFinished
+        self._sync = State(initialValue: IntroPlaybackSync(isPreview: isPreview))
+    }
+
+    private var finishElapsedThreshold: Double {
+        IntroMath.totalPlayDuration(holdExtra: holdExtra) + IntroMath.postInvisibleHold
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+        TimelineView(.animation) { timeline in
             let _ = timeline.date
-            let rawT = clock.elapsed
-            let t = IntroMath.canonicalTime(elapsed: rawT, holdExtra: holdExtra)
-            let outP = IntroMath.easeInOutCubic(IntroMath.seg(t, IntroMath.exitStartBase, IntroMath.baseDuration - 0.04))
-            let stageScale = 0.985 + 0.02 * IntroMath.easeOutCubic(IntroMath.seg(t, IntroMath.landT, 1.96)) + outP * 0.025
-            let stageAlpha = 1.0 - outP
-            let backdropAlpha = holdExtra > 0.0
-                ? 1.0
-                : (1.0 - IntroMath.easeInOutCubic(IntroMath.seg(t, 2.04, IntroMath.baseDuration)))
+            let now = CACurrentMediaTime()
+            let snap = sync.snapshot(now: now)
+            let t = snap.hasStarted ? IntroMath.canonicalTime(elapsed: snap.rawElapsed, holdExtra: holdExtra) : 0.0
+            let stageAlpha = snap.hasStarted ? IntroMath.stageAlpha(canonical: t) : 0.0
+            let exitOutP = IntroMath.easeInOutCubic(IntroMath.seg(t, IntroMath.exitStartBase, IntroMath.logoFadeEndBase))
+            let stageScale = 0.985 + 0.02 * IntroMath.easeOutCubic(IntroMath.seg(t, IntroMath.landT, 1.96)) + exitOutP * 0.025
+            let backdropAlpha = snap.hasStarted
+                ? (snap.curtainAlpha * IntroMath.backdropExitAlpha(canonical: t))
+                : snap.curtainAlpha
+            let isDone = snap.hasStarted && snap.rawElapsed >= finishElapsedThreshold
 
             GeometryReader { geo in
                 let boxSide = min(geo.size.width * 0.90, geo.size.height * 0.78)
@@ -472,9 +792,16 @@ struct LilaSBrandIntroView: View {
                         .ignoresSafeArea()
 
                     ZStack {
-                        BrandIntroMetalView(skin: skin, clock: clock, startDelay: startDelay, holdExtra: holdExtra)
-                        fxOverlayCanvas(elapsed: t, boxSide: boxSide)
+                        BrandIntroMetalView(skin: skin, sync: sync, holdExtra: holdExtra)
+                        if snap.hasStarted && stageAlpha > 0.001 {
+                            fxOverlayCanvas(
+                                elapsed: t,
+                                boxSide: boxSide,
+                                fallingPetalImage: snap.fallingPetalImage,
+                                miniFlowerImages: snap.miniFlowerImages
+                            )
                             .opacity(stageAlpha)
+                        }
                     }
                     .frame(width: boxSide, height: boxSide)
                     .scaleEffect(stageScale)
@@ -482,39 +809,37 @@ struct LilaSBrandIntroView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .ignoresSafeArea()
-            .allowsHitTesting(true) // Non-skippable LilaS signature: blocks stray taps until handoff completes.
-            // Wait ~3 display frames (0.06s) after both Metal and Canvas reach alpha 0.0 before dismounting.
-            .onChange(of: rawT >= totalDuration + 0.06) { _, finished in
+            .allowsHitTesting(!isDone)
+            .onChange(of: isDone) { _, finished in
                 guard finished, !didComplete else { return }
                 didComplete = true
                 onFinished()
             }
         }
         .onAppear {
-            preloadFXSprites()
-            // Hard fallback in case Metal cannot initialize in headless/test environment
-            DispatchQueue.main.asyncAfter(deadline: .now() + startDelay + totalDuration + 1.8) {
+            sync.markViewMounted()
+            if let cached = BrandIntroAssetCache.shared.cached(for: skin) {
+                sync.setAssetsReady(cached)
+            }
+            // Safety watchdog ONLY if Metal / assets never initialize at all (never fires during active playback)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) {
                 guard !didComplete else { return }
-                didComplete = true
-                onFinished()
+                let snap = sync.snapshot(now: CACurrentMediaTime())
+                if !snap.hasStarted || snap.rawElapsed >= finishElapsedThreshold {
+                    didComplete = true
+                    onFinished()
+                }
             }
         }
-    }
-
-    private func preloadFXSprites() {
-        let prefix = skin.rawValue
-        fallingPetalImage = loadBrandUIImage(named: "\(prefix)_falling_petal")
-        var minis: [String: UIImage] = [:]
-        for name in ["mini1", "mini2", "mini3"] {
-            if let img = loadBrandUIImage(named: "\(prefix)_\(name)") {
-                minis[name] = img
-            }
-        }
-        miniFlowerImages = minis
     }
 
     @ViewBuilder
-    private func fxOverlayCanvas(elapsed t: Double, boxSide: CGFloat) -> some View {
+    private func fxOverlayCanvas(
+        elapsed t: Double,
+        boxSide: CGFloat,
+        fallingPetalImage: UIImage?,
+        miniFlowerImages: [String: UIImage]
+    ) -> some View {
         Canvas { context, size in
             guard let meta else { return }
             let unit = size.width / CGFloat(meta.canvas) // converts 1024-space -> view pt
@@ -524,7 +849,7 @@ struct LilaSBrandIntroView: View {
             let textP = IntroMath.easeInOutCubic(IntroMath.seg(t, landT + 0.05, 1.54))
             let calibrate = IntroMath.seg(t, 1.56, 1.74)
 
-            // 1. Falling Petal with aerodynamic sway & soft landing handoff
+            // 1. Falling Leaf / Petal with aerodynamic sway & soft landing handoff (t = 0.00..0.86)
             if let fpImg = fallingPetalImage, t <= landT + 0.24 {
                 let fp = meta.fallingPetal
                 let p = IntroMath.easeOutCubic(fallP)
@@ -643,7 +968,6 @@ struct LilaSBrandIntroView: View {
                     let sc = CGFloat(max(0.01, IntroMath.easeOutBack(p)))
                     let rot = (1.0 - IntroMath.easeOutCubic(p)) * (-0.75)
                     let resolved = context.resolve(Image(uiImage: img))
-                    // 2K sprites are 2x of 1024-space (img.size.width / 2 in 1024-space)
                     let drawW = (img.size.width * 0.5) * unit
                     let drawH = (img.size.height * 0.5) * unit
                     var c = context
@@ -657,7 +981,7 @@ struct LilaSBrandIntroView: View {
 
             // 5. Exit Floating Petals Drift
             if t > IntroMath.exitStartBase, let fpImg = fallingPetalImage {
-                let outP = IntroMath.easeInOutCubic(IntroMath.seg(t, IntroMath.exitStartBase, IntroMath.baseDuration))
+                let outP = IntroMath.easeInOutCubic(IntroMath.seg(t, IntroMath.exitStartBase, IntroMath.logoFadeEndBase))
                 let fp = meta.fallingPetal
                 let resolved = context.resolve(Image(uiImage: fpImg))
                 let drifters: [(x: Double, y: Double, dx: Double, dy: Double, r: Double, s: CGFloat)] = [

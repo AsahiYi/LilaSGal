@@ -5,6 +5,8 @@ private struct MenuBallState: DynamicProperty {
     @AppStorage("lilas.ball.y") var y = 0.0
     @AppStorage("lilas.ball.active") var active = 0.9
     @AppStorage("lilas.ball.idle") var idle = 0.35
+    @AppStorage("lilas.ball.quickSaveLoad") var showQuickSaveLoad = false
+    @AppStorage("lilas.ball.autoSkip") var showAutoSkip = false
 }
 
 struct FloatingQuickAction: Identifiable {
@@ -22,6 +24,12 @@ struct FloatingMenuPreferences: View {
         VStack(spacing: 12) {
             opacityRow("操作时不透明度", value: ball.$active, range: 0.3...1)
             opacityRow("静置 3 秒后不透明度", value: ball.$idle, range: 0.1...ball.active)
+            Divider().opacity(0.24)
+            Toggle("圆形快捷球显示「快存 / 快读」", isOn: ball.$showQuickSaveLoad)
+                .font(.subheadline)
+            Toggle("圆形快捷球显示「自动 / 快进」", isOn: ball.$showAutoSkip)
+                .font(.subheadline)
+            Divider().opacity(0.24)
             Button("恢复右上角位置") {
                 LilaSHaptics.selection()
                 ball.x = 1
@@ -312,7 +320,7 @@ struct FloatingMenuButton: View {
             return (bestStart % 360, bestLen)
         }
 
-        let baseRadius: CGFloat = count >= 5 ? 92 : 84
+        let baseRadius: CGFloat = count >= 6 ? 102 : (count >= 5 ? 92 : 84)
         var radius = baseRadius
         var run = validRun(for: radius)
 
@@ -321,7 +329,8 @@ struct FloatingMenuButton: View {
             let usableSpan = max(30.0, Double(run.spanDeg) - 6.0)
             let stepRad = (usableSpan / Double(count - 1)) * .pi / 180.0
             let denom = max(0.18, 2.0 * sin(stepRad * 0.5))
-            let neededR = min(116.0, max(baseRadius, minChord / CGFloat(denom)))
+            let maxCornerR: CGFloat = count >= 6 ? 142.0 : 118.0
+            let neededR = min(maxCornerR, max(baseRadius, minChord / CGFloat(denom)))
             if neededR > radius + 1 {
                 radius = neededR
                 run = validRun(for: radius)

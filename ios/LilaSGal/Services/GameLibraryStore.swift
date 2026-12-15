@@ -615,6 +615,101 @@ final class GameLibraryStore: ObservableObject {
         showToast(rc == 0 ? "存档快照已备份（\(stamp)）" : "存档备份失败（错误码 \(rc)）")
     }
 
+    /// Packs either a specific backup snapshot or the game's live save directory into a portable ZIP archive
+    /// suitable for exporting to Apple Files / iCloud Drive / AirDrop.
+    func exportSaveArchiveData(for item: GameItem, snapshot: SaveSnapshotInfo? = nil) -> (filename: String, data: Data)? {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let stamp = snapshot?.name ?? formatter.string(from: Date())
+        let safeTitle = item.title
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let filename = "\(safeTitle.isEmpty ? "AriaS" : safeTitle)-save-\(stamp).zip"
+
+        let tempZip = fm.temporaryDirectory.appendingPathComponent("arias-save-export-\(UUID().uuidString).zip")
+        defer { try? fm.removeItem(at: tempZip) }
+
+        if let snapshot {
+            guard fm.fileExists(atPath: snapshot.url.path) else {
+                showToast("快照目录不存在，无法导出。")
+                return nil
+            }
+            do {
+                let count = try ZipExtractor.createArchive(fromDirectory: snapshot.url, to: tempZip)
+                guard count > 0 else {
+                    showToast("该快照中没有可导出的存档文件。")
+                    return nil
+                }
+                let data = try Data(contentsOf: tempZip)
+                return (filename, data)
+            } catch {
+                showToast("打包存档失败：\(error.localizedDescription)")
+                return nil
+            }
+        }
+
+        guard let resolved = resolveSaveDirectory(for: item) else {
+            showToast("无法访问存档目录，请检查授权。")
+            return nil
+        }
+        defer { resolved.stopScope() }
+        guard fm.fileExists(atPath: resolved.url.path) else {
+            showToast("当前游戏尚无存档可导出。")
+            return nil
+        }
+        do {
+            let count = try ZipExtractor.createArchive(fromDirectory: resolved.url, to: tempZip)
+            guard count > 0 else {
+                showToast("存档目录为空，暂无可导出文件。")
+                return nil
+            }
+            let data = try Data(contentsOf: tempZip)
+            return (filename, data)
+        } catch {
+            showToast("打包存档失败：\(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    /// Imports a `.zip` save archive from Apple Files / iCloud Drive into the game's save directory.
+    /// Automatically creates a local safety snapshot before overwriting so progress is never lost.
+    func importSaveArchive(from zipURL: URL, for item: GameItem) {
+        let accessed = zipURL.startAccessingSecurityScopedResource()
+        defer { if accessed { zipURL.stopAccessingSecurityScopedResource() } }
+
+        guard let resolved = resolveSaveDirectory(for: item) else {
+            showToast("无法访问目标存档目录，请检查授权。")
+            return
+        }
+        defer { resolved.stopScope() }
+
+        let saveDir = resolved.url
+        if fm.fileExists(atPath: saveDir.path) {
+            let stamp = "pre-import-\(Int(Date().timeIntervalSince1970))"
+            let safetyDst = saveBackupsRootDir
+                .appendingPathComponent(item.id.uuidString, isDirectory: true)
+                .appendingPathComponent(stamp, isDirectory: true)
+            _ = LilaSCoreBridge.backupSaveDir(from: saveDir, to: safetyDst)
+        }
+
+        let stageDir = fm.temporaryDirectory.appendingPathComponent("arias-save-import-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: stageDir) }
+
+        do {
+            let count = try ZipExtractor.extract(zipURL: zipURL, to: stageDir)
+            guard count > 0 else {
+                showToast("所选压缩包里没有存档文件。")
+                return
+            }
+            try fm.createDirectory(at: saveDir, withIntermediateDirectories: true)
+            let rc = LilaSCoreBridge.backupSaveDir(from: stageDir, to: saveDir)
+            showToast(rc == 0 ? "已从文件导入 \(count) 个存档文件（原存档已自动备份）" : "写入存档失败（错误码 \(rc)）")
+        } catch {
+            showToast("导入存档失败：\(error.localizedDescription)")
+        }
+    }
+
     private func applyDetectionReport(_ report: EngineDetectionResult, toIndex idx: Int) {
         games[idx].engineId = report.engineId
         games[idx].engineName = report.engineName

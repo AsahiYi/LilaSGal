@@ -8,10 +8,10 @@ options:
 
 settings:
   base:
-    # [AGT-Neon 2026-12-15] 0.2.15 (26): Artemis Engine (MPL-2.0), zero-flash full LilaS intro preview,
-    # silky circular radial Liquid Glass floating ball.
-    MARKETING_VERSION: "0.2.15"
-    CURRENT_PROJECT_VERSION: "26"
+    # [AGT-Neon 2026-12-15] 0.2.16 (27): CrySirror 2D unified core (18+ engines), zero-flash async LilaS intro & uncut leaf preview,
+    # streaming ZIP64 extractor, Bluetooth GCController, radial quick shortcuts, iCloud/Files save archive export/import.
+    MARKETING_VERSION: "0.2.16"
+    CURRENT_PROJECT_VERSION: "27"
     # [Codex 2026-12-14] 原 0.2.11 (22)，新增 CMVS。
     # [Codex 2026-12-13] 原 0.2.10 (21)，修复退出与启动显示，更新盘面。
     # [Codex 2026-12-13] 新版 CD 首页。原 MARKETING_VERSION 为 "0.2.9"，CURRENT_PROJECT_VERSION 为 "20"。
@@ -43,6 +43,7 @@ targets:
       - sdk: QuartzCore.framework
       - sdk: WebKit.framework
       - sdk: AVFoundation.framework
+      - sdk: GameController.framework
       - sdk: PhotosUI.framework
       - sdk: UniformTypeIdentifiers.framework
     settings:

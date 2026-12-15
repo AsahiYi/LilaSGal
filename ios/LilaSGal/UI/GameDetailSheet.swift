@@ -1,5 +1,23 @@
 import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
+
+private struct SaveArchiveDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.zip] }
+    var data: Data
+
+    init(data: Data = Data()) {
+        self.data = data
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        self.data = configuration.file.regularFileContents ?? Data()
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
 
 struct GameDetailSheet: View {
     @State var game: GameItem
@@ -16,6 +34,10 @@ struct GameDetailSheet: View {
     @State private var showDeleteAlert = false
     @State private var isFetchingCover = false
     @State private var pickedPhotoItem: PhotosPickerItem? = nil
+    @State private var exportSaveDoc: SaveArchiveDocument?
+    @State private var exportSaveFilename = "AriaS-save.zip"
+    @State private var showSaveExporter = false
+    @State private var showSaveImporter = false
 
     var body: some View {
         NavigationStack {
@@ -205,10 +227,42 @@ struct GameDetailSheet: View {
                                 }
                                 .foregroundStyle(.primary)
 
+                                Divider().opacity(0.35)
+
+                                HStack(spacing: 10) {
+                                    Button {
+                                        LilaSHaptics.light()
+                                        if let packed = store.exportSaveArchiveData(for: game) {
+                                            exportSaveFilename = packed.filename
+                                            exportSaveDoc = SaveArchiveDocument(data: packed.data)
+                                            showSaveExporter = true
+                                        }
+                                    } label: {
+                                        Label("导出到文件 / iCloud", systemImage: "square.and.arrow.up")
+                                            .font(.caption.weight(.semibold))
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 8)
+                                            .background(LilaSTheme.lilac.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    }
+                                    .foregroundStyle(LilaSTheme.lilac)
+
+                                    Button {
+                                        LilaSHaptics.light()
+                                        showSaveImporter = true
+                                    } label: {
+                                        Label("从文件导入", systemImage: "square.and.arrow.down")
+                                            .font(.caption.weight(.semibold))
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 8)
+                                            .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    }
+                                    .foregroundStyle(.primary)
+                                }
+
                                 if !snapshots.isEmpty {
                                     Divider().opacity(0.35)
                                     ForEach(snapshots) { snap in
-                                        HStack(spacing: 10) {
+                                        HStack(spacing: 8) {
                                             VStack(alignment: .leading, spacing: 2) {
                                                 Text(snap.name)
                                                     .font(.caption.monospaced().weight(.medium))
@@ -217,6 +271,21 @@ struct GameDetailSheet: View {
                                                     .foregroundStyle(.secondary)
                                             }
                                             Spacer()
+                                            Button {
+                                                LilaSHaptics.light()
+                                                if let packed = store.exportSaveArchiveData(for: game, snapshot: snap) {
+                                                    exportSaveFilename = packed.filename
+                                                    exportSaveDoc = SaveArchiveDocument(data: packed.data)
+                                                    showSaveExporter = true
+                                                }
+                                            } label: {
+                                                Image(systemName: "square.and.arrow.up")
+                                                    .font(.caption.weight(.semibold))
+                                                    .padding(7)
+                                                    .background(Color.primary.opacity(0.08), in: Circle())
+                                            }
+                                            .foregroundStyle(.secondary)
+
                                             Button("恢复") {
                                                 LilaSHaptics.light()
                                                 pendingRestoreSnapshot = snap
@@ -229,7 +298,7 @@ struct GameDetailSheet: View {
                                         }
                                     }
                                 } else {
-                                    Text("暂无快照。备份会单独保存在本机。")
+                                    Text("暂无快照。备份会单独保存在本机，也可导出 ZIP 到 iCloud Drive 跨设备同步。")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -362,6 +431,30 @@ struct GameDetailSheet: View {
                         }
                     }
                     pickedPhotoItem = nil
+                }
+            }
+            .fileExporter(
+                isPresented: $showSaveExporter,
+                document: exportSaveDoc ?? SaveArchiveDocument(),
+                contentType: .zip,
+                defaultFilename: exportSaveFilename
+            ) { result in
+                exportSaveDoc = nil
+                switch result {
+                case .success:
+                    store.showToast("存档压缩包已导出到文件 / iCloud")
+                case .failure(let error):
+                    store.showToast("导出取消或失败：\(error.localizedDescription)")
+                }
+            }
+            .fileImporter(
+                isPresented: $showSaveImporter,
+                allowedContentTypes: [.zip],
+                allowsMultipleSelection: false
+            ) { result in
+                if case .success(let urls) = result, let url = urls.first {
+                    store.importSaveArchive(from: url, for: game)
+                    snapshots = store.backupSnapshots(for: game)
                 }
             }
             .task(id: "\(game.id)-\(game.customCoverFileName ?? "")-\(store.coverRevision)") {

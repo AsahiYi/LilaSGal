@@ -17,6 +17,7 @@ struct PlayerContainerView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var exiting = false
     @StateObject private var shinkiSession: ShinkiEngineSession
+    @StateObject private var gamepad = GamepadInputBridge()
     @State private var metalRenderer: MetalFrameRenderer?
     @State private var showInGameMenu = false
     @State private var showQuickMenu = false
@@ -24,6 +25,8 @@ struct PlayerContainerView: View {
     @AppStorage("lilas.player.aspectFill") private var aspectFillMode = false
     @AppStorage("lilas.player.orientation") private var orientationPrefRaw: String = PlayerOrientationPreference.landscape.rawValue
     @AppStorage("lilas.player.keepScreenAwake") private var keepScreenAwake = true
+    @AppStorage("lilas.ball.quickSaveLoad") private var ballShowQuickSaveLoad = false
+    @AppStorage("lilas.ball.autoSkip") private var ballShowAutoSkip = false
     @AppStorage(LaunchDiagnostics.preference) private var debugEnabled = false
     @State private var sessionStartDate = Date()
     @State private var resolvedRootURL: URL?
@@ -79,7 +82,47 @@ struct PlayerContainerView: View {
                 aspectFillMode.toggle()
             },
         ]
-        if let primaryCoreItem = shinkiSession.coreMenuItems.first {
+        if ballShowQuickSaveLoad {
+            actions.append(
+                FloatingQuickAction(
+                    id: "quickSave",
+                    title: "快存",
+                    systemImage: "bolt.badge.a"
+                ) {
+                    triggerQuickSave()
+                }
+            )
+            actions.append(
+                FloatingQuickAction(
+                    id: "quickLoad",
+                    title: "快读",
+                    systemImage: "arrow.counterclockwise.circle"
+                ) {
+                    triggerQuickLoad()
+                }
+            )
+        }
+        if ballShowAutoSkip {
+            actions.append(
+                FloatingQuickAction(
+                    id: "autoRead",
+                    title: "自动",
+                    systemImage: "play.circle"
+                ) {
+                    triggerAutoRead()
+                }
+            )
+            actions.append(
+                FloatingQuickAction(
+                    id: "fastSkip",
+                    title: "快进",
+                    systemImage: "forward.fill"
+                ) {
+                    triggerSkipPulse()
+                }
+            )
+        }
+        if !ballShowQuickSaveLoad && !ballShowAutoSkip, let primaryCoreItem = shinkiSession.coreMenuItems.first {
             actions.append(
                 FloatingQuickAction(
                     id: "core-\(primaryCoreItem.id)",
@@ -225,6 +268,7 @@ struct PlayerContainerView: View {
                     }
                 }
                 adoptKeptSessionIfAvailable()
+                configureGamepad()
                 #if targetEnvironment(simulator)
                 if ProcessInfo.processInfo.environment["LILAS_SIM_OPEN_QUICK_MENU"] == "1" {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
@@ -234,6 +278,7 @@ struct PlayerContainerView: View {
                 #endif
             }
             .onDisappear {
+                gamepad.stop()
                 UIApplication.shared.isIdleTimerDisabled = false
                 let elapsed = Int(Date().timeIntervalSince(sessionStartDate))
                 store.recordPlayDuration(elapsed, for: game)
@@ -345,15 +390,108 @@ struct PlayerContainerView: View {
 
     private func triggerSyntheticRightClick() {
         metalRenderer?.wakeHighRefreshRate()
-        let src = (metalRenderer?.sourceSize.width ?? 0) > 0
-            ? metalRenderer!.sourceSize
-            : (shinkiSession.rasterSize.width > 0 ? shinkiSession.rasterSize : CGSize(width: 1280, height: 720))
+        let src = currentFrameSize()
         let center = CGPoint(x: src.width * 0.5, y: src.height * 0.5)
         shinkiSession.sendPointerMove(framePixel: center)
         shinkiSession.sendPointerButton(framePixel: center, secondary: true, pressed: true)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             shinkiSession.sendPointerButton(framePixel: center, secondary: true, pressed: false)
         }
+    }
+
+    private func triggerSyntheticAdvance() {
+        metalRenderer?.wakeHighRefreshRate()
+        let src = currentFrameSize()
+        let center = CGPoint(x: src.width * 0.5, y: src.height * 0.5)
+        shinkiSession.sendPointerMove(framePixel: center)
+        shinkiSession.sendPointerButton(framePixel: center, secondary: false, pressed: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.045) {
+            shinkiSession.sendPointerButton(framePixel: center, secondary: false, pressed: false)
+        }
+    }
+
+    private func triggerKeyTap(_ physicalKey: String, holdSeconds: Double = 0.06) {
+        metalRenderer?.wakeHighRefreshRate()
+        shinkiSession.sendKey(physicalKey: physicalKey, pressed: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + holdSeconds) {
+            shinkiSession.sendKey(physicalKey: physicalKey, pressed: false)
+        }
+    }
+
+    private func triggerQuickSave() {
+        if let item = shinkiSession.coreMenuItems.first(where: { Int32($0.icon) == ShinkiEmuMENU_ICON_QUICK_SAVE }) {
+            metalRenderer?.wakeHighRefreshRate()
+            shinkiSession.invokeMenuControl(item.control)
+        } else {
+            triggerKeyTap("F2")
+        }
+    }
+
+    private func triggerQuickLoad() {
+        if let item = shinkiSession.coreMenuItems.first(where: { Int32($0.icon) == ShinkiEmuMENU_ICON_QUICK_LOAD }) {
+            metalRenderer?.wakeHighRefreshRate()
+            shinkiSession.invokeMenuControl(item.control)
+        } else {
+            triggerKeyTap("F3")
+        }
+    }
+
+    private func triggerAutoRead() {
+        if let item = shinkiSession.coreMenuItems.first(where: { Int32($0.icon) == ShinkiEmuMENU_ICON_AUTO }) {
+            metalRenderer?.wakeHighRefreshRate()
+            shinkiSession.invokeMenuControl(item.control)
+        } else {
+            triggerKeyTap("KeyA")
+        }
+    }
+
+    private func triggerSkipPulse() {
+        if let item = shinkiSession.coreMenuItems.first(where: { Int32($0.icon) == ShinkiEmuMENU_ICON_SKIP }) {
+            metalRenderer?.wakeHighRefreshRate()
+            shinkiSession.invokeMenuControl(item.control)
+        } else {
+            triggerKeyTap("ControlLeft", holdSeconds: 0.35)
+        }
+    }
+
+    private func currentFrameSize() -> CGSize {
+        if let src = metalRenderer?.sourceSize, src.width > 0, src.height > 0 {
+            return src
+        }
+        return shinkiSession.rasterSize.width > 0 ? shinkiSession.rasterSize : CGSize(width: 1280, height: 720)
+    }
+
+    private func configureGamepad() {
+        gamepad.onAdvance = {
+            guard !showInGameMenu && !showDiagnosticsLog else { return }
+            triggerSyntheticAdvance()
+        }
+        gamepad.onSecondaryClick = {
+            guard !showInGameMenu && !showDiagnosticsLog else { return }
+            triggerSyntheticRightClick()
+        }
+        gamepad.onQuickSave = {
+            guard !showInGameMenu && !showDiagnosticsLog else { return }
+            LilaSHaptics.light()
+            triggerQuickSave()
+        }
+        gamepad.onWheel = { delta in
+            guard !showInGameMenu && !showDiagnosticsLog else { return }
+            metalRenderer?.wakeHighRefreshRate()
+            let src = currentFrameSize()
+            shinkiSession.sendWheel(deltaLines: delta, framePixel: CGPoint(x: src.width * 0.5, y: src.height * 0.5))
+        }
+        gamepad.onKey = { key, pressed in
+            guard !showInGameMenu && !showDiagnosticsLog else { return }
+            metalRenderer?.wakeHighRefreshRate()
+            shinkiSession.sendKey(physicalKey: key, pressed: pressed)
+        }
+        gamepad.onToggleMenu = {
+            LilaSHaptics.light()
+            showQuickMenu = false
+            showInGameMenu.toggle()
+        }
+        gamepad.start()
     }
 
     private func requestExit() {
@@ -758,12 +896,16 @@ struct PlayerContainerView: View {
                     FloatingMenuPreferences()
                 }
 
-                Section("手势说明") {
+                Section("手势与手柄说明") {
+                    if let controllerName = gamepad.connectedName {
+                        LabeledContent("已连蓝牙手柄", value: controllerName)
+                    }
                     LabeledContent("悬浮球轻点 / 长按", value: "圆形快捷球 / 完整控制")
                     LabeledContent("单指轻点 / 滑动", value: "左键点击 / 推进剧情 / 拖拽")
                     LabeledContent("双指轻点", value: "右键菜单")
                     LabeledContent("双指上下滑", value: "鼠标滚轮 / 查看历史记录")
-                    LabeledContent("三指轻点", value: "呼出本控制面板")
+                    LabeledContent("三指轻点 / 手柄 Menu", value: "呼出本控制面板")
+                    LabeledContent("手柄 A / B / X / Y", value: "推进 / 右键 / 快存 / 按住快进")
                 }
 
                 Section {

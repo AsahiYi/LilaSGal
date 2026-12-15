@@ -123,22 +123,33 @@ fn engine_meta(id: &str) -> EngineMeta {
         // [Codex 2026-12-14] LilaCMVS.framework, originally stage 3.
         // "cmvs" => EngineMeta { id: "cmvs", name: "CMVS / CVNS", mode: RenderMode::CpuRgba8, stage: 3 },
         "cmvs" => EngineMeta { id: "cmvs", name: "CMVS / CVNS", mode: RenderMode::CpuRgba8, stage: 1 },
-        "musica" => EngineMeta { id: "musica", name: "Musica (minori)", mode: RenderMode::CpuRgba8, stage: 3 },
-        // [AGT-Neon 2026-12-15] artemis.framework (art3m1s-core, MPL-2.0), promoted from stage 3 to stage 1.
+        // [AGT-Neon 2026-12-15] artemis.framework (art3m1s-core, MPL-2.0)
         "artemis" => EngineMeta { id: "artemis", name: "Artemis Engine", mode: RenderMode::CpuRgba8, stage: 1 },
-        "flash" => EngineMeta { id: "flash", name: "Flash (Ruffle)", mode: RenderMode::NativeView, stage: 3 },
+        // [AGT-Neon 2026-12-15] crysirror.framework unified 2D VN/RPG core (author-authorized)
+        "renpy" => EngineMeta { id: "renpy", name: "Ren'Py", mode: RenderMode::CpuRgba8, stage: 1 },
+        "catsystem2" => EngineMeta { id: "catsystem2", name: "CatSystem2", mode: RenderMode::CpuRgba8, stage: 1 },
+        "qlie" => EngineMeta { id: "qlie", name: "QLIE", mode: RenderMode::CpuRgba8, stage: 1 },
+        "advhd" => EngineMeta { id: "advhd", name: "WillPlus / AdvHD", mode: RenderMode::CpuRgba8, stage: 1 },
+        "system4" => EngineMeta { id: "system4", name: "AliceSoft System 4", mode: RenderMode::CpuRgba8, stage: 1 },
+        "system-nnn" => EngineMeta { id: "system-nnn", name: "System-NNN", mode: RenderMode::CpuRgba8, stage: 1 },
+        "adv32" => EngineMeta { id: "adv32", name: "CIRCUS ADV32", mode: RenderMode::CpuRgba8, stage: 1 },
+        "livemaker" => EngineMeta { id: "livemaker", name: "LiveMaker", mode: RenderMode::CpuRgba8, stage: 1 },
+        "majiro" => EngineMeta { id: "majiro", name: "Majiro", mode: RenderMode::CpuRgba8, stage: 1 },
+        "musica" => EngineMeta { id: "musica", name: "Musica (minori)", mode: RenderMode::CpuRgba8, stage: 1 },
+        "n2system" => EngineMeta { id: "n2system", name: "N2System (Nitro+)", mode: RenderMode::CpuRgba8, stage: 1 },
+        "malie" => EngineMeta { id: "malie", name: "Malie", mode: RenderMode::CpuRgba8, stage: 1 },
+        "exhibit" => EngineMeta { id: "exhibit", name: "ExHibit", mode: RenderMode::CpuRgba8, stage: 1 },
+        "rgss" => EngineMeta { id: "rgss", name: "RPG Maker XP/VX/VXAce", mode: RenderMode::CpuRgba8, stage: 1 },
+        "rpg2k" => EngineMeta { id: "rpg2k", name: "RPG Maker 2000/2003", mode: RenderMode::CpuRgba8, stage: 1 },
+        "wolf" => EngineMeta { id: "wolf", name: "WOLF RPG Editor", mode: RenderMode::CpuRgba8, stage: 1 },
+        "flash" => EngineMeta { id: "flash", name: "Flash", mode: RenderMode::CpuRgba8, stage: 1 },
+        "sugarpot" => EngineMeta { id: "sugarpot", name: "SugarPot", mode: RenderMode::CpuRgba8, stage: 1 },
+        "rscript" => EngineMeta { id: "rscript", name: "codeX RScript", mode: RenderMode::CpuRgba8, stage: 1 },
+        "n-system" => EngineMeta { id: "n-system", name: "N-System", mode: RenderMode::CpuRgba8, stage: 1 },
         "mages" => EngineMeta { id: "mages", name: "MAGES. / 5pb.", mode: RenderMode::CpuRgba8, stage: 3 },
-        "n2system" => EngineMeta { id: "n2system", name: "N2System (Nitro+)", mode: RenderMode::CpuRgba8, stage: 3 },
         "leaf" => EngineMeta { id: "leaf", name: "Leaf / WA2", mode: RenderMode::CpuRgba8, stage: 3 },
-        "onscripter" => EngineMeta { id: "onscripter", name: "NScripter / ONScripter", mode: RenderMode::CpuRgba8, stage: 3 },
-        "system4" => EngineMeta { id: "system4", name: "AliceSoft System 4", mode: RenderMode::CpuRgba8, stage: 3 },
-        "catsystem2" => EngineMeta { id: "catsystem2", name: "CatSystem2", mode: RenderMode::CpuRgba8, stage: 3 },
-        "majiro" => EngineMeta { id: "majiro", name: "Majiro", mode: RenderMode::CpuRgba8, stage: 3 },
-        "advhd" => EngineMeta { id: "advhd", name: "WillPlus / AdvHD", mode: RenderMode::CpuRgba8, stage: 3 },
+        "onscripter" => EngineMeta { id: "onscripter", name: "NScripter / ONScripter", mode: RenderMode::CpuRgba8, stage: 1 },
         "lucifen" => EngineMeta { id: "lucifen", name: "Lucifen", mode: RenderMode::CpuRgba8, stage: 3 },
-        "adv32" => EngineMeta { id: "adv32", name: "CIRCUS ADV32", mode: RenderMode::CpuRgba8, stage: 3 },
-        "qlie" => EngineMeta { id: "qlie", name: "QLIE", mode: RenderMode::CpuRgba8, stage: 3 },
-        "renpy" => EngineMeta { id: "renpy", name: "Ren'Py", mode: RenderMode::CpuRgba8, stage: 3 },
         _ => EngineMeta { id: "unknown", name: "Unknown Engine", mode: RenderMode::Unknown, stage: 0 },
     }
 }
@@ -251,8 +262,8 @@ fn collect_scan_dirs(root: &Path) -> Vec<PathBuf> {
         "chs", "cn", "patch", "system", "resource", "resources",
         // [DSH-DETECT 20261209] SiglusEngine keeps its scenes in Scene/*.x
         "scene",
-        // [AGT-Neon 2026-12-15] HTML5 VN / RPG Maker MV/MZ / WebGAL roots
-        "www", "js",
+        // [AGT-Neon 2026-12-15] HTML5 VN / RPG Maker MV/MZ / WebGAL / CrySirror VN roots
+        "www", "js", "spt", "rld", "init", "basicdata",
     ];
     if let Ok(rd) = fs::read_dir(root) {
         for entry in rd.flatten().take(128) {
@@ -483,6 +494,21 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
                 "startup.ast" => {
                     add_score(&mut scores, "artemis", 85, format!("file:{rel}"), Some(rel.clone()));
                 }
+                "rpg_rt.ldb" | "rpg_rt.lmt" => {
+                    add_score(&mut scores, "rpg2k", 85, format!("file:{rel}"), Some(rel.clone()));
+                }
+                "data.wolf" => {
+                    add_score(&mut scores, "wolf", 90, format!("file:{rel}"), Some(rel.clone()));
+                }
+                "resident.dat" => {
+                    add_score(&mut scores, "exhibit", 75, format!("file:{rel}"), Some(rel.clone()));
+                }
+                "malie.ini" => {
+                    add_score(&mut scores, "malie", 85, format!("file:{rel}"), Some(rel.clone()));
+                }
+                "scr.aos" => {
+                    add_score(&mut scores, "sugarpot", 85, format!("file:{rel}"), Some(rel.clone()));
+                }
                 _ => {}
             }
 
@@ -617,6 +643,46 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
                         has_pdt = true;
                         pdt_rel = Some(rel.clone());
                     }
+                }
+                "lpm" | "lsb" | "gal" => {
+                    add_score(&mut scores, "livemaker", 80, format!("ext:{ext}({rel})"), Some(rel.clone()));
+                }
+                "spt" => {
+                    add_score(&mut scores, "system-nnn", 75, format!("ext:spt({rel})"), Some(rel.clone()));
+                }
+                "rld" => {
+                    add_score(&mut scores, "exhibit", 80, format!("ext:rld({rel})"), Some(rel.clone()));
+                }
+                "lib" => {
+                    if let Some(hdr) = budget.read_header(&path, 8) {
+                        if hdr.starts_with(b"LIBP") || hdr.starts_with(b"LIBU") {
+                            add_score(&mut scores, "malie", 90, format!("magic:Malie({rel})"), Some(rel.clone()));
+                        }
+                    }
+                }
+                "rgssad" | "rgss2a" | "rgss3a" => {
+                    if let Some(hdr) = budget.read_header(&path, 8) {
+                        if hdr.starts_with(b"RGSSAD\0") {
+                            add_score(&mut scores, "rgss", 95, format!("magic:RGSSAD({rel})"), Some(rel.clone()));
+                        } else {
+                            add_score(&mut scores, "rgss", 80, format!("ext:{ext}({rel})"), Some(rel.clone()));
+                        }
+                    }
+                }
+                "rxdata" | "rvdata" | "rvdata2" => {
+                    add_score(&mut scores, "rgss", 75, format!("ext:{ext}({rel})"), Some(rel.clone()));
+                }
+                "wolf" => {
+                    add_score(&mut scores, "wolf", 85, format!("ext:wolf({rel})"), Some(rel.clone()));
+                }
+                "aos" => {
+                    add_score(&mut scores, "sugarpot", 75, format!("ext:aos({rel})"), Some(rel.clone()));
+                }
+                "gsc" => {
+                    add_score(&mut scores, "rscript", 75, format!("ext:gsc({rel})"), Some(rel.clone()));
+                }
+                "fjs" => {
+                    add_score(&mut scores, "n-system", 75, format!("ext:fjs({rel})"), Some(rel.clone()));
                 }
                 _ => {}
             }
@@ -1298,5 +1364,50 @@ mod tests {
         write_file(&dir.join("title.jpg"), b"jpg");
         assert_eq!(detect_game_dir(&dir).unwrap().cover_rel_path, "title.jpg");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn detects_crysirror_2d_engines() {
+        // LiveMaker
+        let lm = unique_tmp_dir("crysirror_livemaker");
+        fs::create_dir_all(&lm).unwrap();
+        write_file(&lm.join("00000001.lsb"), b"LSB");
+        let rep = detect_game_dir(&lm).unwrap();
+        assert_eq!(rep.engine_id, "livemaker");
+        assert_eq!(rep.stage, 1);
+        let _ = fs::remove_dir_all(&lm);
+
+        // RGSS (RPG Maker VX Ace)
+        let rgss = unique_tmp_dir("crysirror_rgss");
+        fs::create_dir_all(&rgss).unwrap();
+        write_file(&rgss.join("Game.rgss3a"), b"RGSSAD\0\x03xxxx");
+        let rep = detect_game_dir(&rgss).unwrap();
+        assert_eq!(rep.engine_id, "rgss");
+        assert_eq!(rep.confidence, 95);
+        let _ = fs::remove_dir_all(&rgss);
+
+        // RPG Maker 2000/2003
+        let r2k = unique_tmp_dir("crysirror_rpg2k");
+        fs::create_dir_all(&r2k).unwrap();
+        write_file(&r2k.join("RPG_RT.ldb"), b"LcfDataBase");
+        let rep = detect_game_dir(&r2k).unwrap();
+        assert_eq!(rep.engine_id, "rpg2k");
+        let _ = fs::remove_dir_all(&r2k);
+
+        // WOLF RPG Editor
+        let wolf = unique_tmp_dir("crysirror_wolf");
+        fs::create_dir_all(&wolf).unwrap();
+        write_file(&wolf.join("Data.wolf"), b"DX");
+        let rep = detect_game_dir(&wolf).unwrap();
+        assert_eq!(rep.engine_id, "wolf");
+        let _ = fs::remove_dir_all(&wolf);
+
+        // Malie
+        let malie = unique_tmp_dir("crysirror_malie");
+        fs::create_dir_all(&malie).unwrap();
+        write_file(&malie.join("data.lib"), b"LIBP\x00\x00\x00\x01");
+        let rep = detect_game_dir(&malie).unwrap();
+        assert_eq!(rep.engine_id, "malie");
+        let _ = fs::remove_dir_all(&malie);
     }
 }

@@ -236,6 +236,7 @@ private struct AriaSRootView: View {
         #if targetEnvironment(simulator)
         return ProcessInfo.processInfo.environment["LILAS_SIM_AUTO_GAME"] == nil
             && ProcessInfo.processInfo.environment["LILAS_SIM_ENGINE_SELFTEST"] == nil
+            && ProcessInfo.processInfo.environment["LILAS_SIM_PREVIEW_SKIN"] == nil
         #else
         return true
         #endif
@@ -272,6 +273,9 @@ struct LilaSGalApp: App {
 
     init() {
         LaunchDiagnostics.installCrashHandlersIfNeeded()
+        let savedAppearance = UserDefaults.standard.string(forKey: "lilas.appearanceMode")
+            .flatMap(AppearanceMode.init(rawValue:)) ?? .system
+        BrandIntroAssetCache.shared.prewarm(skin: BrandIntroSkin.forAppearance(savedAppearance))
         configureAudioSession()
         NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
@@ -293,6 +297,12 @@ struct LilaSGalApp: App {
                     if ProcessInfo.processInfo.environment["LILAS_SIM_RESCAN"] == "1" {
                         store.refreshManagedDocumentsGames()
                         LaunchDiagnostics.log("[DSH-SIM-RESCAN] forced library rescan")
+                    }
+                    if let rawSkin = ProcessInfo.processInfo.environment["LILAS_SIM_PREVIEW_SKIN"],
+                       let skin = BrandIntroSkin(rawValue: rawSkin) {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                            BrandIntroPreviewPresenter.present(skin: skin)
+                        }
                     }
                     #endif
                 }

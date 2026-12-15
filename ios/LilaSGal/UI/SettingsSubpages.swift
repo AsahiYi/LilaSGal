@@ -4,11 +4,36 @@ import UIKit
 // MARK: - 1. Supported Engines Subpage (Names Only, Clean Directory)
 
 struct SupportedEnginesView: View {
-    private let engineNames: [String] = EngineRegistry.allDescriptors.map(\.displayName) + [
-        "TyranoScript",
+    private let engineNames: [String] = [
+        "KiriKiri2 (吉里吉里)",
+        "Artemis Engine",
+        "Siglus / RealLive / AVG32",
+        "BGI / Ethornell",
+        "FVP / Favorite",
+        "SoftPAL",
+        "CMVS / CVNS",
+        "NScripter / ONScripter",
+        "Ren'Py",
+        "CatSystem2",
+        "QLIE",
+        "WillPlus / AdvHD",
+        "AliceSoft System 4",
+        "System-NNN",
+        "CIRCUS ADV32",
+        "LiveMaker",
+        "Majiro",
+        "Musica (minori)",
+        "N2System (Nitro+)",
+        "Malie",
+        "ExHibit",
+        "RPG Maker XP / VX / VXAce",
+        "RPG Maker 2000 / 2003",
         "RPG Maker MV",
         "RPG Maker MZ",
+        "WOLF RPG Editor",
+        "TyranoScript",
         "WebGAL",
+        "Flash",
     ]
 
     var body: some View {
@@ -46,7 +71,6 @@ struct SupportedEnginesView: View {
 
 struct BrandIntroSettingsView: View {
     @AppStorage("lilas.appearanceMode") private var appearanceRaw: String = AppearanceMode.system.rawValue
-    @State private var previewSkin: BrandIntroSkin?
 
     private var currentAppearance: AppearanceMode {
         AppearanceMode(rawValue: appearanceRaw) ?? .system
@@ -63,7 +87,7 @@ struct BrandIntroSettingsView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("外观模式与开屏动画一一对应")
                                 .font(.system(size: 14, weight: .semibold, design: .rounded))
-                            Text("切换浅色 / 黑色 / 跟随系统时，启动自动播放对应 LilaS 动画；点击卡片可全屏预览完整版。")
+                            Text("切换浅色 / 黑色 / 跟随系统时，启动自动播放对应 LilaS 动画；点击卡片可零转场完整预览（含开头落叶）。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -86,11 +110,10 @@ struct BrandIntroSettingsView: View {
         }
         .navigationTitle("LilaS")
         .navigationBarTitleDisplayMode(.inline)
-        .fullScreenCover(item: $previewSkin) { skin in
-            LilaSBrandIntroView(skin: skin, startDelay: 0.44, holdExtra: 0.55) {
-                previewSkin = nil
+        .onAppear {
+            for skin in orderedSkins {
+                BrandIntroAssetCache.shared.prewarm(skin: skin)
             }
-            .presentationBackground(skin.backdropColor)
         }
     }
 
@@ -98,7 +121,7 @@ struct BrandIntroSettingsView: View {
         let isActive = (BrandIntroSkin.forAppearance(currentAppearance) == skin)
         return Button {
             LilaSHaptics.light()
-            previewSkin = skin
+            BrandIntroPreviewPresenter.present(skin: skin)
         } label: {
             HStack(spacing: 12) {
                 ZStack {
@@ -470,6 +493,7 @@ struct GesturesGuideView: View {
         ("arrow.up.and.down", "双指上下滑动", "模拟鼠标滚轮，用于查看历史对话"),
         ("ellipsis.circle.fill", "悬浮球轻点", "就地圆形展开 Liquid Glass 快捷操作球"),
         ("hand.tap", "悬浮球长按 / 三指轻点", "呼出完整游玩控制面板"),
+        ("gamecontroller.fill", "蓝牙手柄（Xbox / DualSense / Switch Pro）", "A 推进 · B 右键 · X 快存 · Y 按住快进 · L1/R1 滚轮 · Menu 菜单"),
     ]
 
     var body: some View {
