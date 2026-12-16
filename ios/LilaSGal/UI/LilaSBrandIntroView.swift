@@ -352,32 +352,31 @@ final class BrandIntroAssetCache {
     }
 }
 
-// MARK: - Timing Helpers (1:1 with Scheme C HD Director + Zero-Flash Two-Stage Exit)
+
+// MARK: - Timing Helpers (1:1 with Scheme C HD Director + Single-Layer Exit)
 
 private enum IntroMath {
     static let landT: Double = 0.62
     static let exitStartBase: Double = 1.94
-    static let logoCoverDuration: Double = 0.36
-    static let logoCoverEndBase: Double = exitStartBase + logoCoverDuration
-    static let metalTeardownHold: Double = 0.06
-    static let curtainFadeOutDuration: Double = 0.42
+    static let exitFadeDuration: Double = 0.42
+    static let exitEndBase: Double = exitStartBase + exitFadeDuration
     static let previewCurtainInDuration: Double = 0.16
 
     static func exitStartElapsed(holdExtra: Double) -> Double {
         exitStartBase + max(0.0, holdExtra)
     }
 
-    /// Maps wall playback time into canonical animation time (`0 ..< 2.30`),
+    /// Maps wall playback time into canonical animation time (`0 ..< 2.36`),
     /// inserting an optional crisp peak-clarity hold at `t = 1.94` for Settings preview.
     static func canonicalTime(elapsed raw: Double, holdExtra: Double) -> Double {
         let h = max(0.0, holdExtra)
         if h <= 0.001 || raw <= exitStartBase {
-            return min(logoCoverEndBase, max(0.0, raw))
+            return min(exitEndBase, max(0.0, raw))
         }
         if raw <= exitStartBase + h {
             return exitStartBase
         }
-        return min(logoCoverEndBase, raw - h)
+        return min(exitEndBase, raw - h)
     }
 
     static func clamp01(_ x: Double) -> Double {
@@ -420,6 +419,7 @@ private final class IntroPlaybackSync {
     private let isPreview: Bool
     private var curtainStart: CFTimeInterval?
     private var playStart: CFTimeInterval?
+    private var frozenRawElapsed: Double?
     private var readyAssets: PreparedBrandIntroAssets?
 
     init(isPreview: Bool) {
@@ -460,36 +460,38 @@ private final class IntroPlaybackSync {
         return true
     }
 
+    /// [小染 20261216] Freezes the playback clock on the final logo frame so the exit can be a
+    /// single CoreAnimation opacity fade of the whole stage container (root fix for end flash).
+    func freezeNow(now: CFTimeInterval) {
+        lock.lock()
+        let ps = playStart
+        let existing = frozenRawElapsed
+        if existing == nil {
+            frozenRawElapsed = ps.map { max(0.0, now - $0) } ?? 0.0
+        }
+        lock.unlock()
+    }
+
     func snapshot(now: CFTimeInterval) -> (
         hasStarted: Bool,
         rawElapsed: Double,
-        curtainAlpha: Double,
         fallingPetalImage: UIImage?,
         miniFlowerImages: [String: UIImage]
     ) {
         lock.lock()
         let ps = playStart
-        let cs = curtainStart
-        let preview = isPreview
+        let frozen = frozenRawElapsed
         let assets = readyAssets
         lock.unlock()
 
-        let curtainIn: Double
-        if preview {
-            if let cs {
-                curtainIn = IntroMath.easeOutCubic(IntroMath.clamp01((now - cs) / IntroMath.previewCurtainInDuration))
-            } else {
-                curtainIn = 0.0
-            }
-        } else {
-            curtainIn = 1.0
-        }
-
         if let ps {
+            var elapsed = max(0.0, now - ps)
+            if let frozen {
+                elapsed = min(elapsed, frozen)
+            }
             return (
                 true,
-                max(0.0, now - ps),
-                curtainIn,
+                elapsed,
                 assets?.fallingPetalImage,
                 assets?.miniFlowerImages ?? [:]
             )
@@ -497,7 +499,6 @@ private final class IntroPlaybackSync {
         return (
             false,
             0.0,
-            curtainIn,
             assets?.fallingPetalImage,
             assets?.miniFlowerImages ?? [:]
         )
@@ -515,10 +516,6 @@ private struct BrandIntroUniforms {
     var sweepAlpha: Float
     var calibrate: Float
     var hideFirstPetal: Float
-    var stageAlpha: Float
-    var pad0: Float = 0
-    var pad1: Float = 0
-    var pad2: Float = 0
 }
 
 private final class BrandIntroMetalRenderer: NSObject, MTKViewDelegate {
@@ -608,39 +605,35 @@ private final class BrandIntroMetalRenderer: NSObject, MTKViewDelegate {
         if let pipeline, let assets, sync.startPlaybackIfReady(now: now) {
             let snap = sync.snapshot(now: now)
             let t = IntroMath.canonicalTime(elapsed: snap.rawElapsed, holdExtra: holdExtra)
-            let stageAlpha: Float = 1.0
 
-            if stageAlpha > 0.0005 {
-                let landT = IntroMath.landT
-                let hideFirstPetal: Float = t < (landT + 0.16) ? 1.0 : 0.0
-                let rippleR = Float(IntroMath.easeOutCubic(IntroMath.seg(t, landT - 0.02, 1.56)) * 1.26)
-                let textP = Float(IntroMath.easeInOutCubic(IntroMath.seg(t, landT + 0.05, 1.54)))
-                let bloomP = Float(IntroMath.easeOutCubic(IntroMath.seg(t, landT, 1.46)))
-                let sweepX = Float(-0.5 + IntroMath.easeInOutCubic(IntroMath.seg(t, 1.44, 1.94)) * 1.9)
-                let sweepAlpha = Float(sin(IntroMath.seg(t, 1.44, 1.94) * .pi) * 0.78)
-                let calibrate = Float(IntroMath.seg(t, 1.56, 1.74))
+            let landT = IntroMath.landT
+            let hideFirstPetal: Float = t < (landT + 0.16) ? 1.0 : 0.0
+            let rippleR = Float(IntroMath.easeOutCubic(IntroMath.seg(t, landT - 0.02, 1.56)) * 1.26)
+            let textP = Float(IntroMath.easeInOutCubic(IntroMath.seg(t, landT + 0.05, 1.54)))
+            let bloomP = Float(IntroMath.easeOutCubic(IntroMath.seg(t, landT, 1.46)))
+            let sweepX = Float(-0.5 + IntroMath.easeInOutCubic(IntroMath.seg(t, 1.44, 1.94)) * 1.9)
+            let sweepAlpha = Float(sin(IntroMath.seg(t, 1.44, 1.94) * .pi) * 0.78)
+            let calibrate = Float(IntroMath.seg(t, 1.56, 1.74))
 
-                var uniforms = BrandIntroUniforms(
-                    lightTheme: skin.isLight ? 1.0 : 0.0,
-                    textP: textP,
-                    bloomP: bloomP,
-                    rippleR: rippleR,
-                    sweepX: sweepX,
-                    sweepAlpha: sweepAlpha,
-                    calibrate: calibrate,
-                    hideFirstPetal: hideFirstPetal,
-                    stageAlpha: stageAlpha
-                )
+            var uniforms = BrandIntroUniforms(
+                lightTheme: skin.isLight ? 1.0 : 0.0,
+                textP: textP,
+                bloomP: bloomP,
+                rippleR: rippleR,
+                sweepX: sweepX,
+                sweepAlpha: sweepAlpha,
+                calibrate: calibrate,
+                hideFirstPetal: hideFirstPetal
+            )
 
-                enc.setRenderPipelineState(pipeline)
-                enc.setFragmentTexture(assets.strokesTex, index: 0)
-                enc.setFragmentTexture(assets.petalsTex, index: 1)
-                enc.setFragmentTexture(assets.fullTex, index: 2)
-                enc.setFragmentTexture(assets.strokeMapTex, index: 3)
-                enc.setFragmentTexture(assets.bloomMapTex, index: 4)
-                enc.setFragmentBytes(&uniforms, length: MemoryLayout<BrandIntroUniforms>.stride, index: 0)
-                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-            }
+            enc.setRenderPipelineState(pipeline)
+            enc.setFragmentTexture(assets.strokesTex, index: 0)
+            enc.setFragmentTexture(assets.petalsTex, index: 1)
+            enc.setFragmentTexture(assets.fullTex, index: 2)
+            enc.setFragmentTexture(assets.strokeMapTex, index: 3)
+            enc.setFragmentTexture(assets.bloomMapTex, index: 4)
+            enc.setFragmentBytes(&uniforms, length: MemoryLayout<BrandIntroUniforms>.stride, index: 0)
+            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
 
         enc.endEncoding()
@@ -649,284 +642,257 @@ private final class BrandIntroMetalRenderer: NSObject, MTKViewDelegate {
     }
 }
 
-private struct BrandIntroMetalView: UIViewRepresentable {
+// MARK: - Single-Container UIKit Stage (Root-Fix for End-of-Intro Flash)
+
+/// [小染 20261216] Root fix for the end-of-intro flash.
+/// The whole intro (solid backdrop + Metal logo + SwiftUI FX Canvas) lives inside ONE UIKit view.
+/// The exit is a single CoreAnimation opacity fade of that container after the animation clock is
+/// frozen on the final logo frame. There is no `if/else` swap, no solid-colour curtain and no
+/// Metal teardown while visible, so no frame can flash at the handoff to the library.
+@MainActor
+private final class BrandIntroRootView: UIView {
+    var onWindowChange: (() -> Void)?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { onWindowChange?() }
+    }
+}
+
+@MainActor
+private final class BrandIntroStageViewController: UIViewController {
     let skin: BrandIntroSkin
-    let sync: IntroPlaybackSync
+    let isPreview: Bool
     let holdExtra: Double
+    var onFinished: (() -> Void)?
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    private let sync: IntroPlaybackSync
+    private let backdropView = UIView()
+    private var mtkView: MTKView?
+    private var renderer: BrandIntroMetalRenderer?
+    private var fxHosting: UIHostingController<BrandIntroFXView>?
+    private var displayLink: CADisplayLink?
+    private var didActivate = false
+    private var didBeginExit = false
+    private var didFinish = false
+    private var watchdog: DispatchWorkItem?
 
-    func makeUIView(context: Context) -> MTKView {
-        let view = MTKView()
-        view.isUserInteractionEnabled = false
-        view.isOpaque = false
-        view.backgroundColor = .clear
-        view.autoResizeDrawable = true
-        view.contentScaleFactor = UIScreen.main.scale
-        if let renderer = BrandIntroMetalRenderer(
-            mtkView: view,
-            skin: skin,
-            sync: sync,
-            holdExtra: holdExtra
-        ) {
-            context.coordinator.renderer = renderer
-            view.delegate = renderer
-        }
-        return view
-    }
-
-    func updateUIView(_ uiView: MTKView, context: Context) {}
-
-    static func dismantleUIView(_ uiView: MTKView, coordinator: Coordinator) {
-        uiView.isPaused = true
-        uiView.delegate = nil
-        coordinator.renderer = nil
-    }
-
-    final class Coordinator {
-        var renderer: BrandIntroMetalRenderer?
-    }
-}
-
-// MARK: - Zero-Modal Direct KeyWindow Preview Presenter (For Settings → LilaS)
-
-/// Attaches the full, uncut LilaS animation directly as a subview of the active `keyWindow`
-/// without UIKit modal `present`/`dismiss` (avoiding `.sheet` vibrancy/dimming snaps on iOS 26),
-/// so both the opening falling leaf and the occluded-teardown exit are 100% flash-free.
-@MainActor
-enum BrandIntroPreviewPresenter {
-    private static var activeHosting: UIHostingController<LilaSBrandIntroView>?
-
-    static func present(skin: BrandIntroSkin) {
-        guard activeHosting == nil else { return }
-        guard let window = activeKeyWindow() else { return }
-
-        let view = LilaSBrandIntroView(skin: skin, isPreview: true, holdExtra: 0.45) {
-            guard let hosting = activeHosting else { return }
-            activeHosting = nil
-            hosting.view.removeFromSuperview()
-        }
-        let hosting = UIHostingController(rootView: view)
-        hosting.view.backgroundColor = .clear
-        hosting.view.isOpaque = false
-        hosting.view.frame = window.bounds
-        hosting.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        activeHosting = hosting
-        window.addSubview(hosting.view)
-    }
-
-    private static func activeKeyWindow() -> UIWindow? {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        return scenes.flatMap(\.windows).first(where: \.isKeyWindow)
-            ?? scenes.flatMap(\.windows).first
-    }
-}
-
-// MARK: - Persistent Native UIKit/CoreAnimation Top Curtain (Zero Structural Swap)
-
-/// Owns a single persistent UIKit solid-color `UIView` mounted ABOVE `MTKView + Canvas` for the
-/// entire intro lifecycle. Because it is NEVER inside a SwiftUI `if/else` branch and NEVER recreated,
-/// CoreAnimation locks `alpha == 1.0` continuously while `MTKView` is unmounted underneath, making
-/// end-of-intro teardown physically incapable of producing a 1-frame flash.
-@MainActor
-private final class PersistentCurtainController {
-    weak var curtainView: UIView?
-    private var didStartExit = false
-
-    func beginExitSequence(
-        coverDuration: Double,
-        teardownHold: Double,
-        fadeOutDuration: Double,
-        onCovered: @escaping @MainActor () -> Void,
-        onFinished: @escaping @MainActor () -> Void
-    ) {
-        guard !didStartExit else { return }
-        didStartExit = true
-
-        guard let view = curtainView else {
-            onCovered()
-            onFinished()
-            return
-        }
-
-        // Phase 1: Smoothly dissolve the live Metal + Canvas stage into 100% opaque solid color.
-        UIView.animate(
-            withDuration: coverDuration,
-            delay: 0,
-            options: [.curveEaseInOut, .beginFromCurrentState]
-        ) {
-            view.alpha = 1.0
-        } completion: { _ in
-            // Phase 2: Screen is 100% covered by this persistent opaque UIView -> safely unmount MTKView underneath.
-            Task { @MainActor in
-                onCovered()
-                try? await Task.sleep(for: .milliseconds(Int(teardownHold * 1000)))
-                // Phase 3: Pure single-layer CoreAnimation fade-out (MTKView is already gone).
-                UIView.animate(
-                    withDuration: fadeOutDuration,
-                    delay: 0,
-                    options: [.curveEaseInOut]
-                ) {
-                    view.alpha = 0.0
-                } completion: { _ in
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(30))
-                        onFinished()
-                    }
-                }
-            }
-        }
-    }
-}
-
-private struct PersistentCurtainView: UIViewRepresentable {
-    let color: UIColor
-    let controller: PersistentCurtainController
-
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        view.backgroundColor = color
-        view.alpha = 0.0
-        view.isUserInteractionEnabled = false
-        controller.curtainView = view
-        return view
-    }
-
-    func updateUIView(_ uiView: UIView, context: Context) {
-        uiView.backgroundColor = color
-        if controller.curtainView == nil {
-            controller.curtainView = uiView
-        }
-    }
-}
-
-// MARK: - Full-Screen Non-Skippable Brand Intro Overlay
-
-/// Plays the full 1:1 LilaS Scheme C launch animation natively with Metal + Canvas, then uses a
-/// single persistent CoreAnimation top curtain to occlude `MTKView` teardown before fading cleanly
-/// into the underlying screen with zero flash.
-struct LilaSBrandIntroView: View {
-    let skin: BrandIntroSkin
-    var isPreview: Bool = false
-    var holdExtra: Double = 0.0
-    let onFinished: () -> Void
-
-    @State private var sync: IntroPlaybackSync
-    @State private var curtainController = PersistentCurtainController()
-    @State private var mountPlayingStage = true
-    @State private var didComplete = false
-
-    private let meta = BrandIntroMeta.shared
-
-    init(
-        skin: BrandIntroSkin,
-        isPreview: Bool = false,
-        holdExtra: Double = 0.0,
-        onFinished: @escaping () -> Void
-    ) {
+    init(skin: BrandIntroSkin, isPreview: Bool, holdExtra: Double) {
         self.skin = skin
         self.isPreview = isPreview
         self.holdExtra = holdExtra
-        self.onFinished = onFinished
-        self._sync = State(initialValue: IntroPlaybackSync(isPreview: isPreview))
+        self.sync = IntroPlaybackSync(isPreview: isPreview)
+        super.init(nibName: nil, bundle: nil)
     }
 
-    private var exitTriggerElapsed: Double {
-        IntroMath.exitStartElapsed(holdExtra: holdExtra)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
     }
+
+    override func loadView() {
+        let root = BrandIntroRootView()
+        root.backgroundColor = .clear
+        root.isOpaque = false
+        root.clipsToBounds = true
+        root.onWindowChange = { [weak self] in self?.activateIfNeeded() }
+        view = root
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+
+        backdropView.backgroundColor = skin.isLight ? .white : .black
+        backdropView.isUserInteractionEnabled = false
+        backdropView.alpha = isPreview ? 0 : 1
+        view.addSubview(backdropView)
+
+        let mtk = MTKView()
+        mtk.isUserInteractionEnabled = false
+        mtk.isOpaque = false
+        mtk.backgroundColor = .clear
+        mtk.autoResizeDrawable = true
+        mtk.contentScaleFactor = UIScreen.main.scale
+        if let r = BrandIntroMetalRenderer(mtkView: mtk, skin: skin, sync: sync, holdExtra: holdExtra) {
+            renderer = r
+            mtk.delegate = r
+        }
+        view.addSubview(mtk)
+        mtkView = mtk
+
+        let hosting = UIHostingController(rootView: BrandIntroFXView(skin: skin, sync: sync, holdExtra: holdExtra))
+        hosting.view.backgroundColor = .clear
+        hosting.view.isOpaque = false
+        hosting.view.isUserInteractionEnabled = false
+        addChild(hosting)
+        view.addSubview(hosting.view)
+        hosting.didMove(toParent: self)
+        fxHosting = hosting
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if didActivate {
+            // [小染 20261216] Returning from background: restart the tick link if viewWillDisappear stopped it.
+            if !didBeginExit, !didFinish, displayLink == nil { startDisplayLink() }
+        } else {
+            activateIfNeeded()
+        }
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let bounds = view.bounds
+        backdropView.frame = bounds
+        fxHosting?.view.frame = bounds
+        let side = min(bounds.width * 0.90, bounds.height * 0.78)
+        mtkView?.frame = CGRect(
+            x: (bounds.width - side) / 2,
+            y: (bounds.height - side) / 2,
+            width: side,
+            height: side
+        )
+    }
+
+    private func activateIfNeeded() {
+        guard !didActivate, view.window != nil else { return }
+        didActivate = true
+        sync.markViewMounted()
+        if isPreview {
+            UIView.animate(withDuration: IntroMath.previewCurtainInDuration, delay: 0, options: [.curveEaseOut]) {
+                self.backdropView.alpha = 1
+            }
+        }
+        startDisplayLink()
+        // Safety watchdog ONLY if Metal / assets never initialize at all.
+        let work = DispatchWorkItem { [weak self] in
+            self?.beginExit()
+        }
+        watchdog = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8.0, execute: work)
+    }
+
+    private func startDisplayLink() {
+        guard displayLink == nil else { return }
+        let link = CADisplayLink(target: self, selector: #selector(tick))
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    @objc private func tick() {
+        guard !didBeginExit else { return }
+        let now = CACurrentMediaTime()
+        let snap = sync.snapshot(now: now)
+        guard snap.hasStarted else { return }
+        let t = IntroMath.canonicalTime(elapsed: snap.rawElapsed, holdExtra: holdExtra)
+        let exitOutP = IntroMath.easeInOutCubic(IntroMath.seg(t, IntroMath.exitStartBase, IntroMath.exitEndBase))
+        let scale = 0.985
+            + 0.02 * IntroMath.easeOutCubic(IntroMath.seg(t, IntroMath.landT, 1.96))
+            + exitOutP * 0.025
+        mtkView?.transform = CGAffineTransform(scaleX: scale, y: scale)
+        if snap.rawElapsed >= IntroMath.exitStartElapsed(holdExtra: holdExtra) {
+            beginExit()
+        }
+    }
+
+    private func beginExit() {
+        guard !didBeginExit, !didFinish else { return }
+        didBeginExit = true
+        watchdog?.cancel()
+        watchdog = nil
+        displayLink?.invalidate()
+        displayLink = nil
+        sync.freezeNow(now: CACurrentMediaTime())
+        mtkView?.isPaused = true
+        UIView.animate(
+            withDuration: IntroMath.exitFadeDuration,
+            delay: 0,
+            options: [.curveEaseInOut]
+        ) {
+            self.view.alpha = 0
+        } completion: { _ in
+            Task { @MainActor in
+                self.finishOnce()
+            }
+        }
+    }
+
+    private func finishOnce() {
+        guard !didFinish else { return }
+        didFinish = true
+        mtkView?.delegate = nil
+        renderer = nil
+        onFinished?()
+    }
+
+    deinit {
+        displayLink?.invalidate()
+        watchdog?.cancel()
+    }
+}
+
+private struct BrandIntroStageRepresentable: UIViewControllerRepresentable {
+    let skin: BrandIntroSkin
+    let isPreview: Bool
+    let holdExtra: Double
+    let onFinished: () -> Void
+
+    func makeUIViewController(context: Context) -> BrandIntroStageViewController {
+        let vc = BrandIntroStageViewController(skin: skin, isPreview: isPreview, holdExtra: holdExtra)
+        vc.onFinished = onFinished
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: BrandIntroStageViewController, context: Context) {
+        uiViewController.onFinished = onFinished
+    }
+}
+
+// MARK: - SwiftUI FX Overlay (Falling Petal / Ripples / Mini Flowers / Exit Petals)
+
+private struct BrandIntroFXView: View {
+    let skin: BrandIntroSkin
+    let sync: IntroPlaybackSync
+    let holdExtra: Double
+    private let meta = BrandIntroMeta.shared
 
     var body: some View {
-        ZStack {
-            if mountPlayingStage {
-                playingStage
-            }
-            // Persistent UIKit top curtain — NEVER swapped by if/else, NEVER recreated!
-            PersistentCurtainView(
-                color: skin.isLight ? .white : .black,
-                controller: curtainController
-            )
-            .ignoresSafeArea()
-        }
-        .ignoresSafeArea()
-        .allowsHitTesting(mountPlayingStage)
-        .onAppear {
-            sync.markViewMounted()
-            if let cached = BrandIntroAssetCache.shared.cached(for: skin) {
-                sync.setAssetsReady(cached)
-            }
-            // Safety watchdog ONLY if Metal / assets never initialize at all (never fires during active playback)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) {
-                guard !didComplete else { return }
-                let snap = sync.snapshot(now: CACurrentMediaTime())
-                if !snap.hasStarted || (mountPlayingStage && snap.rawElapsed >= exitTriggerElapsed) {
-                    triggerPersistentExit()
-                }
-            }
-        }
-    }
-
-    private var playingStage: some View {
         TimelineView(.animation) { timeline in
             let _ = timeline.date
             let now = CACurrentMediaTime()
             let snap = sync.snapshot(now: now)
             let t = snap.hasStarted ? IntroMath.canonicalTime(elapsed: snap.rawElapsed, holdExtra: holdExtra) : 0.0
-            let exitOutP = IntroMath.easeInOutCubic(IntroMath.seg(t, IntroMath.exitStartBase, IntroMath.logoCoverEndBase))
-            let stageScale = 0.985 + 0.02 * IntroMath.easeOutCubic(IntroMath.seg(t, IntroMath.landT, 1.96)) + exitOutP * 0.025
-            let reachedExit = snap.hasStarted && snap.rawElapsed >= exitTriggerElapsed
-
+            let exitOutP = IntroMath.easeInOutCubic(IntroMath.seg(t, IntroMath.exitStartBase, IntroMath.exitEndBase))
+            let stageScale = 0.985
+                + 0.02 * IntroMath.easeOutCubic(IntroMath.seg(t, IntroMath.landT, 1.96))
+                + exitOutP * 0.025
             GeometryReader { geo in
                 let boxSide = min(geo.size.width * 0.90, geo.size.height * 0.78)
                 ZStack {
-                    skin.backdropColor
-                        .opacity(snap.curtainAlpha)
-                        .ignoresSafeArea()
-
-                    ZStack {
-                        BrandIntroMetalView(skin: skin, sync: sync, holdExtra: holdExtra)
-                        if snap.hasStarted {
-                            fxOverlayCanvas(
-                                elapsed: t,
-                                boxSide: boxSide,
-                                fallingPetalImage: snap.fallingPetalImage,
-                                miniFlowerImages: snap.miniFlowerImages
-                            )
-                        }
+                    if snap.hasStarted {
+                        fxOverlayCanvas(
+                            elapsed: t,
+                            fallingPetalImage: snap.fallingPetalImage,
+                            miniFlowerImages: snap.miniFlowerImages
+                        )
+                        .frame(width: boxSide, height: boxSide)
+                        .scaleEffect(stageScale)
                     }
-                    .frame(width: boxSide, height: boxSide)
-                    .scaleEffect(stageScale)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .ignoresSafeArea()
-            .onChange(of: reachedExit) { _, shouldExit in
-                if shouldExit {
-                    triggerPersistentExit()
-                }
-            }
         }
-    }
-
-    private func triggerPersistentExit() {
-        curtainController.beginExitSequence(
-            coverDuration: IntroMath.logoCoverDuration,
-            teardownHold: IntroMath.metalTeardownHold,
-            fadeOutDuration: IntroMath.curtainFadeOutDuration,
-            onCovered: {
-                mountPlayingStage = false
-            },
-            onFinished: {
-                guard !didComplete else { return }
-                didComplete = true
-                onFinished()
-            }
-        )
+        .allowsHitTesting(false)
     }
 
     @ViewBuilder
     private func fxOverlayCanvas(
         elapsed t: Double,
-        boxSide: CGFloat,
         fallingPetalImage: UIImage?,
         miniFlowerImages: [String: UIImage]
     ) -> some View {
@@ -1071,7 +1037,7 @@ struct LilaSBrandIntroView: View {
 
             // 5. Exit Floating Petals Drift
             if t > IntroMath.exitStartBase, let fpImg = fallingPetalImage {
-                let outP = IntroMath.easeInOutCubic(IntroMath.seg(t, IntroMath.exitStartBase, IntroMath.logoCoverEndBase))
+                let outP = IntroMath.easeInOutCubic(IntroMath.seg(t, IntroMath.exitStartBase, IntroMath.exitEndBase))
                 let fp = meta.fallingPetal
                 let resolved = context.resolve(Image(uiImage: fpImg))
                 let drifters: [(x: Double, y: Double, dx: Double, dy: Double, r: Double, s: CGFloat)] = [
@@ -1099,5 +1065,62 @@ struct LilaSBrandIntroView: View {
             }
         }
         .allowsHitTesting(false)
+    }
+}
+
+// MARK: - Zero-Modal Direct KeyWindow Preview Presenter (For Settings → LilaS)
+
+/// Attaches the full, uncut LilaS animation directly as a subview of the active `keyWindow`
+/// without UIKit modal `present`/`dismiss` (avoiding `.sheet` vibrancy/dimming snaps on iOS 26).
+@MainActor
+enum BrandIntroPreviewPresenter {
+    private static var activeHosting: UIHostingController<LilaSBrandIntroView>?
+
+    static func present(skin: BrandIntroSkin) {
+        guard activeHosting == nil else { return }
+        guard let window = activeKeyWindow() else { return }
+
+        let view = LilaSBrandIntroView(skin: skin, isPreview: true, holdExtra: 0.45) {
+            guard let hosting = activeHosting else { return }
+            activeHosting = nil
+            hosting.view.removeFromSuperview()
+        }
+        let hosting = UIHostingController(rootView: view)
+        hosting.view.backgroundColor = .clear
+        hosting.view.isOpaque = false
+        hosting.view.frame = window.bounds
+        hosting.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        activeHosting = hosting
+        window.addSubview(hosting.view)
+    }
+
+    private static func activeKeyWindow() -> UIWindow? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return scenes.flatMap(\.windows).first(where: \.isKeyWindow)
+            ?? scenes.flatMap(\.windows).first
+    }
+}
+
+// MARK: - Full-Screen Non-Skippable Brand Intro Overlay
+
+/// [小染 20261216] Plays the full 1:1 LilaS Scheme C launch animation natively with Metal + Canvas
+/// inside one UIKit container, then fades that single container out with CoreAnimation — no
+/// structural swap, no solid-colour curtain, no visible Metal teardown.
+struct LilaSBrandIntroView: View {
+    let skin: BrandIntroSkin
+    var isPreview: Bool = false
+    var holdExtra: Double = 0.0
+    let onFinished: () -> Void
+
+    var body: some View {
+        BrandIntroStageRepresentable(
+            skin: skin,
+            isPreview: isPreview,
+            holdExtra: holdExtra,
+            onFinished: onFinished
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea()
+        .background(Color.clear)
     }
 }

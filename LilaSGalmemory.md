@@ -665,3 +665,10 @@ DSH 在 D53–D56 一度认定「会话 2 的失败对象带陈旧 `debugWindowE
 
 - Codex 完成 0.2.13 (24) 代码与模拟器验证：CMVS 统一 `c.root.canonicalize()`（消除 iOS `/var` 与 `/private/var` 差异）并兼容移动版《天津罪》缺失可选图标 `amatsutsumi.ico`（返回 0x4004）；新增 `FloatingMenuButton.swift`，游玩菜单钮升级为可自由拖动悬浮球（静置 3 秒自动半透明，支持在设置页调整操作/静置不透明度与复位，释放右上角游戏触控区）；诊断日志默认关闭（仅主动开启时记录与展示，关闭时恢复原信号处理器），精简设置页并取消自动点击普通提示弹窗；微调 CD 专辑首页浅/深色细节并补齐 XCUITest 用例。模拟器与真机 `arm64` 版 `LilaCMVS.framework` 均重编，Rust 单测与 iPhone 17 模拟器 XCUITest 冒烟（`testAlbum`）及静默日志校验通过。
 - Neon 接手完成真机 Release 打包、深度验包与分支提交：基于 13/13 文件 MD5 一致的同版源码与重编 `LilaCMVS.framework` 构建 `out/AriaS-0.2.13-unsigned.ipa`，106,752,670 字节，SHA-256 `555c2a5394a5db1f4a31541bb7efb2ff762e92cbe9acfe41a8d8d3e7a0cfb403`。解包校验 ZIP、`Info.plist`（AriaS / `com.lilasgal.app` / `0.2.13 (24)` / MinimumOSVersion 17.0）、ad-hoc 严格签名、主程序含 `FloatingMenuButton` 符号、七框架全 `arm64` 及 ONS/CMVS 授权与字体文件齐全；对比 0.2.12 确认其余六框架二进制逐字节相同、仅 `LilaCMVS` 更新为 `469591051cf4…`。侧载需重签，真机实测待 Yi 验收。原游戏、缓存、截图、IPA 与临时地址均未提交。
+
+### 15.30 [小染 2026-12-16] AriaS 0.3.0 (30)：开屏末尾闪烁根治、三态图标合入、全量自检
+
+- 开屏末尾闪烁根治（`ios/LilaSGal/UI/LilaSBrandIntroView.swift` 重构）：移除 0.2.17/0.2.18 的「纯色幕布 + SwiftUI if/else 拆装 MTKView」两层结构，改为单一 UIKit 容器 `BrandIntroStageViewController` 承载 backdrop + MTKView + SwiftUI FX Canvas；动画到 1.94s 冻结时钟并暂停 MTKView，对整个容器做一次 CoreAnimation `UIView.animate` alpha 1→0（0.42s）淡出，直接露出游戏库，淡出完成后才移除视图。无结构切换、无纯色幕布、无可见 Metal 拆装；着色器同步去掉 `stageAlpha`（uniform 12→8 float）。预览（设置页）路径与 `holdExtra` 保持不变。
+- 图标：合入 `AppIcon.appiconset` 三态 1024×1024（Light / Dark / Tinted，RGB 无 Alpha + Contents.json 三态清单），`Assets.car` 5.47 MB，IPA Info.plist `CFBundleIconName=AppIcon`，并生成 60x60@2x / 76x76@2x 回落图。
+- 版本 0.3.0 (30)：`ios/project.yml` MARKETING_VERSION / CURRENT_PROJECT_VERSION 同步；模拟器 Debug 编译通过；Rust `cargo test -p lilas-core` 40 单测 + 1 集成全过；模拟器引擎自检 8/8（krkr / artemis / siglus / ethornell / fvp / softpal / cmvs / onscripter；crysirror 在模拟器未内置属预期）。
+- 真机包：`out/AriaS-0.3.0-unsigned.ipa`，212,908,355 字节，SHA-256 `d9a0f69936d95cbe4f81abe59f7005815decc79ec3987549d119c0aab03c77fc`；Bundle ID `com.lilasgal.app`，arm64，9 个 framework（含 crysirror），ad-hoc 严格签名校验通过。侧载需重签；真机（尤其开屏末尾是否还闪）待 Yi 验收。
