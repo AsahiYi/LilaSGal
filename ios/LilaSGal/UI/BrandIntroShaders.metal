@@ -107,12 +107,14 @@ fragment float4 lilas_intro_fragment(
 
     float4 comp = overBlend(sOut, pOut);
 
+    // [Neon 20261216] Wide, soft breathing sheen (0.22 band & gentle lift) so OLED dark petals
+    // never blow out to white in 2-3 frames during t ≈ 1.56-1.74s.
     float sweepAxis = vUv.x * 0.78 - vUv.y * 0.42;
-    float sheen = exp(-pow((sweepAxis - u.sweepX) / 0.08, 2.0)) * u.sweepAlpha * comp.a;
+    float sheen = exp(-pow((sweepAxis - u.sweepX) / 0.22, 2.0)) * u.sweepAlpha * comp.a;
     float3 sheenCol = mix(float3(0.94, 0.88, 1.0), float3(0.72, 0.56, 0.96), u.lightTheme);
 
     float4 finalOut = mix(comp, flCol, clamp(u.calibrate, 0.0, 1.0));
-    finalOut.rgb = clamp(finalOut.rgb + sheenCol * sheen * mix(0.32, 0.16, u.lightTheme), 0.0, 1.0);
+    finalOut.rgb = clamp(finalOut.rgb + sheenCol * sheen * mix(0.14, 0.08, u.lightTheme), 0.0, 1.0);
 
     // [小染 20261216] The stage is now faded out as a single UIKit container (CoreAnimation),
     // so the shader always outputs premultiplied full-alpha colour for the final logo frame.

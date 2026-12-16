@@ -146,7 +146,9 @@ private func decodePremultipliedRGBA8(named name: String) -> DecodedTextureBytes
 
     let bytesPerRow = width * 4
     var pixels = [UInt8](repeating: 0, count: bytesPerRow * height)
-    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    // [Neon 20261216] Decode explicitly into sRGB so Metal texture output matches UIKit UIImageView
+    // snapshot color management 1:1 on Display-P3 iPhones without a swap tint shift.
+    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
     let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
     guard let ctx = CGContext(
         data: &pixels,
@@ -547,6 +549,7 @@ private final class BrandIntroMetalRenderer: NSObject, MTKViewDelegate {
 
         mtkView.device = device
         mtkView.colorPixelFormat = .bgra8Unorm
+        (mtkView.layer as? CAMetalLayer)?.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         mtkView.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         mtkView.isOpaque = false
         mtkView.backgroundColor = .clear
@@ -611,9 +614,12 @@ private final class BrandIntroMetalRenderer: NSObject, MTKViewDelegate {
             let rippleR = Float(IntroMath.easeOutCubic(IntroMath.seg(t, landT - 0.02, 1.56)) * 1.26)
             let textP = Float(IntroMath.easeInOutCubic(IntroMath.seg(t, landT + 0.05, 1.54)))
             let bloomP = Float(IntroMath.easeOutCubic(IntroMath.seg(t, landT, 1.46)))
-            let sweepX = Float(-0.5 + IntroMath.easeInOutCubic(IntroMath.seg(t, 1.44, 1.94)) * 1.9)
-            let sweepAlpha = Float(sin(IntroMath.seg(t, 1.44, 1.94) * .pi) * 0.78)
-            let calibrate = Float(IntroMath.seg(t, 1.56, 1.74))
+            // [Neon 20261216] Gentle wide sweep finishing at t = 1.90s (before exitStartBase = 1.94s)
+            // plus smooth cubic calibrate so petals never spike white in 2-3 frames.
+            let sweepP = IntroMath.seg(t, 1.28, 1.90)
+            let sweepX = Float(-0.55 + sweepP * 1.95)
+            let sweepAlpha = Float(sin(sweepP * .pi) * 0.36)
+            let calibrate = Float(IntroMath.easeInOutCubic(IntroMath.seg(t, 1.54, 1.78)))
 
             var uniforms = BrandIntroUniforms(
                 lightTheme: skin.isLight ? 1.0 : 0.0,
@@ -668,6 +674,9 @@ private final class BrandIntroStageViewController: UIViewController {
 
     private let sync: IntroPlaybackSync
     private let backdropView = UIView()
+    // [Neon 20261216] Shared square stage container hosting MTKView, SwiftUI FX overlay, and the
+    // final UIImageView snapshot with identical bounds/center/transform (zero Safe-Area drift).
+    private let stageContainerView = UIView()
     private var mtkView: MTKView?
     private var renderer: BrandIntroMetalRenderer?
     private var fxHosting: UIHostingController<BrandIntroFXView>?
@@ -708,25 +717,38 @@ private final class BrandIntroStageViewController: UIViewController {
         backdropView.alpha = isPreview ? 0 : 1
         view.addSubview(backdropView)
 
+        stageContainerView.backgroundColor = .clear
+        stageContainerView.isOpaque = false
+        stageContainerView.clipsToBounds = false
+        stageContainerView.isUserInteractionEnabled = false
+        stageContainerView.transform = CGAffineTransform(scaleX: 0.985, y: 0.985)
+        view.addSubview(stageContainerView)
+
         let mtk = MTKView()
         mtk.isUserInteractionEnabled = false
         mtk.isOpaque = false
         mtk.backgroundColor = .clear
         mtk.autoResizeDrawable = true
         mtk.contentScaleFactor = UIScreen.main.scale
+        mtk.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         if let r = BrandIntroMetalRenderer(mtkView: mtk, skin: skin, sync: sync, holdExtra: holdExtra) {
             renderer = r
             mtk.delegate = r
         }
-        view.addSubview(mtk)
+        stageContainerView.addSubview(mtk)
         mtkView = mtk
 
         let hosting = UIHostingController(rootView: BrandIntroFXView(skin: skin, sync: sync, holdExtra: holdExtra))
+        // [Neon 20261216] Disable UIHostingController safe-area insets so SwiftUI FX Canvas aligns
+        // to 0.0pt with MTKView (fixes ~12.5pt Dynamic Island offset & double mini-flower ghosting).
+        hosting.safeAreaRegions = []
         hosting.view.backgroundColor = .clear
         hosting.view.isOpaque = false
+        hosting.view.clipsToBounds = false
         hosting.view.isUserInteractionEnabled = false
+        hosting.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         addChild(hosting)
-        view.addSubview(hosting.view)
+        stageContainerView.addSubview(hosting.view)
         hosting.didMove(toParent: self)
         fxHosting = hosting
 
@@ -759,14 +781,14 @@ private final class BrandIntroStageViewController: UIViewController {
         super.viewDidLayoutSubviews()
         let bounds = view.bounds
         backdropView.frame = bounds
-        fxHosting?.view.frame = bounds
         let side = min(bounds.width * 0.90, bounds.height * 0.78)
-        mtkView?.frame = CGRect(
-            x: (bounds.width - side) / 2,
-            y: (bounds.height - side) / 2,
-            width: side,
-            height: side
-        )
+        // [Neon 20261216] Update bounds + center (never frame) on stageContainerView because tick()
+        // applies a non-identity scale transform; children inherit exact square bounds with zero drift.
+        stageContainerView.bounds = CGRect(x: 0, y: 0, width: side, height: side)
+        stageContainerView.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        mtkView?.frame = stageContainerView.bounds
+        fxHosting?.view.frame = stageContainerView.bounds
+        snapshotView?.frame = stageContainerView.bounds
     }
 
     private func activateIfNeeded() {
@@ -804,7 +826,7 @@ private final class BrandIntroStageViewController: UIViewController {
         let scale = 0.985
             + 0.02 * IntroMath.easeOutCubic(IntroMath.seg(t, IntroMath.landT, 1.96))
             + exitOutP * 0.025
-        mtkView?.transform = CGAffineTransform(scaleX: scale, y: scale)
+        stageContainerView.transform = CGAffineTransform(scaleX: scale, y: scale)
         if snap.rawElapsed >= IntroMath.exitStartElapsed(holdExtra: holdExtra) {
             beginExit()
         }
@@ -839,32 +861,25 @@ private final class BrandIntroStageViewController: UIViewController {
         }
     }
 
-    /// Builds a static snapshot of the final logo frame (t = 1.94s): the full artwork image placed
-    /// exactly like the Metal stage (centered square, same exit-start scale). The FX canvas draws
-    /// nothing at t >= 1.94, so the snapshot is visually identical to the live stage.
+    /// Builds a static snapshot of the final logo frame (t = 1.94s) inside `stageContainerView`
+    /// so it inherits the exact same bounds, center, and scale transform as `MTKView`.
     private func installFinalSnapshot() {
         guard snapshotView == nil else { return }
         let image = finalSnapshotImage ?? loadBrandUIImage(named: "\(skin.rawValue)_full")?.preparingForDisplay()
         guard let image else { return }
-        let bounds = view.bounds
-        let side = min(bounds.width * 0.90, bounds.height * 0.78)
         let exitT = IntroMath.exitStartBase
         let exitOutP = IntroMath.easeInOutCubic(IntroMath.seg(exitT, IntroMath.exitStartBase, IntroMath.exitEndBase))
         let scale = 0.985
             + 0.02 * IntroMath.easeOutCubic(IntroMath.seg(exitT, IntroMath.landT, 1.96))
             + exitOutP * 0.025
+        stageContainerView.transform = CGAffineTransform(scaleX: scale, y: scale)
         let iv = UIImageView(image: image)
         iv.contentMode = .scaleAspectFit
         iv.isUserInteractionEnabled = false
         iv.backgroundColor = .clear
-        iv.frame = CGRect(
-            x: (bounds.width - side) / 2,
-            y: (bounds.height - side) / 2,
-            width: side,
-            height: side
-        )
-        iv.transform = CGAffineTransform(scaleX: scale, y: scale)
-        view.addSubview(iv)
+        iv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        iv.frame = stageContainerView.bounds
+        stageContainerView.addSubview(iv)
         snapshotView = iv
     }
 
@@ -928,26 +943,21 @@ private struct BrandIntroFXView: View {
             let now = CACurrentMediaTime()
             let snap = sync.snapshot(now: now)
             let t = snap.hasStarted ? IntroMath.canonicalTime(elapsed: snap.rawElapsed, holdExtra: holdExtra) : 0.0
-            let exitOutP = IntroMath.easeInOutCubic(IntroMath.seg(t, IntroMath.exitStartBase, IntroMath.exitEndBase))
-            let stageScale = 0.985
-                + 0.02 * IntroMath.easeOutCubic(IntroMath.seg(t, IntroMath.landT, 1.96))
-                + exitOutP * 0.025
-            GeometryReader { geo in
-                let boxSide = min(geo.size.width * 0.90, geo.size.height * 0.78)
-                ZStack {
-                    if snap.hasStarted {
-                        fxOverlayCanvas(
-                            elapsed: t,
-                            fallingPetalImage: snap.fallingPetalImage,
-                            miniFlowerImages: snap.miniFlowerImages
-                        )
-                        .frame(width: boxSide, height: boxSide)
-                        .scaleEffect(stageScale)
-                    }
+            // [Neon 20261216] Hosted directly inside stageContainerView (square bounds, safeAreaRegions=[]),
+            // so Canvas fills 100% of the exact same coordinate space & scale transform as MTKView.
+            ZStack {
+                if snap.hasStarted {
+                    fxOverlayCanvas(
+                        elapsed: t,
+                        fallingPetalImage: snap.fallingPetalImage,
+                        miniFlowerImages: snap.miniFlowerImages
+                    )
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea()
         }
+        .ignoresSafeArea()
         .allowsHitTesting(false)
     }
 
@@ -964,7 +974,7 @@ private struct BrandIntroFXView: View {
             let landT = IntroMath.landT
             let fallP = IntroMath.seg(t, 0.0, landT)
             let textP = IntroMath.easeInOutCubic(IntroMath.seg(t, landT + 0.05, 1.54))
-            let calibrate = IntroMath.seg(t, 1.56, 1.74)
+            let calibrate = IntroMath.easeInOutCubic(IntroMath.seg(t, 1.54, 1.78))
 
             // 1. Falling Leaf / Petal with aerodynamic sway & soft landing handoff (t = 0.00..0.86)
             if let fpImg = fallingPetalImage, t <= landT + 0.24 {

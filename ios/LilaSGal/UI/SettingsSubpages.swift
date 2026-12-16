@@ -67,10 +67,61 @@ struct SupportedEnginesView: View {
     }
 }
 
-// MARK: - 2. LilaS Intro Animation Subpage (3 Skins 1-to-1 Mapped to Appearance Modes)
+// MARK: - 2. LilaS Intro Animation & App Icon Subpage
+
+private enum AriaSAppIconChoice: String, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+    case tinted
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .light: return "浅色"
+        case .dark: return "深色"
+        case .tinted: return "纯色玻璃"
+        }
+    }
+
+    /// `nil` restores the primary three-state `AppIcon` (automatic Light / Dark / Tinted).
+    var alternateIconName: String? {
+        switch self {
+        case .system: return nil
+        case .light: return "AppIconLight"
+        case .dark: return "AppIconDark"
+        case .tinted: return "AppIconTinted"
+        }
+    }
+
+    static func from(alternateName: String?) -> AriaSAppIconChoice {
+        switch alternateName {
+        case "AppIconLight": return .light
+        case "AppIconDark": return .dark
+        case "AppIconTinted": return .tinted
+        default: return .system
+        }
+    }
+}
+
+private struct DiagonalBottomRightMask: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: rect.maxX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        p.closeSubpath()
+        return p
+    }
+}
 
 struct BrandIntroSettingsView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @AppStorage("lilas.appearanceMode") private var appearanceRaw: String = AppearanceMode.system.rawValue
+    @State private var activeIconChoice: AriaSAppIconChoice = .from(alternateName: UIApplication.shared.alternateIconName)
+    @State private var iconSwitchError: String?
 
     private var currentAppearance: AppearanceMode {
         AppearanceMode(rawValue: appearanceRaw) ?? .system
@@ -82,12 +133,12 @@ struct BrandIntroSettingsView: View {
         ZStack {
             AmbientBackdropView(accentColor: LilaSTheme.lilac)
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 18) {
+                VStack(spacing: 20) {
                     VStack(alignment: .leading, spacing: 10) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("外观模式与开屏动画一一对应")
+                            Text("开屏动画")
                                 .font(.system(size: 14, weight: .semibold, design: .rounded))
-                            Text("切换浅色 / 黑色 / 跟随系统时，启动自动播放对应 LilaS 动画；点击卡片可零转场完整预览（含开头落叶）。")
+                            Text("切换浅色 / 黑色 / 跟随系统时，启动自动播放对应 LilaS 动画；轻点卡片可完整预览。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -101,6 +152,8 @@ struct BrandIntroSettingsView: View {
                         .padding(14)
                         .lilasGlassCard(cornerRadius: 24)
                     }
+
+                    appIconPickerSection
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 12)
@@ -111,8 +164,145 @@ struct BrandIntroSettingsView: View {
         .navigationTitle("LilaS")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
+            activeIconChoice = .from(alternateName: UIApplication.shared.alternateIconName)
             for skin in orderedSkins {
                 BrandIntroAssetCache.shared.prewarm(skin: skin)
+            }
+        }
+    }
+
+    private var appIconPickerSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("应用图标")
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                Text("默认跟随 iPhone 桌面自动切换浅色、深色与液态玻璃；也可手动锁定为单一图标。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 4)
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    ForEach(AriaSAppIconChoice.allCases) { choice in
+                        appIconTile(choice)
+                    }
+                }
+
+                if let iconSwitchError {
+                    Text(iconSwitchError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .lilasGlassCard(cornerRadius: 24)
+        }
+    }
+
+    private func appIconTile(_ choice: AriaSAppIconChoice) -> some View {
+        let isSelected = (activeIconChoice == choice)
+        let squircle = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return Button {
+            selectAppIcon(choice)
+        } label: {
+            VStack(spacing: 8) {
+                ZStack(alignment: .bottomTrailing) {
+                    appIconArtwork(choice)
+                        .frame(width: 58, height: 58)
+                        .clipShape(squircle)
+                        .overlay {
+                            squircle.strokeBorder(
+                                colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.10),
+                                lineWidth: 0.6
+                            )
+                        }
+                        .padding(3)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 17, style: .continuous)
+                                .strokeBorder(
+                                    isSelected ? LilaSTheme.lilac : Color.clear,
+                                    lineWidth: 2.0
+                                )
+                        }
+                        .shadow(
+                            color: isSelected ? LilaSTheme.lilac.opacity(0.28) : Color.black.opacity(colorScheme == .dark ? 0.28 : 0.08),
+                            radius: isSelected ? 7 : 4,
+                            x: 0,
+                            y: 2
+                        )
+
+                    if isSelected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white, LilaSTheme.lilac)
+                            .offset(x: 2, y: 2)
+                    }
+                }
+
+                Text(choice.title)
+                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium, design: .rounded))
+                    .foregroundStyle(isSelected ? LilaSTheme.lilac : .primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(ScalePressButtonStyle(pressedScale: 0.94))
+        .accessibilityIdentifier("settings.appIcon.\(choice.rawValue)")
+    }
+
+    @ViewBuilder
+    private func appIconArtwork(_ choice: AriaSAppIconChoice) -> some View {
+        switch choice {
+        case .system:
+            ZStack {
+                Image("AppIconPreviewLight")
+                    .resizable()
+                    .scaledToFill()
+                Image("AppIconPreviewDark")
+                    .resizable()
+                    .scaledToFill()
+                    .clipShape(DiagonalBottomRightMask())
+            }
+        case .light:
+            Image("AppIconPreviewLight")
+                .resizable()
+                .scaledToFill()
+        case .dark:
+            Image("AppIconPreviewDark")
+                .resizable()
+                .scaledToFill()
+        case .tinted:
+            Image("AppIconPreviewTinted")
+                .resizable()
+                .scaledToFill()
+        }
+    }
+
+    private func selectAppIcon(_ choice: AriaSAppIconChoice) {
+        guard choice != activeIconChoice else {
+            LilaSHaptics.light()
+            return
+        }
+        guard UIApplication.shared.supportsAlternateIcons else {
+            iconSwitchError = "当前设备暂不支持切换桌面图标。"
+            return
+        }
+        LilaSHaptics.selection()
+        iconSwitchError = nil
+        UIApplication.shared.setAlternateIconName(choice.alternateIconName) { error in
+            Task { @MainActor in
+                if let error {
+                    iconSwitchError = "切换图标失败：\(error.localizedDescription)"
+                    activeIconChoice = .from(alternateName: UIApplication.shared.alternateIconName)
+                } else {
+                    withAnimation(LilaSMotion.snappy) {
+                        activeIconChoice = choice
+                    }
+                }
             }
         }
     }
