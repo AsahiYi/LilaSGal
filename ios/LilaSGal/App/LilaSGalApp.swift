@@ -255,7 +255,11 @@ private struct AriaSRootView: View {
             LibraryView(store: store)
             if showBrandIntro {
                 LilaSBrandIntroView(skin: activeIntroSkin) {
-                    showBrandIntro = false
+                    // [小染 20261216] Intentionally do NOT set showBrandIntro = false here.
+                    // The intro stage hides its own UIKit view after the fade; keeping the overlay
+                    // mounted means the root ZStack over the Liquid Glass / blur LibraryView is
+                    // never re-evaluated at the handoff, eliminating the last possible real-device
+                    // 1-frame flash source (removing the overlay from the SwiftUI tree).
                 }
                 .zIndex(999)
             }

@@ -672,3 +672,8 @@ DSH 在 D53–D56 一度认定「会话 2 的失败对象带陈旧 `debugWindowE
 - 图标：合入 `AppIcon.appiconset` 三态 1024×1024（Light / Dark / Tinted，RGB 无 Alpha + Contents.json 三态清单），`Assets.car` 5.47 MB，IPA Info.plist `CFBundleIconName=AppIcon`，并生成 60x60@2x / 76x76@2x 回落图。
 - 版本 0.3.0 (30)：`ios/project.yml` MARKETING_VERSION / CURRENT_PROJECT_VERSION 同步；模拟器 Debug 编译通过；Rust `cargo test -p lilas-core` 40 单测 + 1 集成全过；模拟器引擎自检 8/8（krkr / artemis / siglus / ethornell / fvp / softpal / cmvs / onscripter；crysirror 在模拟器未内置属预期）。
 - 真机包：`out/AriaS-0.3.0-unsigned.ipa`，212,908,355 字节，SHA-256 `d9a0f69936d95cbe4f81abe59f7005815decc79ec3987549d119c0aab03c77fc`；Bundle ID `com.lilasgal.app`，arm64，9 个 framework（含 crysirror），ad-hoc 严格签名校验通过。侧载需重签；真机（尤其开屏末尾是否还闪）待 Yi 验收。
+### 15.31 [小染 2026-12-16] 0.3.0 (31)：按真机录屏逐帧分析后的第二版开屏闪修复
+
+- 真机录屏逐帧分析（`QQ视频20261216220746.mp4`，588×1280、约 58.5fps、785 帧、13.42s；AVFoundation 逐帧解出）：亮色启动段 3.3–5.4s（f190–f317）、暗色启动段 10.0–12.5s（f589–f735）。两段退场淡出（亮色 f295→f317 平均亮度 248.4→189.9；暗色 f710→f735 4.7→80.2）均单调平滑，tile 差值与相邻帧残差无单帧异常 → 60fps 录屏里看不到闪帧，残留闪只可能是 120Hz ProMotion 单帧 / CAMetalLayer 合成 / SwiftUI 根 ZStack 拆树导致的真机独有现象。
+- 修复 #2：① 退场瞬间（t=1.94）把舞台换成预解码的 `_full.png` 静态 UIImageView 快照（与 Metal 输出同图、同尺寸、同缩放 1.005），隐藏 MTKView 与 SwiftUI FX 后再做 0.42s CoreAnimation alpha 淡出——淡出期间不再有 CAMetalLayer 参与；② `AriaSRootView` 不再在 `onFinished` 里把开屏从 ZStack 移除（`showBrandIntro` 永不为 false），改为舞台自身在淡出完成后 `isHidden = true` 并拆掉 MTKView/FX，避免根 ZStack 重算 Liquid Glass / blur LibraryView 造成 1 帧闪。
+- 版本 0.3.0 (31)：模拟器 Debug 编译通过并启动到库截图确认；设备 IPA `out/AriaS-0.3.0-unsigned.ipa` 212,909,974 B，SHA-256 `b61e832217e64316afc1629e730dd2d9a1db151a5387120fe9228ad01087d017`，包内 0.3.0/31、CFBundleIconName=AppIcon、ad-hoc 严格签名通过。真机是否还闪待 Yi 验收（建议若仍闪，用另一台手机 240fps 慢动作拍屏幕以抓 120Hz 单帧）。

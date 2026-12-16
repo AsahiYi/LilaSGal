@@ -671,6 +671,8 @@ private final class BrandIntroStageViewController: UIViewController {
     private var mtkView: MTKView?
     private var renderer: BrandIntroMetalRenderer?
     private var fxHosting: UIHostingController<BrandIntroFXView>?
+    private var snapshotView: UIImageView?
+    private var finalSnapshotImage: UIImage?
     private var displayLink: CADisplayLink?
     private var didActivate = false
     private var didBeginExit = false
@@ -727,6 +729,14 @@ private final class BrandIntroStageViewController: UIViewController {
         view.addSubview(hosting.view)
         hosting.didMove(toParent: self)
         fxHosting = hosting
+
+        // [小染 20261216] Pre-decode the final full-artwork image off the main thread so the
+        // exit can swap to a static snapshot instantly (no synchronous PNG decode at handoff).
+        let skinRaw = skin.rawValue
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let image = loadBrandUIImage(named: "\(skinRaw)_full")?.preparingForDisplay()
+            DispatchQueue.main.async { self?.finalSnapshotImage = image }
+        }
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -808,7 +818,14 @@ private final class BrandIntroStageViewController: UIViewController {
         displayLink?.invalidate()
         displayLink = nil
         sync.freezeNow(now: CACurrentMediaTime())
+        // [小染 20261216] 真机 60fps 录屏里退场段亮度完全单调平滑（无异常帧），说明残留的闪只可能
+        // 是 120Hz ProMotion 单帧或 CAMetalLayer 在淡出期间的合成问题。这里在退场瞬间把整个舞台
+        // 换成一张静态的最终 logo 快照（与 t=1.94 的 Metal 输出同图同尺寸同缩放），并隐藏
+        // MTKView / SwiftUI FX；淡出阶段只剩纯 UIKit 的 backdrop + UIImageView，不再有 Metal 层参与。
+        installFinalSnapshot()
         mtkView?.isPaused = true
+        mtkView?.isHidden = true
+        fxHosting?.view.isHidden = true
         UIView.animate(
             withDuration: IntroMath.exitFadeDuration,
             delay: 0,
@@ -822,11 +839,55 @@ private final class BrandIntroStageViewController: UIViewController {
         }
     }
 
+    /// Builds a static snapshot of the final logo frame (t = 1.94s): the full artwork image placed
+    /// exactly like the Metal stage (centered square, same exit-start scale). The FX canvas draws
+    /// nothing at t >= 1.94, so the snapshot is visually identical to the live stage.
+    private func installFinalSnapshot() {
+        guard snapshotView == nil else { return }
+        let image = finalSnapshotImage ?? loadBrandUIImage(named: "\(skin.rawValue)_full")?.preparingForDisplay()
+        guard let image else { return }
+        let bounds = view.bounds
+        let side = min(bounds.width * 0.90, bounds.height * 0.78)
+        let exitT = IntroMath.exitStartBase
+        let exitOutP = IntroMath.easeInOutCubic(IntroMath.seg(exitT, IntroMath.exitStartBase, IntroMath.exitEndBase))
+        let scale = 0.985
+            + 0.02 * IntroMath.easeOutCubic(IntroMath.seg(exitT, IntroMath.landT, 1.96))
+            + exitOutP * 0.025
+        let iv = UIImageView(image: image)
+        iv.contentMode = .scaleAspectFit
+        iv.isUserInteractionEnabled = false
+        iv.backgroundColor = .clear
+        iv.frame = CGRect(
+            x: (bounds.width - side) / 2,
+            y: (bounds.height - side) / 2,
+            width: side,
+            height: side
+        )
+        iv.transform = CGAffineTransform(scaleX: scale, y: scale)
+        view.addSubview(iv)
+        snapshotView = iv
+    }
+
     private func finishOnce() {
         guard !didFinish else { return }
         didFinish = true
         mtkView?.delegate = nil
+        mtkView?.isPaused = true
+        mtkView?.removeFromSuperview()
+        mtkView = nil
         renderer = nil
+        fxHosting?.willMove(toParent: nil)
+        fxHosting?.view.removeFromSuperview()
+        fxHosting?.removeFromParent()
+        fxHosting = nil
+        snapshotView?.removeFromSuperview()
+        snapshotView = nil
+        backdropView.isHidden = true
+        // [小染 20261216] Hide the container instead of letting SwiftUI remove the intro from the
+        // root ZStack: toggling the overlay out re-evaluates the hierarchy over the Liquid Glass /
+        // blur LibraryView and can flash one frame on real ProMotion devices.
+        view.isHidden = true
+        view.isUserInteractionEnabled = false
         onFinished?()
     }
 

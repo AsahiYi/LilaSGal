@@ -8,10 +8,11 @@ options:
 
 settings:
   base:
-    # [小染 20261216] 0.3.0 (30): root-fix intro end flash (single UIKit stage container + one
-    # CoreAnimation opacity fade, no solid-colour curtain), three-state AppIcon (Light/Dark/Tinted).
+    # [小染 20261216] 0.3.0 (31): real-device flash fix #2 — static final-logo snapshot during the
+    # fade (no CAMetalLayer in the fade) + keep the intro overlay mounted (no root ZStack change).
+    # Three-state AppIcon (Light/Dark/Tinted).
     MARKETING_VERSION: "0.3.0"
-    CURRENT_PROJECT_VERSION: "30"
+    CURRENT_PROJECT_VERSION: "31"
     # [Codex 2026-12-14] 原 0.2.11 (22)，新增 CMVS。
     # [Codex 2026-12-13] 原 0.2.10 (21)，修复退出与启动显示，更新盘面。
     # [Codex 2026-12-13] 新版 CD 首页。原 MARKETING_VERSION 为 "0.2.9"，CURRENT_PROJECT_VERSION 为 "20"。
