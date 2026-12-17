@@ -301,6 +301,226 @@ if mp_txt.count(mp_anchor) != 1:
 mp_cmake.write_text(mp_txt.replace(mp_anchor, mp_add, 1), encoding="utf-8")
 print(f"[krkr2] Synced {mp_count} motionplayer source files + BlinkControl/PhysicsControl/BezierPatch CMake entries OK.")
 
+# 3b. [DSH-PATCH-motionplayer-varibleKeys] Class-object-safe raw callbacks for
+# motionplayer's misspelled `varibleKeys` alias.
+# 《魔女的夜宴》 data.xp3>startup.tjs(2) executes
+#     Motion.Player.varibleKeys = [];
+# on the CLASS object (there is no native instance behind objthis), which the
+# plain NCB_PROPERTY_RO registration rejects outright:
+#     Invalid operation for Read-only or Write-only property [member=varibleKeys]
+# (TJS_E_ACCESSDENYED) -> startup.tjs aborts at line 2 and the game never boots.
+# Fix: route the property through RawCallback + tTJSNativeClassMethodCallback.
+#   objthis == native instance -> real getter/setter on the instance
+#   objthis == class object    -> per-class static tTJSVariant fallback, TJS_S_OK
+# so neither TJS_E_ACCESSDENYED nor TJS_E_NATIVECLASSCRASH can escape.
+mp_main = src / "cpp/plugins/motionplayer/main.cpp"
+mp_src = mp_main.read_text(encoding="utf-8")
+
+mp_helper_anchor = '#include "log/TVPLog.h"\n'
+mp_helper_code = r'''
+// ------------------------------------------------------------------
+// [DSH-PATCH-motionplayer-varibleKeys] class-object-safe raw callbacks for
+// the misspelled `varibleKeys` alias (kept spelled as shipped).
+// 《魔女的夜宴》 data.xp3>startup.tjs(2) runs
+//     Motion.Player.varibleKeys = [];
+// on the CLASS object, where objthis has no native instance. The plain
+// NCB_PROPERTY_RO registration fails there, so these callbacks fall back to a
+// per-class static tTJSVariant and return TJS_S_OK.
+// ------------------------------------------------------------------
+namespace {
+
+    struct MotionPlayerVaribleKeysStorage {
+        static tTJSVariant &ref() {
+            static tTJSVariant storage;
+            return storage;
+        }
+    };
+
+    struct MotionEmoteVaribleKeysStorage {
+        static tTJSVariant &ref() {
+            static tTJSVariant storage;
+            return storage;
+        }
+    };
+
+    struct MotionD3DEmoteVaribleKeysStorage {
+        static tTJSVariant &ref() {
+            static tTJSVariant storage;
+            return storage;
+        }
+    };
+
+    inline EmotePlayer *motionResolveEmoteInstance(iTJSDispatch2 *objthis) {
+        if(!objthis) {
+            return nullptr;
+        }
+        EmotePlayer *inst =
+            ncbInstanceAdaptor<EmotePlayer>::GetNativeInstance(objthis, false);
+        if(!inst) {
+            inst = ncbInstanceAdaptor<D3DEmotePlayer>::GetNativeInstance(objthis,
+                                                                         false);
+        }
+        return inst;
+    }
+
+    template <class StorageT>
+    tjs_error motionPlayerVaribleKeysGet(tTJSVariant *result, tjs_int numparams,
+                                         tTJSVariant **param,
+                                         iTJSDispatch2 *objthis) {
+        (void)numparams;
+        (void)param;
+        if(result) {
+            result->Clear();
+        }
+        Player *self =
+            objthis ? ncbInstanceAdaptor<Player>::GetNativeInstance(objthis, false)
+                    : nullptr;
+        if(self) {
+            if(result) {
+                *result = self->getVariableKeys();
+            }
+            return TJS_S_OK;
+        }
+        // Class object (Motion.Player.varibleKeys): static fallback value.
+        if(result) {
+            *result = StorageT::ref();
+        }
+        return TJS_S_OK;
+    }
+
+    template <class StorageT>
+    tjs_error motionPlayerVaribleKeysSet(tTJSVariant *result, tjs_int numparams,
+                                         tTJSVariant **param,
+                                         iTJSDispatch2 *objthis) {
+        if(result) {
+            result->Clear();
+        }
+        const tTJSVariant *incoming =
+            (numparams > 0 && param && param[0]) ? param[0] : nullptr;
+        Player *self =
+            objthis ? ncbInstanceAdaptor<Player>::GetNativeInstance(objthis, false)
+                    : nullptr;
+        if(self) {
+            if(incoming) {
+                self->setVariableKeys(*incoming);
+            }
+            return TJS_S_OK;
+        }
+        // Class object assignment (Motion.Player.varibleKeys = [...]): never
+        // throw, just keep the value in the per-class static fallback.
+        if(incoming) {
+            StorageT::ref() = *incoming;
+        } else {
+            StorageT::ref().Clear();
+        }
+        return TJS_S_OK;
+    }
+
+    template <class StorageT>
+    tjs_error motionEmoteVaribleKeysGet(tTJSVariant *result, tjs_int numparams,
+                                        tTJSVariant **param,
+                                        iTJSDispatch2 *objthis) {
+        (void)numparams;
+        (void)param;
+        if(result) {
+            result->Clear();
+        }
+        EmotePlayer *self = motionResolveEmoteInstance(objthis);
+        if(self) {
+            if(result) {
+                *result = self->getVariableKeys();
+            }
+            return TJS_S_OK;
+        }
+        if(result) {
+            *result = StorageT::ref();
+        }
+        return TJS_S_OK;
+    }
+
+    template <class StorageT>
+    tjs_error motionEmoteVaribleKeysSet(tTJSVariant *result, tjs_int numparams,
+                                        tTJSVariant **param,
+                                        iTJSDispatch2 *objthis) {
+        if(result) {
+            result->Clear();
+        }
+        const tTJSVariant *incoming =
+            (numparams > 0 && param && param[0]) ? param[0] : nullptr;
+        // EmotePlayer exposes no variableKeys setter: accept the write on
+        // instances as a no-op instead of throwing, and keep a class-object
+        // fallback value for reads back from the class object.
+        if(motionResolveEmoteInstance(objthis)) {
+            return TJS_S_OK;
+        }
+        if(incoming) {
+            StorageT::ref() = *incoming;
+        } else {
+            StorageT::ref().Clear();
+        }
+        return TJS_S_OK;
+    }
+
+} // namespace
+'''
+if mp_src.count("motionPlayerVaribleKeysGet") == 0:
+    if mp_src.count(mp_helper_anchor) != 1:
+        raise SystemExit(
+            f"motionplayer/main.cpp: expected 1 '#include \"log/TVPLog.h\"' anchor, got {mp_src.count(mp_helper_anchor)}")
+    mp_src = mp_src.replace(mp_helper_anchor, mp_helper_anchor + mp_helper_code, 1)
+    print("[krkr2] Installed motionplayer class-object-safe varibleKeys callbacks in main.cpp OK.")
+
+# Player block (Motion.Player): unique context anchor.
+mp_player_old = """    // The retail motionplayer exposes this misspelled alias and Sabbat of the
+    // Witch reads it for the non-emote branch
+    // (system/MotionAffineSourceLayer.tjs:808, marked \"XXX typo on the plugin
+    // side\" there). Keep it spelled as shipped.
+    NCB_PROPERTY_RO(varibleKeys, getVariableKeys);
+"""
+mp_player_new = """    // The retail motionplayer exposes this misspelled alias and Sabbat of the
+    // Witch reads it for the non-emote branch
+    // (system/MotionAffineSourceLayer.tjs:808, marked \"XXX typo on the plugin
+    // side\" there). Keep it spelled as shipped.
+    // [DSH-PATCH-motionplayer-varibleKeys] startup.tjs(2) writes
+    // Motion.Player.varibleKeys on the CLASS object, so use class-object-safe
+    // raw callbacks instead of NCB_PROPERTY_RO.
+    NCB_PROPERTY_RAW_CALLBACK(varibleKeys,
+                              motionPlayerVaribleKeysGet<MotionPlayerVaribleKeysStorage>,
+                              motionPlayerVaribleKeysSet<MotionPlayerVaribleKeysStorage>,
+                              0);
+"""
+if mp_player_old in mp_src:
+    if mp_src.count(mp_player_old) != 1:
+        raise SystemExit(
+            f"motionplayer/main.cpp Player block: expected 1 varibleKeys anchor, got {mp_src.count(mp_player_old)}")
+    mp_src = mp_src.replace(mp_player_old, mp_player_new, 1)
+    print("[krkr2] Patched <Player>.varibleKeys -> class-object-safe RawCallback OK.")
+elif "motionPlayerVaribleKeysGet<MotionPlayerVaribleKeysStorage>" not in mp_src:
+    raise SystemExit("motionplayer/main.cpp Player block: varibleKeys anchor not found")
+
+# EmotePlayer + D3DEmotePlayer blocks share identical text; patch by order
+# (EmotePlayer registration first, D3DEmotePlayer registration second).
+mp_emote_old = """    // Misspelled alias expected by system/MotionAffineSourceLayer.tjs:808.
+    NCB_PROPERTY_RO(varibleKeys, getVariableKeys);
+"""
+mp_emote_new = """    // Misspelled alias expected by system/MotionAffineSourceLayer.tjs:808.
+    // [DSH-PATCH-motionplayer-varibleKeys] class-object-safe raw callbacks.
+    NCB_PROPERTY_RAW_CALLBACK(varibleKeys,
+                              motionEmoteVaribleKeysGet<%s>,
+                              motionEmoteVaribleKeysSet<%s>,
+                              0);
+"""
+if mp_src.count(mp_emote_old) != 2:
+    raise SystemExit(
+        f"motionplayer/main.cpp Emote blocks: expected 2 varibleKeys anchors, got {mp_src.count(mp_emote_old)}")
+for i, store in enumerate(("MotionEmoteVaribleKeysStorage", "MotionD3DEmoteVaribleKeysStorage")):
+    if mp_src.count(mp_emote_old) != 2 - i:
+        raise SystemExit(
+            f"motionplayer/main.cpp: {store} anchor count drifted to {mp_src.count(mp_emote_old)} (expected {2 - i})")
+    mp_src = mp_src.replace(mp_emote_old, mp_emote_new % (store, store), 1)
+print("[krkr2] Patched <EmotePlayer>/<D3DEmotePlayer>.varibleKeys -> class-object-safe RawCallback OK.")
+mp_main.write_text(mp_src, encoding="utf-8")
+
 # 4. Sync psbfile sources (keeping Shinki's CMakeLists.txt)
 psb_count = 0
 for f in sorted((up / "cpp/plugins/psbfile").rglob("*")):
@@ -5915,12 +6135,82 @@ print("[krkr2] Enabled ccache in shinki/build.rs OK.")
 PY
 fi
 
+# [DSH-PATCH-host-toolchain] Host toolchain dir prepared on the macOS build VM
+# (bison 3.8.2, cmake, autotools, ccache...). shinki/build.rs hard-requires
+# Bison >= 3.8.2 because cpp/core/tjs2/bison/*.y start with `%require "3.8.2"`,
+# while Xcode/CLT only ship /usr/bin/bison 2.3, which aborts the build with:
+#   KrKr2 native core build failed: /usr/bin/bison reports
+#   "bison (GNU Bison) 2.3"; the grammar requires Bison >= 3.8.2
+# Prepending the prepared dir to PATH (and pinning BISON_EXECUTABLE) makes
+# verify_bison() and tjs2's find_program(BISON_EXECUTABLE ...) resolve to 3.8.2.
+if [[ -x /Users/asahi/tools/bin/bison ]]; then
+  export PATH="/Users/asahi/tools/bin:${PATH}"
+  export BISON_EXECUTABLE="/Users/asahi/tools/bin/bison"
+  echo "[krkr2] Using prepared host toolchain /Users/asahi/tools/bin (bison: $(bison --version | head -1)) OK."
+fi
+
+# [DSH-PATCH-rustup-offline] Offline-safe rustup shim.
+# .shinki/core-ci.py unconditionally runs
+#     rustup toolchain install 1.99.1 --profile minimal --no-self-update
+#     rustup target add --toolchain 1.99.1 <target>
+#     rustup component add --toolchain 1.99.1 llvm-tools-preview
+# and the first one always fetches https://static.rust-lang.org/dist/channel-rust-1.99.1.toml.sha256
+# even when the toolchain is already unpacked. On an offline/blocked network that
+# aborts the build with "error downloading file ... Operation timed out".
+# The shim short-circuits those three calls when the toolchain/target/component is
+# already present on disk and forwards everything else to the real rustup.
+_REAL_RUSTUP="$(command -v rustup || true)"
+if [[ -n "${_REAL_RUSTUP}" && -x "${_REAL_RUSTUP}" ]]; then
+  RUSTUP_SHIM_DIR="${WORK_DIR}/bin"
+  mkdir -p "${RUSTUP_SHIM_DIR}"
+  cat > "${RUSTUP_SHIM_DIR}/rustup" <<SHIM
+#!/bin/bash
+REAL_RUSTUP="${_REAL_RUSTUP}"
+rustup_home="\${RUSTUP_HOME:-\${HOME}/.rustup}"
+skip_ok() { echo "info: [DSH-offline-shim] \$1"; exit 0; }
+tc_name() {
+  local n="" args=("\$@")
+  for ((i=0;i<\${#args[@]};i++)); do
+    if [[ "\${args[\$i]}" == "--toolchain" ]]; then n="\${args[\$((i+1))]}"; fi
+  done
+  if [[ -z "\$n" ]]; then n="\${RUSTUP_TOOLCHAIN:-}"; fi
+  printf '%s' "\$n"
+}
+case "\${1:-}:\${2:-}" in
+  toolchain:install)
+    tc="\${3:-}"
+    if [[ -n "\$tc" ]] && compgen -G "\${rustup_home}/toolchains/\${tc}-*" >/dev/null; then
+      skip_ok "toolchain \${tc} already unpacked in \${rustup_home}/toolchains"
+    fi
+    ;;
+  target:add)
+    tc="\$(tc_name "\$@")"; tgt="\${3:-}"
+    if [[ -n "\$tc" && -n "\$tgt" ]] && compgen -G "\${rustup_home}/toolchains/\${tc}-*/lib/rustlib/\${tgt}" >/dev/null; then
+      skip_ok "target \${tgt} already installed for \${tc}"
+    fi
+    ;;
+  component:add)
+    tc="\$(tc_name "\$@")"; comp="\${3:-}"
+    if [[ -n "\$tc" && -n "\$comp" ]] && compgen -G "\${rustup_home}/toolchains/\${tc}-*/lib/rustlib/manifest-\${comp}-*.toml" >/dev/null; then
+      skip_ok "component \${comp} already installed for \${tc}"
+    fi
+    ;;
+esac
+exec "\${REAL_RUSTUP}" "\$@"
+SHIM
+  chmod 0755 "${RUSTUP_SHIM_DIR}/rustup"
+  echo "[krkr2] Installed offline-safe rustup shim at ${RUSTUP_SHIM_DIR}/rustup (real: ${_REAL_RUSTUP}) OK."
+fi
+
 echo "[krkr2] Running upstream verified iOS build (.shinki/core-ci.py --target ${KRKR2_TARGET})..."
 rm -rf "${REPORT_DIR}"
 mkdir -p "${REPORT_DIR}"
 
 (
   cd "${SRC_DIR}"
+  if [[ -x "${WORK_DIR}/bin/rustup" ]]; then
+    export PATH="${WORK_DIR}/bin:${PATH}"
+  fi
   python3 -B .shinki/core-ci.py \
     --target "${KRKR2_TARGET}" \
     --mode signed-input \
