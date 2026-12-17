@@ -232,6 +232,7 @@ final class LilaSAppDelegate: NSObject, UIApplicationDelegate {
 private struct AriaSRootView: View {
     @ObservedObject var store: GameLibraryStore
     @AppStorage("lilas.appearanceMode") private var appearanceRaw: String = AppearanceMode.system.rawValue
+    @AppStorage(AppLanguage.preferenceKey) private var appLanguageRaw: String = AppLanguage.system.rawValue
     @State private var showBrandIntro: Bool = {
         #if targetEnvironment(simulator)
         return ProcessInfo.processInfo.environment["LILAS_SIM_AUTO_GAME"] == nil
@@ -244,6 +245,10 @@ private struct AriaSRootView: View {
 
     private var appearanceMode: AppearanceMode {
         AppearanceMode(rawValue: appearanceRaw) ?? .system
+    }
+
+    private var appLanguage: AppLanguage {
+        AppLanguage(rawValue: appLanguageRaw) ?? .system
     }
 
     private var activeIntroSkin: BrandIntroSkin {
@@ -266,6 +271,8 @@ private struct AriaSRootView: View {
         }
         .tint(LilaSTheme.lilac)
         .preferredColorScheme(appearanceMode.colorScheme)
+        .environment(\.appLanguage, appLanguage)
+        .environment(\.locale, appLanguage.locale)
     }
 }
 

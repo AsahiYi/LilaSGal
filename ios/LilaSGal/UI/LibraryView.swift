@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 // [Codex 2026-12-14] 清理无入口的 Hero、唱机、CD 架与配套缓存。旧实现见 593eeae。
 struct LibraryView: View {
     @ObservedObject var store: GameLibraryStore
+    @Environment(\.appLanguage) private var lang
     @State private var showFolderImporter = false
     @State private var showZipImporter = false
     @State private var selectedGameForDetail: GameItem?
@@ -31,7 +32,7 @@ struct LibraryView: View {
                 counts[g.engineId] = (g.engineName, 1)
             }
         }
-        var items: [(String, String, Int)] = [("all", "全部", store.games.count)]
+        var items: [(String, String, Int)] = [("all", lang.t("全部"), store.games.count)]
         let sorted = counts
             .map { (id: $0.key, name: $0.value.name, count: $0.value.count) }
             .sorted { $0.count > $1.count }
@@ -177,12 +178,12 @@ struct LibraryView: View {
                 .padding(.vertical)
             }
             .refreshable { store.refreshManagedDocumentsGames() }
-            .navigationTitle("全部收藏")
+            .navigationTitle(lang.t("全部收藏"))
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索标题或引擎")
+            .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: lang.t("搜索标题或引擎"))
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { showCollection = false }
+                    Button(lang.t("完成")) { showCollection = false }
                 }
             }
         }
@@ -231,9 +232,9 @@ struct LibraryView: View {
             Image(systemName: "magnifyingglass")
                 .font(.title2)
                 .foregroundStyle(.secondary)
-            Text("没有匹配的作品")
+            Text(lang.t("没有匹配的作品"))
                 .font(.headline)
-            Text("试试清空关键词，或切回「全部」引擎查看。")
+            Text(lang.t("试试清空关键词，或切回「全部」引擎查看。"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -272,9 +273,9 @@ struct LibraryView: View {
                 ProgressView()
                     .controlSize(.large)
                     .tint(LilaSTheme.lilacBright)
-                Text("正在解压并识别引擎…")
+                Text(lang.t("正在解压并识别引擎…"))
                     .font(.system(size: 15, weight: .semibold, design: .rounded))
-                Text("支持 GBK / Shift-JIS 中文文件名防乱码")
+                Text(lang.t("支持中文与日文文件名自动防乱码"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

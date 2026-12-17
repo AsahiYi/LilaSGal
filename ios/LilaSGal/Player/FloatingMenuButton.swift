@@ -18,19 +18,20 @@ struct FloatingQuickAction: Identifiable {
 }
 
 struct FloatingMenuPreferences: View {
+    @Environment(\.appLanguage) private var lang
     private var ball = MenuBallState()
 
     var body: some View {
         VStack(spacing: 12) {
-            opacityRow("操作时不透明度", value: ball.$active, range: 0.3...1)
-            opacityRow("静置 3 秒后不透明度", value: ball.$idle, range: 0.1...ball.active)
+            opacityRow(lang.t("操作时不透明度"), value: ball.$active, range: 0.3...1)
+            opacityRow(lang.t("静置 3 秒后不透明度"), value: ball.$idle, range: 0.1...ball.active)
             Divider().opacity(0.24)
-            Toggle("圆形快捷球显示「快存 / 快读」", isOn: ball.$showQuickSaveLoad)
+            Toggle(lang.t("圆形快捷球显示「快存 / 快读」"), isOn: ball.$showQuickSaveLoad)
                 .font(.subheadline)
-            Toggle("圆形快捷球显示「自动 / 快进」", isOn: ball.$showAutoSkip)
+            Toggle(lang.t("圆形快捷球显示「自动 / 快进」"), isOn: ball.$showAutoSkip)
                 .font(.subheadline)
             Divider().opacity(0.24)
-            Button("恢复右上角位置") {
+            Button(lang.t("恢复右上角位置")) {
                 LilaSHaptics.selection()
                 ball.x = 1
                 ball.y = 0

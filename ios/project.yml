@@ -8,13 +8,16 @@ options:
 
 settings:
   base:
+    # [Neon 20261217] 0.3.2 (33): trilingual App Language switcher (zh/ja/en), plain-language Text
+    # Encoding labels with explanation, expanded 6-section Privacy & Disclaimer, restrained Third-Party
+    # Acknowledgements, and friendly sideload-container guidance for App Icon switching (-54).
     # [Neon 20261216] 0.3.1 (32): fix LilaS intro Safe-Area 12.5pt offset (double mini-flower ghosting),
     # soften sweep sheen & unify sRGB pipeline; add 4-tile App Icon switcher inside Settings -> LilaS.
     # [小染 20261216] 0.3.0 (31): real-device flash fix #2 — static final-logo snapshot during the
     # fade (no CAMetalLayer in the fade) + keep the intro overlay mounted (no root ZStack change).
     # Three-state AppIcon (Light/Dark/Tinted).
-    MARKETING_VERSION: "0.3.1"
-    CURRENT_PROJECT_VERSION: "32"
+    MARKETING_VERSION: "0.3.2"
+    CURRENT_PROJECT_VERSION: "33"
     # [Codex 2026-12-14] 原 0.2.11 (22)，新增 CMVS。
     # [Codex 2026-12-13] 原 0.2.10 (21)，修复退出与启动显示，更新盘面。
     # [Codex 2026-12-13] 新版 CD 首页。原 MARKETING_VERSION 为 "0.2.9"，CURRENT_PROJECT_VERSION 为 "20"。

@@ -34,10 +34,10 @@ enum TextEncodingOption: String, Codable, CaseIterable, Identifiable, Sendable {
     var displayName: String {
         switch self {
         case .auto: return "自动识别"
-        case .gbk: return "简体中文 (GBK / CP936)"
-        case .sjis: return "日文原版 (Shift-JIS / CP932)"
-        case .big5: return "繁体中文 (Big5 / CP950)"
-        case .utf8: return "Unicode (UTF-8)"
+        case .gbk: return "简体中文"
+        case .sjis: return "日文原版"
+        case .big5: return "繁体中文"
+        case .utf8: return "Unicode"
         }
     }
 }

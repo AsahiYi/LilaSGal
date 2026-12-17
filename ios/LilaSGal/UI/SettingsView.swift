@@ -4,17 +4,26 @@ import UIKit
 struct SettingsView: View {
     @ObservedObject var store: GameLibraryStore
     @AppStorage("lilas.appearanceMode") private var appearanceRaw: String = AppearanceMode.system.rawValue
+    @AppStorage(AppLanguage.preferenceKey) private var appLanguageRaw: String = AppLanguage.system.rawValue
     @AppStorage("lilas.player.orientation") private var orientationPrefRaw: String = PlayerOrientationPreference.landscape.rawValue
     @AppStorage("lilas.player.aspectFill") private var defaultAspectFill = false
     @AppStorage("lilas.player.keepScreenAwake") private var keepScreenAwake = true
     @AppStorage(LilaSHaptics.preferenceKey) private var hapticsEnabled = true
     @AppStorage(LaunchDiagnostics.preference) private var debugEnabled = false
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appLanguage) private var lang
     @Environment(\.dismiss) private var dismiss
     @State private var showDiagnosticsLog = false
 
     private var appearanceMode: AppearanceMode {
         AppearanceMode(rawValue: appearanceRaw) ?? .system
+    }
+
+    private var appLanguageBinding: Binding<AppLanguage> {
+        Binding(
+            get: { AppLanguage(rawValue: appLanguageRaw) ?? .system },
+            set: { appLanguageRaw = $0.rawValue }
+        )
     }
 
     private var activeFontInfo: InstalledFontInfo? {
@@ -50,11 +59,11 @@ struct SettingsView: View {
                 }
                 .lilasSoftScrollEdges()
             }
-            .navigationTitle("设置")
+            .navigationTitle(lang.t("设置"))
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+                    Button(lang.t("完成")) { dismiss() }
                 }
             }
             .onAppear {
@@ -69,7 +78,7 @@ struct SettingsView: View {
     // MARK: - 1. Compact Liquid Glass Appearance Tiles
 
     private var appearanceCard: some View {
-        settingsCard(title: "外观与色彩") {
+        settingsCard(title: lang.t("外观与色彩")) {
             VStack(spacing: 14) {
                 HStack(spacing: 12) {
                     ForEach(AppearanceMode.allCases) { mode in
@@ -87,7 +96,7 @@ struct SettingsView: View {
                                 HStack(spacing: 4) {
                                     Image(systemName: mode.iconName)
                                         .font(.system(size: 10, weight: .semibold))
-                                    Text(mode.title)
+                                    Text(lang.t(mode.title))
                                         .font(.system(size: 12, weight: isSelected ? .bold : .medium, design: .rounded))
                                 }
                                 .foregroundStyle(isSelected ? LilaSTheme.lilac : .secondary)
@@ -100,13 +109,32 @@ struct SettingsView: View {
 
                 Divider().opacity(0.24)
 
+                HStack(spacing: 10) {
+                    Image(systemName: "globe")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(LilaSTheme.lilac)
+                        .frame(width: 22)
+                    Text(lang.t("语言"))
+                        .font(.subheadline)
+                    Spacer()
+                    Picker(lang.t("语言"), selection: appLanguageBinding) {
+                        ForEach(AppLanguage.allCases) { option in
+                            Text(option.pickerLabel(in: lang)).tag(option)
+                        }
+                    }
+                    .labelsHidden()
+                    .accessibilityIdentifier("settings.language")
+                }
+
+                Divider().opacity(0.24)
+
                 NavigationLink {
                     BrandIntroSettingsView()
                 } label: {
                     navRow(
                         icon: "sparkles",
                         title: "LilaS",
-                        trailing: BrandIntroSkin.forAppearance(appearanceMode).shortLabel
+                        trailing: lang.t(BrandIntroSkin.forAppearance(appearanceMode).shortLabel)
                     )
                 }
                 .buttonStyle(.plain)
@@ -193,33 +221,33 @@ struct SettingsView: View {
     // MARK: - 2. Gameplay & Display Preferences
 
     private var gameplayPreferencesCard: some View {
-        settingsCard(title: "游玩体验") {
+        settingsCard(title: lang.t("游玩体验")) {
             VStack(spacing: 12) {
                 HStack {
-                    Text("默认屏幕方向")
+                    Text(lang.t("默认屏幕方向"))
                         .font(.subheadline)
                     Spacer()
-                    Picker("默认屏幕方向", selection: $orientationPrefRaw) {
+                    Picker(lang.t("默认屏幕方向"), selection: $orientationPrefRaw) {
                         ForEach(PlayerOrientationPreference.allCases) { option in
-                            Text(option.label).tag(option.rawValue)
+                            Text(lang.t(option.label)).tag(option.rawValue)
                         }
                     }
                     .labelsHidden()
                 }
                 Divider().opacity(0.24)
-                Toggle("默认铺满全屏（裁切留边）", isOn: $defaultAspectFill)
+                Toggle(lang.t("默认铺满全屏（裁切留边）"), isOn: $defaultAspectFill)
                     .font(.subheadline)
                 Divider().opacity(0.24)
-                Toggle("游玩时防止自动锁屏", isOn: $keepScreenAwake)
+                Toggle(lang.t("游玩时防止自动锁屏"), isOn: $keepScreenAwake)
                     .font(.subheadline)
                 Divider().opacity(0.24)
-                Toggle("触感反馈", isOn: $hapticsEnabled)
+                Toggle(lang.t("触感反馈"), isOn: $hapticsEnabled)
                     .font(.subheadline)
                 Divider().opacity(0.24)
                 NavigationLink {
                     FloatingBallSettingsView()
                 } label: {
-                    navRow(icon: "circle.dashed", title: "游戏悬浮球", trailing: "外观与位置")
+                    navRow(icon: "circle.dashed", title: lang.t("游戏悬浮球"), trailing: lang.t("外观与位置"))
                 }
                 .buttonStyle(.plain)
             }
@@ -229,7 +257,7 @@ struct SettingsView: View {
     // MARK: - 3. Live Chinese Font Workshop
 
     private var fontWorkshopCard: some View {
-        settingsCard(title: "对话字体", subtitle: "将字体放入「文件 → AriaS → Fonts」。支持自定义字体的游戏会使用此选择。") {
+        settingsCard(title: lang.t("对话字体"), subtitle: lang.t("将字体放入「文件 → AriaS → Fonts」。支持自定义字体的游戏会使用此选择。")) {
             VStack(alignment: .leading, spacing: 14) {
                 ZStack(alignment: .bottomLeading) {
                     LinearGradient(
@@ -257,7 +285,7 @@ struct SettingsView: View {
                             .padding(.vertical, 3)
                             .background(LilaSTheme.lilac.opacity(0.85), in: Capsule())
 
-                        Text("「晚风掠过丁香花丛，今晚也一起推完这一章吧。」")
+                        Text(lang.t("「晚风掠过丁香花丛，今晚也一起推完这一章吧。」"))
                             .font(previewDialogueFont)
                             .foregroundStyle(.white.opacity(0.95))
                             .lineSpacing(4)
@@ -276,7 +304,7 @@ struct SettingsView: View {
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        fontPill(title: "系统默认", fileName: nil)
+                        fontPill(title: lang.t("系统默认"), fileName: nil)
                         ForEach(store.installedFonts) { font in
                             fontPill(title: font.displayName, fileName: font.fileName)
                         }
@@ -317,22 +345,22 @@ struct SettingsView: View {
         .buttonStyle(ScalePressButtonStyle(pressedScale: 0.94))
     }
 
-    // MARK: - 4. Default Localization Encoding
+    // MARK: - 4. Default Script Text Encoding (Anti-Mojibake for Legacy Engines)
 
     private var localizationCard: some View {
-        settingsCard(title: "文字编码") {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("新导入游戏默认编码")
+        settingsCard(title: lang.t("文字编码")) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(lang.t("新导入游戏默认编码"))
                         .font(.subheadline.weight(.medium))
-                    Text("硬盘版汉化优先选 GBK，日文原版选 Shift-JIS")
+                    Text(lang.t("仅用于老引擎防乱码（如对话出现火星文时切换），不影响软件界面语言。"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                Spacer()
-                Picker("默认编码", selection: $store.defaultEncoding) {
+                Spacer(minLength: 6)
+                Picker(lang.t("文字编码"), selection: $store.defaultEncoding) {
                     ForEach(TextEncodingOption.allCases) { opt in
-                        Text(opt.displayName).tag(opt)
+                        Text(lang.t(opt.displayName)).tag(opt)
                     }
                 }
                 .labelsHidden()
@@ -343,12 +371,12 @@ struct SettingsView: View {
     // MARK: - 5. Engines, Storage & Gestures Subpages
 
     private var libraryAndEngineNavCard: some View {
-        settingsCard(title: "引擎与数据") {
+        settingsCard(title: lang.t("引擎与数据")) {
             VStack(spacing: 12) {
                 NavigationLink {
                     SupportedEnginesView()
                 } label: {
-                    navRow(icon: "cpu", title: "游戏引擎", trailing: nil)
+                    navRow(icon: "cpu", title: lang.t("游戏引擎"), trailing: nil)
                 }
                 .buttonStyle(.plain)
 
@@ -357,7 +385,7 @@ struct SettingsView: View {
                 NavigationLink {
                     StorageManagementView(store: store)
                 } label: {
-                    navRow(icon: "internaldrive", title: "存储与缓存管理", trailing: nil)
+                    navRow(icon: "internaldrive", title: lang.t("存储与缓存管理"), trailing: nil)
                 }
                 .buttonStyle(.plain)
 
@@ -366,7 +394,7 @@ struct SettingsView: View {
                 NavigationLink {
                     GesturesGuideView()
                 } label: {
-                    navRow(icon: "hand.draw", title: "手势与操控指南", trailing: nil)
+                    navRow(icon: "hand.draw", title: lang.t("手势与操控指南"), trailing: nil)
                 }
                 .buttonStyle(.plain)
             }
@@ -376,22 +404,22 @@ struct SettingsView: View {
     // MARK: - 6. Diagnostics
 
     private var diagnosticsCard: some View {
-        settingsCard(title: "问题排查") {
+        settingsCard(title: lang.t("问题排查")) {
             VStack(alignment: .leading, spacing: 10) {
-                Toggle("Debug 调试模式", isOn: $debugEnabled)
+                Toggle(lang.t("Debug 调试模式"), isOn: $debugEnabled)
                     .font(.subheadline)
                     .accessibilityIdentifier("settings.debug")
                     .onChange(of: debugEnabled) { _, enabled in
                         LaunchDiagnostics.setEnabled(enabled)
                     }
                 if debugEnabled {
-                    Text("日志仅保存在本机，可能包含游戏名与文件路径，分享前请检查内容。")
+                    Text(lang.t("日志仅保存在本机，可能包含游戏名与文件路径，分享前请检查内容。"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Button {
                         showDiagnosticsLog = true
                     } label: {
-                        Label("查看与导出日志", systemImage: "doc.text.magnifyingglass")
+                        Label(lang.t("查看与导出日志"), systemImage: "doc.text.magnifyingglass")
                             .font(.subheadline.weight(.medium))
                     }
                     .accessibilityIdentifier("settings.logs")
@@ -400,13 +428,13 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - 7. About, Privacy & Licenses
+    // MARK: - 7. About, Privacy & Credits
 
     private var aboutCard: some View {
         let info = Bundle.main.infoDictionary
         let version = info?["CFBundleShortVersionString"] as? String ?? "?"
         let build = info?["CFBundleVersion"] as? String ?? "?"
-        return settingsCard(title: "关于") {
+        return settingsCard(title: lang.t("关于")) {
             VStack(spacing: 12) {
                 LabeledContent("AriaS by LilaS", value: "\(version) (\(build))")
                     .font(.subheadline)
@@ -414,14 +442,14 @@ struct SettingsView: View {
                 NavigationLink {
                     PrivacyComplianceView()
                 } label: {
-                    navRow(icon: "hand.raised", title: "隐私与免责声明", trailing: nil)
+                    navRow(icon: "hand.raised", title: lang.t("隐私与免责声明"), trailing: nil)
                 }
                 .buttonStyle(.plain)
                 Divider().opacity(0.24)
                 NavigationLink {
                     OpenSourceLicensesView()
                 } label: {
-                    navRow(icon: "doc.plaintext", title: "开源许可与授权", trailing: nil)
+                    navRow(icon: "doc.plaintext", title: lang.t("第三方组件与致谢"), trailing: nil)
                 }
                 .buttonStyle(.plain)
             }
@@ -478,7 +506,8 @@ struct SettingsView: View {
 
 struct LaunchDiagnosticsSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var logText: String = "正在读取诊断日志…"
+    @Environment(\.appLanguage) private var lang
+    @State private var logText: String = ""
     @State private var copiedHint: Bool = false
 
     private func reloadLogAsync() {
@@ -493,17 +522,17 @@ struct LaunchDiagnosticsSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                Text(logText)
+                Text(logText.isEmpty ? lang.t("正在读取诊断日志…") : logText)
                     .font(.system(size: 11, weight: .regular, design: .monospaced))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(16)
             }
-            .navigationTitle("启动诊断日志")
+            .navigationTitle(lang.t("启动诊断日志"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                    Button(lang.t("关闭")) { dismiss() }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     ShareLink(item: LaunchDiagnostics.lastLaunchLogURL) {
@@ -514,7 +543,7 @@ struct LaunchDiagnosticsSheet: View {
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
-                    Button(copiedHint ? "已复制" : "复制") {
+                    Button(copiedHint ? lang.t("已复制") : lang.t("复制")) {
                         UIPasteboard.general.string = logText
                         LilaSHaptics.light()
                         copiedHint = true

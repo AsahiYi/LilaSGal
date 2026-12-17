@@ -27,6 +27,7 @@ struct GameDetailSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appLanguage) private var lang
 
     @State private var artwork: LoadedArtwork?
     @State private var snapshots: [SaveSnapshotInfo] = []
@@ -49,37 +50,37 @@ struct GameDetailSheet: View {
                         detailHeroHeader
 
                         // Basic Info & Title Edit
-                        detailSectionCard(title: "作品信息") {
+                        detailSectionCard(title: lang.t("作品信息")) {
                             VStack(spacing: 12) {
                                 HStack {
-                                    Text("显示名称")
+                                    Text(lang.t("显示名称"))
                                         .font(.subheadline)
                                         .foregroundStyle(.secondary)
-                                    TextField("作品名称", text: $game.title)
+                                    TextField(lang.t("作品名称"), text: $game.title)
                                         .multilineTextAlignment(.trailing)
                                         .font(.subheadline.weight(.medium))
                                 }
                                 Divider().opacity(0.35)
-                                infoRow("识别引擎", game.engineName)
+                                infoRow(lang.t("识别引擎"), game.engineName)
                                 Divider().opacity(0.35)
                                 if debugEnabled {
-                                    infoRow("渲染管线", game.renderMode.label)
+                                    infoRow(lang.t("渲染管线"), game.renderMode.label)
                                     Divider().opacity(0.35)
                                 }
-                                infoRow("导入方式", game.importMode.badgeText)
+                                infoRow(lang.t("导入方式"), lang.t(game.importMode.badgeText))
                                 if game.playSeconds > 0 {
                                     Divider().opacity(0.35)
-                                    infoRow("累计游玩", formattedPlayDuration(game.playSeconds))
+                                    infoRow(lang.t("累计游玩"), formattedPlayDuration(game.playSeconds))
                                 }
                                 if debugEnabled, !game.entryFile.isEmpty {
                                     Divider().opacity(0.35)
-                                    infoRow("入口文件", game.entryFile, monospaced: true)
+                                    infoRow(lang.t("入口文件"), game.entryFile, monospaced: true)
                                 }
                             }
                         }
 
                         // Online Cover Scraping & Photo Library Picker
-                        detailSectionCard(title: "封面与元数据") {
+                        detailSectionCard(title: lang.t("封面与元数据")) {
                             VStack(spacing: 12) {
                                 Button {
                                     guard !isFetchingCover else { return }
@@ -97,7 +98,7 @@ struct GameDetailSheet: View {
                                     HStack {
                                         Image(systemName: "sparkles.rectangle.stack.fill")
                                             .foregroundStyle(LilaSTheme.lilac)
-                                        Text(isFetchingCover ? "正在从 Bangumi / VNDB 匹配封面…" : "在线自动匹配封面（Bangumi / VNDB）")
+                                        Text(isFetchingCover ? lang.t("正在从 Bangumi / VNDB 匹配封面…") : lang.t("在线自动匹配封面（Bangumi / VNDB）"))
                                             .font(.subheadline.weight(.medium))
                                         Spacer()
                                         if isFetchingCover {
@@ -118,7 +119,7 @@ struct GameDetailSheet: View {
                                     HStack {
                                         Image(systemName: "photo.on.rectangle.angled")
                                             .foregroundStyle(LilaSTheme.lilac)
-                                        Text("从系统相册自选封面")
+                                        Text(lang.t("从系统相册自选封面"))
                                             .font(.subheadline.weight(.medium))
                                         Spacer()
                                         Image(systemName: "chevron.right")
@@ -140,7 +141,7 @@ struct GameDetailSheet: View {
                                     } label: {
                                         HStack {
                                             Image(systemName: "arrow.uturn.backward")
-                                            Text("清除自选封面（恢复本地或默认艺术封面）")
+                                            Text(lang.t("清除自选封面（恢复本地或默认艺术封面）"))
                                                 .font(.subheadline.weight(.medium))
                                             Spacer()
                                         }
@@ -149,16 +150,16 @@ struct GameDetailSheet: View {
                             }
                         }
 
-                        // Localization & Font Card
-                        detailSectionCard(title: "中文汉化与字体") {
+                        // Text Encoding & Font Card
+                        detailSectionCard(title: lang.t("文本与字体")) {
                             VStack(spacing: 12) {
                                 HStack {
-                                    Text("文本编码")
+                                    Text(lang.t("文字编码"))
                                         .font(.subheadline)
                                     Spacer()
-                                    Picker("文本编码", selection: $game.encoding) {
+                                    Picker(lang.t("文字编码"), selection: $game.encoding) {
                                         ForEach(TextEncodingOption.allCases) { opt in
-                                            Text(opt.displayName).tag(opt)
+                                            Text(lang.t(opt.displayName)).tag(opt)
                                         }
                                     }
                                     .labelsHidden()
@@ -167,14 +168,14 @@ struct GameDetailSheet: View {
                                 Divider().opacity(0.35)
 
                                 HStack {
-                                    Text("指定字体")
+                                    Text(lang.t("指定字体"))
                                         .font(.subheadline)
                                     Spacer()
-                                    Picker("指定字体", selection: Binding(
+                                    Picker(lang.t("指定字体"), selection: Binding(
                                         get: { game.customFontFileName ?? "" },
                                         set: { game.customFontFileName = $0.isEmpty ? nil : $0 }
                                     )) {
-                                        Text("跟随全局默认").tag("")
+                                        Text(lang.t("跟随全局默认")).tag("")
                                         ForEach(store.installedFonts) { font in
                                             Text(font.displayName).tag(font.fileName)
                                         }
@@ -191,7 +192,7 @@ struct GameDetailSheet: View {
                                         HStack {
                                             Image(systemName: "wrench.and.screwdriver.fill")
                                                 .foregroundStyle(LilaSTheme.lilac)
-                                            Text(game.needsStartupTjs ? "检测到缺 startup.tjs，一键补全" : "检查 / 补全 startup.tjs")
+                                            Text(game.needsStartupTjs ? lang.t("检测到缺 startup.tjs，一键补全") : lang.t("检查 / 补全 startup.tjs"))
                                                 .font(.subheadline.weight(.medium))
                                             Spacer()
                                             Image(systemName: "chevron.right")
@@ -205,10 +206,10 @@ struct GameDetailSheet: View {
                         }
 
                         // Save Snapshots Time Machine Card
-                        detailSectionCard(title: "存档备份") {
+                        detailSectionCard(title: lang.t("存档备份")) {
                             VStack(alignment: .leading, spacing: 12) {
                                 if game.engineId == "cmvs" {
-                                    Text("包含存档和游戏设置。重新导入后不会自动关联旧存档。")
+                                    Text(lang.t("包含存档和游戏设置。重新导入后不会自动关联旧存档。"))
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                                 Button {
@@ -219,7 +220,7 @@ struct GameDetailSheet: View {
                                     HStack {
                                         Image(systemName: "externaldrive.badge.plus")
                                             .foregroundStyle(LilaSTheme.lilac)
-                                        Text("备份当前存档")
+                                        Text(lang.t("备份当前存档"))
                                             .font(.subheadline.weight(.semibold))
                                         Spacer()
                                     }
@@ -238,7 +239,7 @@ struct GameDetailSheet: View {
                                             showSaveExporter = true
                                         }
                                     } label: {
-                                        Label("导出到文件 / iCloud", systemImage: "square.and.arrow.up")
+                                        Label(lang.t("导出到文件 / iCloud"), systemImage: "square.and.arrow.up")
                                             .font(.caption.weight(.semibold))
                                             .frame(maxWidth: .infinity)
                                             .padding(.vertical, 8)
@@ -250,7 +251,7 @@ struct GameDetailSheet: View {
                                         LilaSHaptics.light()
                                         showSaveImporter = true
                                     } label: {
-                                        Label("从文件导入", systemImage: "square.and.arrow.down")
+                                        Label(lang.t("从文件导入"), systemImage: "square.and.arrow.down")
                                             .font(.caption.weight(.semibold))
                                             .frame(maxWidth: .infinity)
                                             .padding(.vertical, 8)

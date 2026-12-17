@@ -11,6 +11,7 @@ struct AlbumHome: View {
     let onSettings: () -> Void
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.appLanguage) private var lang
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var selected: UUID?
@@ -119,14 +120,14 @@ struct AlbumHome: View {
                 Menu {
                     importOptions
                     Divider()
-                    Button(action: scan) { Label("重新扫描", systemImage: "arrow.clockwise") }
+                    Button(action: scan) { Label(lang.t("重新扫描"), systemImage: "arrow.clockwise") }
                 } label: {
                     Image(systemName: "plus").frame(width: 46, height: 44)
-                }.accessibilityLabel("导入与扫描")
+                }.accessibilityLabel(lang.t("导入与扫描"))
                 Divider().frame(height: 17)
                 Button(action: onSettings) {
                     Image(systemName: "slider.horizontal.3").frame(width: 46, height: 44)
-                }.accessibilityLabel("设置")
+                }.accessibilityLabel(lang.t("设置"))
             }
             .font(.system(size: 18, weight: .medium))
             .tint(.primary)
@@ -148,10 +149,10 @@ struct AlbumHome: View {
                         Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
                     }
                     if let date = game.lastPlayedAt {
-                        Text(date.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)) + " · 已玩 " + playTime(game.playSeconds))
+                        Text(date.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)) + " · " + playTime(game.playSeconds))
                             .font(.footnote).foregroundStyle(.secondary)
                     } else {
-                        Text("尚未游玩").font(.footnote).foregroundStyle(.secondary)
+                        Text(lang.t("尚未游玩")).font(.footnote).foregroundStyle(.secondary)
                     }
                 }
                 .multilineTextAlignment(.leading)
@@ -164,7 +165,7 @@ struct AlbumHome: View {
                                                endPoint: .bottomTrailing), in: Circle())
                     .overlay(Circle().strokeBorder(.white.opacity(0.58), lineWidth: 1))
                     .shadow(color: hue.opacity(0.4), radius: 9, y: 5)
-            }.accessibilityLabel(game.lastPlayedAt == nil ? "开始游戏" : "继续游玩")
+            }.accessibilityLabel(game.lastPlayedAt == nil ? lang.t("开始游戏") : lang.t("继续游玩"))
         }
         .buttonStyle(ScalePressButtonStyle(pressedScale: 0.94))
         .padding(20)
@@ -177,11 +178,11 @@ struct AlbumHome: View {
         return VStack(spacing: 0) {
             Button(action: onCollection) {
                 HStack(spacing: 7) {
-                    Text("我的收藏").font(.headline)
+                    Text(lang.t("我的收藏")).font(.headline)
                     Text("\(store.games.count)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                     Spacer()
                     Image(systemName: "magnifyingglass").font(.subheadline)
-                    Text("搜索与管理").font(.subheadline)
+                    Text(lang.t("搜索与管理")).font(.subheadline)
                     Image(systemName: "chevron.right").font(.caption2.bold())
                 }.frame(minHeight: 44).contentShape(Rectangle())
             }
@@ -218,28 +219,35 @@ struct AlbumHome: View {
 
     private var empty: some View {
         VStack(spacing: 14) {
-            Text("收藏第一张光盘").font(.title.bold())
-            Text("从文件夹或 ZIP 导入游戏，封面会印在盘上。")
+            Text(lang.t("收藏第一张光盘")).font(.title.bold())
+            Text(lang.t("从文件夹或 ZIP 导入游戏，封面会印在盘上。"))
                 .multilineTextAlignment(.center).font(.subheadline).foregroundStyle(.secondary)
             Menu { importOptions } label: {
-                Label("导入游戏", systemImage: "plus").font(.headline)
+                Label(lang.t("导入游戏"), systemImage: "plus").font(.headline)
                     .padding(.horizontal, 38).frame(minHeight: 52).foregroundStyle(.white)
                     .lilasGlassCapsule(tint: Color(red: 0.32, green: 0.235, blue: 0.64))
             }.padding(.top, 12)
-            Text("也可以放入「文件 → AriaS → Games」后下拉刷新")
+            Text(lang.t("也可以放入「文件 → AriaS → Games」后下拉刷新"))
                 .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }.padding(.horizontal, 20)
     }
 
     @ViewBuilder private var importOptions: some View {
-        Button(action: onFolder) { Label("选择文件夹 · 原地游玩", systemImage: "folder.badge.plus") }
-        Button(action: onZip) { Label("导入 ZIP 并解压", systemImage: "doc.zipper") }
+        Button(action: onFolder) { Label(lang.t("选择文件夹 · 原地游玩"), systemImage: "folder.badge.plus") }
+        Button(action: onZip) { Label(lang.t("导入 ZIP 并解压"), systemImage: "doc.zipper") }
     }
 
     private func playTime(_ seconds: Int) -> String {
         let minutes = max(0, seconds / 60)
-        if minutes == 0 { return "不足 1 分钟" }
-        return minutes >= 60 ? "\(minutes / 60) 小时 \(minutes % 60) 分钟" : "\(minutes) 分钟"
+        if minutes == 0 { return lang.t("不足 1 分钟") }
+        switch lang.resolved {
+        case .en:
+            return minutes >= 60 ? "\(minutes / 60)h \(minutes % 60)m" : "\(minutes)m"
+        case .ja:
+            return minutes >= 60 ? "\(minutes / 60)時間 \(minutes % 60)分" : "\(minutes)分"
+        case .zhHans, .system:
+            return minutes >= 60 ? "已玩 \(minutes / 60) 小时 \(minutes % 60) 分钟" : "已玩 \(minutes) 分钟"
+        }
     }
 
     private func tapDisc() {
