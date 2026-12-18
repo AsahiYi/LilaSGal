@@ -161,6 +161,23 @@ if [[ -f "${SRC_DIR}/crates/siglus_scene_vm/src/render/mod.rs" ]]; then
   echo "[engine] siglus wgpu limits clamped to adapter (DSH-PATCH-E10)"
 fi
 
+# [DSH-PATCH-SIGLUS-READBACK 20261218] frames.rs: poll the frame readback before checking the
+# 5s deadline — on slow simulator hosts a long engine step can outlive the window while the
+# GPU map already finished; checking first avoids a false SHINKI_EMU_SIGLUS_READBACK_TIMEOUT.
+if [[ -f "${SRC_DIR}/shinki/shinki-emu-siglus_rs/src/frames.rs" ]]; then
+  _READBACK_PATCH="${ROOT_DIR}/patches/siglus/0011-frames-readback-deadline.patch"
+  if [[ ! -f "${_READBACK_PATCH}" ]]; then
+    echo "::error::[engine] siglus readback patch missing: ${_READBACK_PATCH}" >&2
+    exit 1
+  fi
+  (cd "${SRC_DIR}" && git apply --check "${_READBACK_PATCH}" && git apply "${_READBACK_PATCH}") || {
+    echo "::error::[engine] cannot apply siglus readback patch (patches/siglus/0011-frames-readback-deadline.patch)" >&2
+    exit 1
+  }
+  unset _READBACK_PATCH
+  echo "[engine] siglus readback: completion poll now runs before the 5s deadline check"
+fi
+
 # [DSH-PATCH-E9 20261209] cross-build guard: some engines compare host != expected_host only
 if [[ -f "${SRC_DIR}/.shinki/core-ci.py" ]]; then
 python3 - "${SRC_DIR}/.shinki/core-ci.py" <<'PY_E9'

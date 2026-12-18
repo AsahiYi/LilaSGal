@@ -1,0 +1,42 @@
+diff --git a/shinki/shinki-emu-siglus_rs/src/frames.rs b/shinki/shinki-emu-siglus_rs/src/frames.rs
+index 0422d7a..8aed83e 100644
+--- a/shinki/shinki-emu-siglus_rs/src/frames.rs
++++ b/shinki/shinki-emu-siglus_rs/src/frames.rs
+@@ -78,17 +78,6 @@ impl Readback {
+         logical: (u32, u32),
+         timestamp: u64,
+     ) -> Result<Option<Published>> {
+-        if self
+-            .deadline
+-            .is_some_and(|deadline| Instant::now() >= deadline)
+-        {
+-            self.cancel(renderer);
+-            return Err(Failure::new(
+-                abi::CORE_ERROR,
+-                "SHINKI_EMU_SIGLUS_READBACK_TIMEOUT",
+-                "native frame readback exceeded five seconds",
+-            ));
+-        }
+         if self.reserved.is_none() && renderer.hosted_frame_generation() == self.generation {
+             return Ok(None);
+         }
+@@ -110,6 +99,19 @@ impl Readback {
+         let pixels = Arc::get_mut(slot).expect("reserved pixels have no consumer");
+         let completed = renderer.poll_frame_rgba(pixels).map_err(Failure::native)?;
+         let Some((width, height, generation)) = completed else {
++            // Check completion before the deadline: a slow host step can outlive the
++            // 5s window while the readback itself finished; only fail if still pending.
++            if self
++                .deadline
++                .is_some_and(|deadline| Instant::now() >= deadline)
++            {
++                self.cancel(renderer);
++                return Err(Failure::new(
++                    abi::CORE_ERROR,
++                    "SHINKI_EMU_SIGLUS_READBACK_TIMEOUT",
++                    "native frame readback exceeded five seconds",
++                ));
++            }
+             return Ok(None);
+         };
+         let info = configuration::surface(width, height, logical)?;

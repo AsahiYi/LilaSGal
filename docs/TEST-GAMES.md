@@ -33,3 +33,28 @@
 1. 新游戏入库只加一行：游戏名、引擎、版本/来源渠道、状态（默认全未验证）。
 2. 每项 A1–A8 通过必须附截图或日志证据（路径或 commit），否则保持「未验证」。
 3. 游戏文件本身永远不进仓库；来源渠道只写合法持有渠道，不写下载链接。
+
+## 2026-12-18 租用 Mac 模拟器实测（AriaS 0.3.3 (34) / arm64 模拟器 / siglus_rs）
+
+> 环境：租用 Mac M4 16GB，macOS 27.2.1 (26B131)，Xcode 27.2，iPhone 17 模拟器（iOS 27.2）；App 由仓库源码 0.3.3 (34) 编译，只编入 `siglus_rs.framework`（其余 8 引擎未编，轻量路线）。截图存主控机 `D:\deepseekhs\YiyiYi\tmp\arias_mac_test\`（不进仓库）。
+
+| 游戏 | 引擎 | 状态 | 证据 |
+|---|---|---|---|
+| CLANNAD（SiglusEngine Steam 中文版） | siglus_rs | 模拟器实测通过「标题→正文」：VM/Mac 副本改名 `GameexeZH.dat→Gameexe.dat`、`SceneZH.pck→Scene.pck` 后 detector `siglus` 100（entry `Scene.pck`）、`open() OK raster=1280x960`；标题菜单 NEW GAME/LOAD/CONFIG/STAFF/EXIT 正常，`LILAS_SIM_AUTO_SCRIPT` burst 连击进入正文显示日文「そう、雪だ。」，日志 0 error/panic；**中文补丁未生效（待查：`SteamConfig.ini` Language=schinese、`dat/*.dbs`）**。A3/A4/A5/A7 存读档/菜单/视频/分辨率未测 | 截图 `CLANNAD_a.png`、`CLANNAD_b.png`（Mac `/Users/chuzu/SimGames/_shots/`） |
+| WHITE ALBUM 2（PC，`WA2.exe` + `.pak`） | detector `leaf` / `Leaf / WA2` | **不兼容（无引擎框架）**：EngineRegistry 无 leaf→framework 映射，仅以 `ck-gal.pak`（KCAP 头）入库即显示占位页「Mode B · Metal 帧画布 / WHITE ALBUM 2 / Leaf / WA2 / 此包暂未内置 Leaf / WA2 引擎框架」；整包无意义 | 截图 `WA2_placeholder.png` |
+| Summer Pockets REFLECTION BLUE（PC 标准版） | siglus_rs | **未通过（未验证）**：detector `siglus` 100（entry `Scene.pck`）。原始 `Gameexe.dat`（MD5 与原件一致）启动报 `[SHINKI_EMU_SIGLUS_ENGINE] failed to decode Gameexe.dat as plaintext or (xor/lzss) wrapped text`；把 `Gameexe.chs` 换作 `Gameexe.dat` 后可过解码，但因数据不全报 `BGM file not found for regist name bgm15 … bgm/BGM15.owp`（`bgm/` 未传、`g00` 5.3GB 仅到 61MB：OCI↔Mac 隧道丢包 ~18%、速率 ~0.1MB/s，租期内传不完）→ 待完整数据重测 | 截图 `SPRB_partial_test.png`、`SPRB_chs_test.png`、`SPRB_bgm15stub.png`（临时用 bgm01 顶替 bgm15 后下一步报缺 bgm32，确认是数据不全） |
+### 21:45 VM 完整数据复测（AriaS 0.3.2 (33) / VM iPhone 17 iOS 26.5 / siglus_rs 模拟器版）
+
+- 环境：本机 macOS VM（macOS 26.7.1，Xcode 26.5），iPhone 17 模拟器；`/Volumes/Build/SimGames/SPRB-PC` 完整 12G（`Gameexe.dat` MD5 `6c81a6…`、`Gameexe.chs` `e6ad13…`、`Scene.pck` `3899…` 均与原件一致）；library 条 `Summer Pockets REFLECTION BLUE (PC)` → `siglus` / `Scene.pck` / `/Volumes/Build/SimGames/SPRB-PC`。
+- **原版 `Gameexe.dat`（不换）：VM 上可正常解码**——日志 `no usable Siglus EXE key configured … attempting automatic resource recovery` → `recovered and hard-validated a Siglus EXE key` → 写入 `SPRB-PC/key.toml`；`open() OK raster=1920x1080`，正常渲染开场文字「太陽はそんな毎日を、まぶしく照らし続けてくれた」（截图 `orig_after40_rot.png`），约 2.5 分钟后 `Session state -> FAILED: [SHINKI_EMU_SIGLUS_READBACK_TIMEOUT] native frame readback exceeded five seconds`（错误页 `t2_rot.png`）。
+- 原版 + 自动点击脚本（`click:40/46/52/58/66/76/90/105/120` 中心点）：同样 `open() OK`、渲染开场文字后约 35 秒报 `[SHINKI_EMU_SIGLUS_READBACK_TIMEOUT] native frame readback exceeded five seconds`，随后 `input() FAILED kind=2/3 status=6`（`orig_click_65_rot.png`），未进入标题菜单/正文。
+- **换 `Gameexe.chs` → `Gameexe.dat`**：同样 `open() OK raster=1920x1080`、无解码错误，渲染开场日文文字「家族と」/「ただ、あの日、まぶたに感じたまぶしさだけは、覚えている」（`chs_40_rot.png`、`chs_75_rot.png`），约 2.5 分钟后同样 `[SHINKI_EMU_SIGLUS_READBACK_TIMEOUT] native frame readback exceeded five seconds`（`chs.log`）；另有一条非致命告警 `configured font "黑体" was not found; using fallback …/dat/font01.ttf`。
+- **结论：完整数据下能解码并渲染开场文字，但未到达标题/正文，卡在 `SIGLUS_READBACK_TIMEOUT`（native frame readback exceeded five seconds）**；不是缺 BGM、也不是 Gameexe 解码问题。Mac 租机上的原版 `Gameexe.dat` 解码失败在 VM 未复现（VM 自动恢复 EXE key 后原版也可解码）。
+- 测完已还原 `Gameexe.dat`（MD5 回到 `6c81a6…`，`Gameexe.dat.orig` 已删除），VM 副本新增 `SPRB-PC/key.toml`（引擎自动写入，保留）。截图/日志存 `D:\deepseekhs\YiyiYi\tmp\arias_vm_sprb\`：`orig_gameexe.png/.log`、`orig_after40_rot.png`、`orig_later_rot.png`、`t2_rot.png`、`orig_click_65_rot.png`、`orig_click.log`、`chs_40_rot.png`、`chs_55_rot.png`、`chs_75_rot.png`、`chs_now_rot.png`、`chs.log`。
+### 22:40 VM 复测：定位并修复 `SHINKI_EMU_SIGLUS_READBACK_TIMEOUT`（siglus_rs x86_64 模拟器框架重编）
+
+- **根因**：`siglus_rs` 源码 `shinki/shinki-emu-siglus_rs/src/frames.rs` 的 `Readback::poll()` 在函数开头就先判 5 秒 deadline（`self.deadline = now + 5s` 在 reserve slot 时设定），之后才调 `renderer.poll_frame_rgba(pixels)`。VM 模拟器上引擎 `host.step(0)` 单次可耗时数十至上百秒（日志 `820.287` 帧 60 → `965.751` timeout 期间无任何日志，引擎正在加载标题画面资源）；等 step 返回时 5 秒窗口已过，`poll()` 在调 `poll_frame_rgba` **之前** 就报了 `SHINKI_EMU_SIGLUS_READBACK_TIMEOUT`，即使 GPU map 已经完成。并非 GPU 5 秒内完不成：前 60 帧 3 秒内就正常输出了。
+- **修复（最小改动）**：把 deadline 检查从 `poll()` 开头移到 `poll_frame_rgba(pixels)` 返回 `None`（仍未完成）的分支里——先查完成态再判超时。补丁 `patches/siglus/0011-frames-readback-deadline.patch`；构建脚本 `scripts/build_shinki_rust_engine_ios.sh` 新增 `DSH-PATCH-SIGLUS-READBACK` 块（`git apply --check` 幂等校验后应用，锚点已在新版 core-ci.py 之外单独判断）。
+- **重编**：VM 上取 pin `3cdd4a84…` 的 siglus_rs 源码（`/Volumes/Build/siglus_rs_src/src`；vendor/kira 用公开 tesselode/kira pin `2a2be6ed…`，cpal URL 改 `RustAudio/cpal`，打 0010 + 0011 补丁），`cargo build --target x86_64-apple-ios --release`（6m09s）→ 装进 `LilaSGal.app/Frameworks/siglus_rs.framework/siglus_rs`（26,115,720 B，含 `_shinki_emu_query` 导出、id `@rpath/siglus_rs.framework/siglus_rs`），ad-hoc 签名并 `codesign --verify --strict --deep` 通过；旧二进制备份在 VM `/Volumes/Build/tmp/arias_vm_sprb/old_siglus_rs_x86_64.bin`。
+- **复测**（原版 `Gameexe.dat`，MD5 `6c81a6…`，AriaS 0.3.2 (33)，VM iPhone 17 iOS 26.5）：`open() OK raster=1920x1080` → 45s 背景、70s **到达标题画面**（Summer Pockets REFLECTION BLUE 标志 + START/CONTINUE/LOAD/CONFIG/QUIT，`fix_45_rot.png`、`fix_70_rot.png`）；`SimAuto` 在 (0.20, 0.32) 点 START 后进入开场正文文字「永遠みたいな夏を、駆け回っていた」「どんなに遊んでもやることは尽きなくて」（`fix_click_b_rot.png`、`fix_click_c_rot.png`）；全程无 `READBACK_TIMEOUT`/FAILED（`fix_70.log`、`fix_click.log`），进程内存约 396–407 MB。→ **SPRB 模拟器实测通过：标题 → 开场正文**（存读档/菜单/视频/分辨率未测）。
+- 截图/日志（`D:\deepseekhs\YiyiYi\tmp\arias_vm_sprb\`）：`fix_45(_rot).png`、`fix_70(_rot).png`、`fix_70_menu_crop.png`、`fix_click_a/b/c(_rot).png`、`fix_70.log`、`fix_click.log`。
