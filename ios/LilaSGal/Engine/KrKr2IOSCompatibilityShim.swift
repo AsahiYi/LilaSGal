@@ -24,7 +24,7 @@ enum KrKr2IOSCompatibilityShim {
     private static var cachedAppStateRaw: Int = UIApplication.State.active.rawValue
 
     static func applyAfterDlopen(frameworkName: String) {
-        guard frameworkName == "krkr2" else { return }
+        guard frameworkName == "AriaSKrKr" || frameworkName == "krkr2" else { return }
         lock.lock()
         defer { lock.unlock() }
 

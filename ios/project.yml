@@ -8,6 +8,8 @@ options:
 
 settings:
   base:
+    # [Neon 20261219] 0.3.5 (38): fix AriaSKrKr iOS 26 shim check, AriaSCMVS game_uuid + bundled
+    # Noto.otf fallback passthrough, and centered loading stage layout across rotation.
     # [Neon 20261219] 0.3.5 (37): remove SWIFT_REFLECTION_METADATA_LEVEL=none (restores SwiftUI
     # @State/@AppStorage/@Environment field metadata) while keeping safe symbol strip & AriaS* repackaging.
     # [Neon 20261219] 0.3.4 (36): dual-source ranked cover search + candidate preview picker sheet,
@@ -28,7 +30,7 @@ settings:
     # fade (no CAMetalLayer in the fade) + keep the intro overlay mounted (no root ZStack change).
     # Three-state AppIcon (Light/Dark/Tinted).
     MARKETING_VERSION: "0.3.5"
-    CURRENT_PROJECT_VERSION: "37"
+    CURRENT_PROJECT_VERSION: "38"
     # [Codex 2026-12-14] 原 0.2.11 (22)，新增 CMVS。
     # [Codex 2026-12-13] 原 0.2.10 (21)，修复退出与启动显示，更新盘面。
     # [Codex 2026-12-13] 新版 CD 首页。原 MARKETING_VERSION 为 "0.2.9"，CURRENT_PROJECT_VERSION 为 "20"。

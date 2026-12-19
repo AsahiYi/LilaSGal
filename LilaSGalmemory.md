@@ -727,3 +727,22 @@ DSH 在 D53–D56 一度认定「会话 2 的失败对象带陈旧 `debugWindowE
 - **问题复盘与修复（`ios/project.yml`）**：`0.3.4 (36)` 误在 Release 开启 `SWIFT_REFLECTION_METADATA_LEVEL: none`，移除了 SwiftUI `AttributeGraph` 绑定 `@State`/`@AppStorage`/`@Environment` 所需的 `__swift5_fieldmd` 反射段，导致真机进首页出现浅底白字、封面全丢与点击无响应。本版彻底删除该行（保留安全的符号表裁剪 `STRIP_INSTALLED_PRODUCT=YES`、`STRIP_STYLE=all`、`DEAD_CODE_STRIPPING=YES` 与 9 框架 `AriaS*` 无损 `strip -S -x`），并将版本升至 **`0.3.5 (37)`**。
 - **模拟器 Release 实启验收（iPhone 17 iOS 26.5，与真机完全一致的 Release 裁剪 + `AriaS*` 重包装）**：① 验证主二进制完整保留 `__swift5_fieldmd`（`0x3318` B）；② 真实冷启并目视核验深色与浅色首页（配色、8 张封面、收藏数字、`@Environment(\.colorScheme)` 实时切换全部恢复正常）；③ 实拍横屏浅境 `03` 极简五瓣丁香星环与深境 `01` 暗夜水彩紫丁香开放花环加载舞台（真透明融合、柔光晕零方框），并实证重包装后的 `AriaSArtemis.framework` 正常加载并初始化《ATRI》。
 - **真机产物与同步**：产出 `out/AriaS-0.3.5-unsigned.ipa`（**213,478,017 字节**，SHA-256 `7cff1717154ca8bee56504edbe54ac27a1a11736ec6ffdfec1540d06a63b3116`），解包复核 `0.3.5 (37)`、主程序 `2.9 MB`（`__swift5_fieldmd` `0x32e8` B 在位）、9/9 `AriaS*.framework`（`arm64`/`@rpath`/`_shinki_emu_query`）及 `codesign --verify --strict --deep` 全项通过；同步推送纯净版至公开仓 `AriaS`。
+### 15.39 [Neon 2026-12-19] AriaS 0.3.5 (38)：修齐 `AriaS*` 重命名遗漏、全 8 模拟器引擎 Release 实机级目视验收通过并同步双仓发包
+
+- **根因定位与精准修复**：
+  1. `ios/LilaSGal/Engine/KrKr2IOSCompatibilityShim.swift:27`：将 `guard frameworkName == "krkr2"` 改为兼容 `"AriaSKrKr" || "krkr2"`，根治 `0.3.5 (37)` 重包装后 iOS 26 后台线程触发 `BSServiceMainRunLoopQueue` 主线程断言（`SIGTRAP`）导致 KRKR2 游戏（《天使纷扰》《魔女的夜宴》）进游戏秒闪退。
+  2. `ios/LilaSGal/Engine/ShinkiEngineSession.swift:759-777` & `engines/cmvs/shim.mm:254`：① 将 `game_uuid` 判定由 `"LilaCMVS"` 改为兼容 `"AriaSCMVS" || "LilaCMVS"`，根治 CMVS（《天津罪》）报「缺少 CMVS 游戏标识或目录」；② 审计全 9 框架二进制字符串发现仅 CMVS 硬编码了 `LilaCMVS.framework/Noto.otf`，在宿主未指定自定义字体且框架同目录存在 `Noto.otf` 时自动透传为默认字体（免重编框架），并同步更新 `engines/cmvs/shim.mm` 及公开仓 `AriaSEngineSession.swift`。
+  3. `ios/LilaSGal/Player/PlayerContainerView.swift:833-903`（同步公开仓）：将 `LilaSGameLoadingStage` 外层由 `ZStack(alignment: .topLeading)` 改为居中 `ZStack` + 独立 `.overlay(alignment: .topLeading)` 返回胶囊，消除竖屏转横屏瞬帧加载图偏边现象。
+  4. `ios/project.yml`（双仓）：Build 号升至 **`0.3.5 (38)`**。
+- **模拟器 Release 全 8 `AriaS*` 引擎实测与人工目视验收（iPhone 17 iOS 26.5，开启 `lilas.debug.enabled` 日志落盘，8/8 均为真实游戏渲染帧、0 闪退、0 报错弹窗）**：
+  - `AriaSKrKr`（《魔女的夜宴》中文原生弹窗 + 《痴情哥哥与病弱妹妹》蓝光开场 CG，`[Shim]` 护盾生效）
+  - `AriaSCMVS`（《天津罪》1280×720 标题主菜单，`configCount=3`，`Noto.otf` 中文字体正常）
+  - `AriaSONS`（《素晴日》640×480 开场日文声明页）
+  - `AriaSArtemis`（《ATRI》Front Wing 品牌开场）
+  - `AriaSSiglus`（《CLANNAD》1280×960 Key 品牌开场）
+  - `AriaSEthornell`（BGI《素晴日 HD》800×600 ケロQ 品牌开场）
+  - `AriaSFVP`（《色世界》1024×640 蓝天羽毛开场 CG）
+  - `AriaSSoftPAL`（《恋×シンアイ彼女》1280×720 CAUTION 画面，wgpu Metal 渲染正常）
+- **真机 IPA 交付与公开仓双配置验证**：
+  - 产出 `out/AriaS-0.3.5-unsigned.ipa`（**213,478,107 字节**，SHA-256 `5f4c960df361839d7ace22ff90ed40284d981d1b09c8f22b88ba1c20edd0838e`），解包复核 `0.3.5 (38)`、主二进制 `2.9 MB`（`__swift5_fieldmd` `0x32e8` B 在位）、9/9 `AriaS*.framework`（含第 9 个设备专有 `AriaSUnified`：`arm64`/`@rpath`/`_shinki_emu_query` + `AriaSCMVS.framework/Noto.otf`）及 `codesign --verify --strict --deep` 全项通过。
+  - 公开仓 `AriaS` 通过纯净度/UTF-8 审计（0 泄漏、0 坏字节）及 VM 常规 Release（`0.3.5 (38)`）+ `APP_STORE` Release（`AFDIAN_STRINGS=0`、`SPONSOR_SYM=0`）双配置编译验证。

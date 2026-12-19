@@ -756,13 +756,25 @@ final class ShinkiEngineSession: ObservableObject {
                 }
 
                 // Match user encoding, resource_language & font ONLY against fields declared by CoreApi.describe().
+                // If user has not selected a custom font and the framework bundles a fallback Noto.otf
+                // (e.g. AriaSCMVS.framework/Noto.otf), pass it automatically so repackaged frameworks
+                // never depend on legacy bundle directory names.
+                let effectiveFontPath: String? = {
+                    if let customFontPath, !customFontPath.isEmpty {
+                        return customFontPath
+                    }
+                    let bundledNoto = binaryURL
+                        .deletingLastPathComponent()
+                        .appendingPathComponent("Noto.otf")
+                    return FileManager.default.fileExists(atPath: bundledNoto.path) ? bundledNoto.path : nil
+                }()
                 var matchedConfigPairs = self.buildMatchedConfigPairs(
                     schema: loadedCore.configFields,
                     encoding: encoding,
-                    customFontPath: customFontPath,
+                    customFontPath: effectiveFontPath,
                     gameRootURL: gameRootURL
                 )
-                if frameworkName == "LilaCMVS", let gameID,
+                if (frameworkName == "AriaSCMVS" || frameworkName == "LilaCMVS"), let gameID,
                    loadedCore.configFields.contains(where: { $0.id == "game_uuid" && $0.valueKind == UInt32(ShinkiEmuVALUE_STRING) }) {
                     matchedConfigPairs.append(("game_uuid", UInt32(ShinkiEmuVALUE_STRING), gameID.uuidString))
                 }

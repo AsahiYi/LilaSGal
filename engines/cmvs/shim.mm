@@ -251,8 +251,9 @@ int probe(Bytes root, ShinkiEmuProbeResult *out, Error *) {
 }
 NSDictionary *fontChoice(CmvsApple *h, NSString *custom) {
     // [Codex 2026-12-14] PingFangUI in iOS 26.5 has no usable face in ttf-parser.
-    NSString *bundle = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"LilaCMVS.framework/Noto.otf"];
-    for (NSString *path in @[custom ?: @"",bundle ?: @""]) {
+    NSString *ariaBundle = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"AriaSCMVS.framework/Noto.otf"];
+    NSString *legacyBundle = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"LilaCMVS.framework/Noto.otf"];
+    for (NSString *path in @[custom ?: @"", ariaBundle ?: @"", legacyBundle ?: @""]) {
         if (!path.length || cmvs_apple_inspect_font(h,path.fileSystemRepresentation) < 0) continue;
         id faces = json(h);
         if (![faces isKindOfClass:[NSArray class]]) continue;
