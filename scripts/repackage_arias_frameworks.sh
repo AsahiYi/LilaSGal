@@ -40,6 +40,7 @@ map_framework_name() {
     LilaCMVS|AriaSCMVS)         echo "AriaSCMVS" ;;
     LilaONS|AriaSONS)           echo "AriaSONS" ;;
     crysirror|AriaSUnified)     echo "AriaSUnified" ;;
+    leaf|AriaSLeaf)             echo "AriaSLeaf" ;;
     *)                          echo "$1" ;;
   esac
 }

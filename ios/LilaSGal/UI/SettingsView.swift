@@ -7,6 +7,7 @@ struct SettingsView: View {
     @AppStorage(AppLanguage.preferenceKey) private var appLanguageRaw: String = AppLanguage.system.rawValue
     @AppStorage("lilas.player.orientation") private var orientationPrefRaw: String = PlayerOrientationPreference.landscape.rawValue
     @AppStorage("lilas.player.aspectFill") private var defaultAspectFill = false
+    @AppStorage(MetalUpscaleMode.preferenceKey) private var upscaleModeRaw: String = MetalUpscaleMode.native.rawValue
     @AppStorage("lilas.player.keepScreenAwake") private var keepScreenAwake = true
     @AppStorage(LilaSHaptics.preferenceKey) private var hapticsEnabled = true
     @AppStorage(LaunchDiagnostics.preference) private var debugEnabled = false
@@ -17,6 +18,10 @@ struct SettingsView: View {
 
     private var appearanceMode: AppearanceMode {
         AppearanceMode(rawValue: appearanceRaw) ?? .system
+    }
+
+    private var upscaleMode: MetalUpscaleMode {
+        MetalUpscaleMode(rawValue: upscaleModeRaw) ?? .native
     }
 
     private var appLanguageBinding: Binding<AppLanguage> {
@@ -237,6 +242,21 @@ struct SettingsView: View {
                 Divider().opacity(0.24)
                 Toggle(lang.t("默认铺满全屏（裁切留边）"), isOn: $defaultAspectFill)
                     .font(.subheadline)
+                Divider().opacity(0.24)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(lang.t("画质增强"))
+                        .font(.subheadline)
+                    Picker(lang.t("画质增强"), selection: $upscaleModeRaw) {
+                        ForEach(MetalUpscaleMode.allCases) { mode in
+                            Text(lang.t(mode.label)).tag(mode.rawValue)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    Text(lang.t(upscaleMode.detailHint))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Divider().opacity(0.24)
                 Toggle(lang.t("游玩时防止自动锁屏"), isOn: $keepScreenAwake)
                     .font(.subheadline)

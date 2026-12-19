@@ -36,6 +36,7 @@ struct PlayerContainerView: View {
     @State private var showDiagnosticsLog = false
     @AppStorage("lilas.appearanceMode") private var appearanceRaw: String = AppearanceMode.system.rawValue
     @AppStorage("lilas.player.aspectFill") private var aspectFillMode = false
+    @AppStorage(MetalUpscaleMode.preferenceKey) private var upscaleModeRaw: String = MetalUpscaleMode.native.rawValue
     @AppStorage("lilas.player.orientation") private var orientationPrefRaw: String = PlayerOrientationPreference.landscape.rawValue
     @AppStorage("lilas.player.keepScreenAwake") private var keepScreenAwake = true
     @AppStorage("lilas.ball.quickSaveLoad") private var ballShowQuickSaveLoad = false
@@ -55,6 +56,10 @@ struct PlayerContainerView: View {
 
     private var orientationPreference: PlayerOrientationPreference {
         PlayerOrientationPreference(rawValue: orientationPrefRaw) ?? .landscape
+    }
+
+    private var upscaleMode: MetalUpscaleMode {
+        MetalUpscaleMode(rawValue: upscaleModeRaw) ?? .native
     }
 
     private var isLightLoadingStage: Bool {
@@ -81,18 +86,56 @@ struct PlayerContainerView: View {
         return usesLiveShinkiCore ? (shinkiSession.phase == .running) : true
     }
 
+    private func quickActionTitle(for rawLabel: String) -> String {
+        let trimmed = rawLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch trimmed.lowercased() {
+        case "enter text", "enter game text", "text input", "input text", "keyboard", "input": return lang.t("输入")
+        case "enter", "return", "confirm", "ok": return lang.t("确认")
+        case "space": return lang.t("空格")
+        case "escape", "esc", "cancel": return lang.t("取消")
+        case "quick save", "quicksave", "q.save", "qsave": return lang.t("快存")
+        case "quick load", "quickload", "q.load", "qload": return lang.t("快读")
+        case "save": return lang.t("存档")
+        case "load": return lang.t("读档")
+        case "auto", "auto read", "auto mode": return lang.t("自动")
+        case "skip", "fast skip", "fast forward": return lang.t("快进")
+        case "backlog", "history", "log": return lang.t("历史")
+        case "menu", "system menu", "config", "settings": return lang.t("系统")
+        case "hide", "hide ui", "hide text", "hide window": return lang.t("隐藏")
+        default:
+            if trimmed.allSatisfy(\.isASCII) && trimmed.count <= 5 {
+                return trimmed
+            }
+            return String(trimmed.prefix(4))
+        }
+    }
+
+    private func quickActionIcon(for item: EngineSessionMenuItem) -> String {
+        if item.systemImageName != "sparkles" {
+            return item.systemImageName
+        }
+        switch item.label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "enter text", "enter game text", "text input", "input text", "keyboard", "input": return "keyboard"
+        case "enter", "return", "confirm", "ok": return "return"
+        case "space": return "space"
+        case "escape", "esc", "cancel": return "escape"
+        case "hide", "hide ui", "hide text", "hide window": return "eye.slash"
+        default: return item.systemImageName
+        }
+    }
+
     private var floatingQuickActions: [FloatingQuickAction] {
         var actions: [FloatingQuickAction] = [
             FloatingQuickAction(
                 id: "rightClick",
-                title: "右键",
+                title: lang.t("右键"),
                 systemImage: "cursorarrow.click.2"
             ) {
                 triggerSyntheticRightClick()
             },
             FloatingQuickAction(
                 id: "aspectFill",
-                title: aspectFillMode ? "适应" : "铺满",
+                title: aspectFillMode ? lang.t("适应") : lang.t("铺满"),
                 systemImage: aspectFillMode
                     ? "arrow.down.right.and.arrow.up.left"
                     : "arrow.up.left.and.arrow.down.right"
@@ -104,7 +147,7 @@ struct PlayerContainerView: View {
             actions.append(
                 FloatingQuickAction(
                     id: "quickSave",
-                    title: "快存",
+                    title: lang.t("快存"),
                     systemImage: "bolt.badge.a"
                 ) {
                     triggerQuickSave()
@@ -113,7 +156,7 @@ struct PlayerContainerView: View {
             actions.append(
                 FloatingQuickAction(
                     id: "quickLoad",
-                    title: "快读",
+                    title: lang.t("快读"),
                     systemImage: "arrow.counterclockwise.circle"
                 ) {
                     triggerQuickLoad()
@@ -124,7 +167,7 @@ struct PlayerContainerView: View {
             actions.append(
                 FloatingQuickAction(
                     id: "autoRead",
-                    title: "自动",
+                    title: lang.t("自动"),
                     systemImage: "play.circle"
                 ) {
                     triggerAutoRead()
@@ -133,7 +176,7 @@ struct PlayerContainerView: View {
             actions.append(
                 FloatingQuickAction(
                     id: "fastSkip",
-                    title: "快进",
+                    title: lang.t("快进"),
                     systemImage: "forward.fill"
                 ) {
                     triggerSkipPulse()
@@ -144,8 +187,8 @@ struct PlayerContainerView: View {
             actions.append(
                 FloatingQuickAction(
                     id: "core-\(primaryCoreItem.id)",
-                    title: String(primaryCoreItem.label.prefix(4)),
-                    systemImage: primaryCoreItem.systemImageName
+                    title: quickActionTitle(for: primaryCoreItem.label),
+                    systemImage: quickActionIcon(for: primaryCoreItem)
                 ) {
                     metalRenderer?.wakeHighRefreshRate()
                     shinkiSession.invokeMenuControl(primaryCoreItem.control)
@@ -155,7 +198,7 @@ struct PlayerContainerView: View {
         actions.append(
             FloatingQuickAction(
                 id: "fullMenu",
-                title: "菜单",
+                title: lang.t("菜单"),
                 systemImage: "slider.horizontal.3"
             ) {
                 showInGameMenu = true
@@ -164,7 +207,7 @@ struct PlayerContainerView: View {
         actions.append(
             FloatingQuickAction(
                 id: "exit",
-                title: "退出",
+                title: lang.t("退出"),
                 systemImage: "rectangle.portrait.and.arrow.right",
                 isDestructive: true
             ) {
@@ -615,6 +658,7 @@ struct PlayerContainerView: View {
         } else if let desc = bundledDescriptor, desc.isInstalled, let binURL = desc.binaryURL {
             MetalFrameCanvasView(
                 aspectFill: aspectFillMode,
+                upscaleMode: upscaleMode,
                 onRendererReady: { renderer, initialSize, scale in
                     metalRenderer = renderer
                     if !hasStartedEngine {
@@ -722,11 +766,21 @@ struct PlayerContainerView: View {
                     if debugEnabled {
                         LabeledContent("渲染模式", value: usesLiveShinkiCore ? "Metal" : game.renderMode.label)
                         LabeledContent("渲染管线", value: metalRenderer?.lastPipelineError ?? "正常")
+                        if usesLiveShinkiCore {
+                            LabeledContent("当前滤镜", value: metalRenderer?.activeUpscaleSummary ?? upscaleMode.label)
+                        }
                     }
                     LabeledContent("文本编码", value: game.encoding.displayName)
                     Picker("屏幕方向", selection: $orientationPrefRaw) {
                         ForEach(PlayerOrientationPreference.allCases) { option in
                             Text(option.label).tag(option.rawValue)
+                        }
+                    }
+                    if usesLiveShinkiCore {
+                        Picker(lang.t("画质增强"), selection: $upscaleModeRaw) {
+                            ForEach(MetalUpscaleMode.allCases) { mode in
+                                Text(lang.t(mode.label)).tag(mode.rawValue)
+                            }
                         }
                     }
                     Toggle("铺满全屏（裁切留边）", isOn: $aspectFillMode)

@@ -14,6 +14,7 @@ struct SupportedEnginesView: View {
         "SoftPAL",
         "CMVS / CVNS",
         "NScripter / ONScripter",
+        "Leaf (WHITE ALBUM 2)",
         "Ren'Py",
         "CatSystem2",
         "QLIE",
@@ -674,7 +675,7 @@ struct OpenSourceLicensesView: View {
         ),
         (
             "多引擎视觉小说运行环境",
-            "提供 KiriKiri2、Artemis、Siglus / RealLive、BGI / Ethornell、FVP、SoftPAL、CMVS、NScripter / ONScripter 及 CrySirror 等跨平台运行兼容支持。"
+            "提供 KiriKiri2、Artemis、Siglus / RealLive、BGI / Ethornell、FVP、SoftPAL、CMVS、NScripter / ONScripter、Leaf 及 CrySirror 等跨平台运行兼容支持。"
         ),
         (
             "音视频与图像解码基础库",
@@ -774,7 +775,7 @@ struct GesturesGuideView: View {
 
 enum AfdianSponsorConfig {
     /// Update this single constant when your official Afdian creator link is ready.
-    static let pageURLString = "https://afdian.com/a/arias"
+    static let pageURLString = "https://afdian.com/a/AsahiYi"
 }
 
 struct SupportSponsorView: View {

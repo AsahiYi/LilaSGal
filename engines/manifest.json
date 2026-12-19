@@ -159,6 +159,23 @@
       "enabled": true,
       "reentrant": true,
       "notes": "[AGT-Neon 2026-12-15] Built via scripts/build_crysirror_ios.sh (unity-player disabled, wgpu Metal + cpal CoreAudio, Shinki ABI v3)."
+    },
+    {
+      "id": "leaf",
+      "framework_name": "leaf",
+      "display_name": "Leaf / Aquaplus (WA2)",
+      "abi": "shinki_v3",
+      "render_mode": "cpu_rgba8",
+      "license": "MIT",
+      "repo": "https://github.com/Project-Shinkirou/shinki-leaf",
+      "branch": "main",
+      "commit": "c1d0e7d6f30debd62c34d585296de871b7fb918b",
+      "upstream_repo": "https://github.com/dorakyuraduang/whitealbum2-Android",
+      "upstream_commit": "e5b9dcd22123fdb51a5c3db24d76f81afbb3ce68",
+      "asset_name": "leaf-ios-arm64.tar.gz",
+      "enabled": true,
+      "reentrant": true,
+      "notes": "[AGT-Neon 2026-12-19] Zero-GPL MIT Leaf / WHITE ALBUM 2 native engine built via scripts/build_leaf_ios.sh (SDL2 CPU RGBA32 + CoreAudio + static FFmpeg from vcpkg cache, Shinki ABI v3)."
     }
   ]
 }

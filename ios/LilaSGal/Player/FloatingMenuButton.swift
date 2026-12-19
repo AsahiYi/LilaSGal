@@ -53,7 +53,8 @@ struct FloatingMenuPreferences: View {
 }
 
 /// Lightweight draggable floating control ball:
-/// - Single tap: cleanly reveals an inward circular ring / arc (dual concentric inward arcs in corners when 5–8 actions are enabled)
+/// - Single tap: cleanly reveals a single inward surrounding arc (adapts orb size so 5–6 actions stay in one
+///   cohesive quarter-circle ring around the center ball; dual concentric arcs only for 7+ actions in tight corners)
 ///   with zero `GlassEffectContainer` morph overhead and zero overlap.
 /// - Long press (~0.38s): opens the full in-game control menu sheet.
 /// - Drag: freely repositions with normalized coordinates across orientations.
@@ -81,7 +82,12 @@ struct FloatingMenuButton: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let centerOrbSize: CGFloat = 46
-    private let satelliteOrbSize: CGFloat = 46
+
+    private func satelliteOrbSize(for count: Int) -> CGFloat {
+        if count <= 4 { return 44 }
+        if count == 5 { return 40 }
+        return 38
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -102,11 +108,15 @@ struct FloatingMenuButton: View {
                         }
 
                     // Mounted ONLY while open (zero GPU cost while playing)
+                    let orbSize = satelliteOrbSize(for: quickActions.count)
+                    let iconSize: CGFloat = orbSize >= 44 ? 13.5 : (orbSize >= 40 ? 12.5 : 12.0)
+                    let labelSize: CGFloat = orbSize >= 44 ? 9.5 : (orbSize >= 40 ? 8.5 : 8.0)
                     let positions = computeSatellitePositions(
                         ballX: ballX,
                         ballY: ballY,
                         containerSize: geo.size,
-                        count: quickActions.count
+                        count: quickActions.count,
+                        orbSize: orbSize
                     )
                     ForEach(Array(quickActions.enumerated()), id: \.element.id) { index, action in
                         if index < positions.count {
@@ -116,16 +126,17 @@ struct FloatingMenuButton: View {
                                 closeQuickMenu()
                                 action.perform()
                             } label: {
-                                VStack(spacing: 2) {
+                                VStack(spacing: orbSize >= 44 ? 2 : 1.5) {
                                     Image(systemName: action.systemImage)
-                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .font(.system(size: iconSize, weight: .semibold))
                                     Text(action.title)
-                                        .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                                        .font(.system(size: labelSize, weight: .semibold, design: .rounded))
                                         .lineLimit(1)
-                                        .minimumScaleFactor(0.8)
+                                        .minimumScaleFactor(0.72)
+                                        .padding(.horizontal, 2)
                                 }
                                 .foregroundStyle(action.isDestructive ? Color(red: 1.0, green: 0.44, blue: 0.44) : .white)
-                                .frame(width: satelliteOrbSize, height: satelliteOrbSize)
+                                .frame(width: orbSize, height: orbSize)
                                 .lilasGlassCircle(
                                     tint: action.isDestructive
                                         ? Color.red.opacity(0.28)
@@ -216,22 +227,26 @@ struct FloatingMenuButton: View {
     /// Places `count` circular orbs strictly around the anchored ball `(ballX, ballY)`:
     /// - Screen center -> full 360° circle
     /// - Screen edge -> clean inward semicircular arc
-    /// - Screen corner -> clean inward quarter-circle arc (1 arc for <= 4 orbs, 2 concentric inward arcs for 5–8 orbs)
-    /// Every pair of adjacent orbs is guaranteed >= 10pt edge-to-edge separation and stays fully inside screen bounds.
+    /// - Screen corner -> clean single surrounding quarter-circle arc for <= 6 orbs (compact orbSize for 5–6 orbs);
+    ///   dual concentric inward arcs only when >= 7 orbs cannot fit on a single arc.
+    /// Every pair of adjacent orbs stays cleanly separated and fully inside screen bounds.
     private func computeSatellitePositions(
         ballX: CGFloat,
         ballY: CGFloat,
         containerSize: CGSize,
-        count: Int
+        count: Int,
+        orbSize: CGFloat
     ) -> [CGPoint] {
         guard count > 0 else { return [] }
 
-        let margin: CGFloat = satelliteOrbSize * 0.5 + 8
+        let edgePad: CGFloat = 6
+        let margin: CGFloat = orbSize * 0.5 + edgePad
         let minX = margin
         let maxX = max(minX, containerSize.width - margin)
         let minY = margin
         let maxY = max(minY, containerSize.height - margin)
-        let minChord: CGFloat = satelliteOrbSize + 10 // 56pt center-to-center => >= 10pt clean air gap
+        let minGap: CGFloat = count <= 4 ? 8 : (count == 5 ? 6.5 : 5.5)
+        let minChord: CGFloat = orbSize + minGap
 
         func validSector(at radius: CGFloat) -> (startDeg: Double, spanDeg: Double) {
             var ok = [Bool](repeating: false, count: 360)
@@ -283,10 +298,10 @@ struct FloatingMenuButton: View {
                     y: min(maxY, max(minY, ballY + radius * CGFloat(sin(mid))))
                 ))
             } else {
-                let padDeg = sector.spanDeg > 60 ? 2.0 : 0.0
+                let padDeg = sector.spanDeg > 60 ? 1.5 : 0.0
                 let usable = max(12.0, sector.spanDeg - padDeg * 2.0)
-                let preferredSpan = Double(n - 1) * 44.0
-                let chosenSpan = min(usable, max(preferredSpan, usable * 0.94))
+                let preferredSpan = Double(n - 1) * (n <= 4 ? 44.0 : 34.0)
+                let chosenSpan = min(usable, max(preferredSpan, usable * 0.96))
                 let centerDeg = sector.startDeg + sector.spanDeg * 0.5
                 let startDeg = centerDeg - chosenSpan * 0.5
                 let step = chosenSpan / Double(n - 1)
@@ -308,16 +323,19 @@ struct FloatingMenuButton: View {
             if spanDeg >= 359.0 {
                 return max(1, Int(floor(360.0 / max(1.0, stepDeg))))
             }
-            return max(1, Int(floor(max(0.0, spanDeg - 2.0) / max(1.0, stepDeg))) + 1)
+            let padTotal = spanDeg > 60 ? 3.0 : 0.0
+            return max(1, Int(floor(max(0.0, spanDeg - padTotal) / max(1.0, stepDeg))) + 1)
         }
 
-        // Try clean single ring / arc first
+        // Try clean single ring / arc first (fits 4, 5, and 6 orbs cleanly in one surrounding arc)
         let singleR: CGFloat = {
-            if count <= 4 { return 108 }
-            if count <= 6 { return 112 }
-            return 116
+            if count <= 4 { return 112 }
+            if count == 5 { return 122 }
+            if count == 6 { return 136 }
+            return 140
         }()
-        let probeR: CGFloat = min(singleR, min(containerSize.width, containerSize.height) * 0.34)
+        let maxRatio: CGFloat = count <= 4 ? 0.36 : (count == 5 ? 0.38 : 0.42)
+        let probeR: CGFloat = min(singleR, min(containerSize.width, containerSize.height) * maxRatio)
         let baseSector = validSector(at: 74)
 
         if baseSector.spanDeg >= 359.0 {
@@ -325,13 +343,14 @@ struct FloatingMenuButton: View {
             return placeArc(count: count, radius: fullR, sector: baseSector)
         }
 
-        // Single inward arc if all buttons fit cleanly with >= 10pt gap
+        // Single inward arc if all buttons fit cleanly without overlapping
         let singleSector = validSector(at: probeR)
         if maxFitCount(radius: probeR, spanDeg: singleSector.spanDeg) >= count {
-            // Shrink radius slightly when wide semicircle allows tighter ergonomic reach
+            // Shrink radius to the tightest ergonomic arc that preserves minChord separation
             let idealR: CGFloat = {
                 guard count > 1 else { return 76 }
-                let usableRad = max(0.35, (singleSector.spanDeg - 4.0) * .pi / 180.0)
+                let padTotal = singleSector.spanDeg > 60 ? 3.0 : 0.0
+                let usableRad = max(0.35, (singleSector.spanDeg - padTotal) * .pi / 180.0)
                 let stepRad = usableRad / Double(count - 1)
                 let needed = minChord / max(0.20, 2.0 * CGFloat(sin(stepRad * 0.5)))
                 return min(probeR, max(76.0, needed))
@@ -340,10 +359,9 @@ struct FloatingMenuButton: View {
             return placeArc(count: count, radius: idealR, sector: finalSector)
         }
 
-        // Dual concentric inward arcs (e.g. 5–8 orbs in a tight corner):
-        // Inner arc R1=78pt (2–3 orbs) + Outer arc R2=138pt (remaining orbs) => guaranteed >= 14pt radial & chord gap.
-        let r1: CGFloat = 78
-        let r2: CGFloat = min(144, max(r1 + satelliteOrbSize + 14, min(containerSize.width, containerSize.height) * 0.44))
+        // Dual concentric inward arcs fallback (only for 7+ orbs in a tight corner)
+        let r1: CGFloat = 76
+        let r2: CGFloat = min(142, max(r1 + orbSize + 12, min(containerSize.width, containerSize.height) * 0.44))
         let sec1 = validSector(at: r1)
         let sec2 = validSector(at: r2)
 

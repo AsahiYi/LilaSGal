@@ -148,7 +148,7 @@ fn engine_meta(id: &str) -> EngineMeta {
         "rscript" => EngineMeta { id: "rscript", name: "codeX RScript", mode: RenderMode::CpuRgba8, stage: 1 },
         "n-system" => EngineMeta { id: "n-system", name: "N-System", mode: RenderMode::CpuRgba8, stage: 1 },
         "mages" => EngineMeta { id: "mages", name: "MAGES. / 5pb.", mode: RenderMode::CpuRgba8, stage: 3 },
-        "leaf" => EngineMeta { id: "leaf", name: "Leaf / WA2", mode: RenderMode::CpuRgba8, stage: 3 },
+        "leaf" => EngineMeta { id: "leaf", name: "Leaf / WA2", mode: RenderMode::CpuRgba8, stage: 1 },
         "onscripter" => EngineMeta { id: "onscripter", name: "NScripter / ONScripter", mode: RenderMode::CpuRgba8, stage: 1 },
         "lucifen" => EngineMeta { id: "lucifen", name: "Lucifen", mode: RenderMode::CpuRgba8, stage: 3 },
         _ => EngineMeta { id: "unknown", name: "Unknown Engine", mode: RenderMode::Unknown, stage: 0 },

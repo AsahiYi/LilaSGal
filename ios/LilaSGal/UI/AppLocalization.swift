@@ -237,11 +237,38 @@ enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
         "关于第三方组件": "サードパーティコンポーネントについて",
         "AriaS 由独立开发者打造，内部集成了多项开放源代码或获合法授权的媒体解码、渲染运行环境与中文字体组件。我们尊重并遵循各上游项目与原作者的版权归属及对应许可协议。": "AriaS は独立開発されており、メディアデコード・描画ランタイム・フォント表示のためにオープンソースおよび正規許諾を受けたサードパーティ技術を利用しています。各プロジェクトおよび権利者のライセンスを尊重します。",
         "多引擎视觉小说运行环境": "マルチエンジン・ビジュアルノベル実行環境",
-        "提供 KiriKiri2、Artemis、Siglus / RealLive、BGI / Ethornell、FVP、SoftPAL、CMVS、NScripter / ONScripter 及 CrySirror 等跨平台运行兼容支持。": "KiriKiri2・Artemis・Siglus / RealLive・BGI / Ethornell・FVP・SoftPAL・CMVS・NScripter / ONScripter・CrySirror などの互換再生環境を提供します。",
+        "提供 KiriKiri2、Artemis、Siglus / RealLive、BGI / Ethornell、FVP、SoftPAL、CMVS、NScripter / ONScripter、Leaf 及 CrySirror 等跨平台运行兼容支持。": "KiriKiri2・Artemis・Siglus / RealLive・BGI / Ethornell・FVP・SoftPAL・CMVS・NScripter / ONScripter・Leaf・CrySirror などの互換再生環境を提供します。",
         "音视频与图像解码基础库": "音声・映像・画像デコードライブラリ",
         "采用业界通用的开源多媒体与压缩解码组件（包括 OpenAL Soft、Ogg / Vorbis / Opus、libpng、libjpeg-turbo、zlib、FreeType 等）提供本地音频与素材渲染支持。": "OpenAL Soft・Ogg / Vorbis / Opus・libpng・libjpeg-turbo・zlib・FreeType 等の標準的なオープンソースライブラリを使用しています。",
         "内置回退字体 · Noto Sans CJK": "内蔵フォールバックフォント・Noto Sans CJK",
         "用于未指定自定义字体时的清晰中日文显示，遵循 SIL Open Font License 1.1。": "カスタムフォント未指定時の日本語・中国語表示に使用しています（SIL Open Font License 1.1）。",
+
+        // Metal upscale / sharpening
+        "画质增强": "画質・超解像",
+        "原生": "標準",
+        "清透锐化": "CAS 鮮明化",
+        "硬件超分": "MetalFX 超解像",
+        "Catmull-Rom 视网膜缩放，忠实还原原画。": "Catmull-Rom スケーリングで原画の質感を忠実に再現します。",
+        "FidelityFX CAS 自适应锐化，文字立绘更清晰且无白边。": "FidelityFX CAS 鮮明化で文字や立ち絵をくっきり表示（輪郭のにじみを抑制）。",
+        "Apple MetalFX GPU 空间超分，低分画面放大更顺滑（不支持时自动回退锐化）。": "Apple MetalFX 空間超解像で低解像度作品を滑らかに拡大（非対応時は CAS へ自動切替）。",
+
+        // Floating quick orb labels
+        "右键": "右クリック",
+        "适应": "フィット",
+        "铺满": "全画面",
+        "菜单": "メニュー",
+        "退出": "終了",
+        "快存": "Qセーブ",
+        "快读": "Qロード",
+        "自动": "オート",
+        "快进": "スキップ",
+        "存档": "セーブ",
+        "读档": "ロード",
+        "历史": "履歴",
+        "系统": "システム",
+        "隐藏": "非表示",
+        "空格": "スペース",
+        "输入": "入力",
         ]
         #if !APP_STORE
         // Support & Sponsor (#if !APP_STORE)
@@ -444,11 +471,38 @@ enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
         "关于第三方组件": "About Third-Party Components",
         "AriaS 由独立开发者打造，内部集成了多项开放源代码或获合法授权的媒体解码、渲染运行环境与中文字体组件。我们尊重并遵循各上游项目与原作者的版权归属及对应许可协议。": "AriaS is independently developed and integrates open-source and duly authorized runtime, media decoding, and typography components in accordance with their respective copyright notices and licenses.",
         "多引擎视觉小说运行环境": "Multi-Engine Visual Novel Runtimes",
-        "提供 KiriKiri2、Artemis、Siglus / RealLive、BGI / Ethornell、FVP、SoftPAL、CMVS、NScripter / ONScripter 及 CrySirror 等跨平台运行兼容支持。": "Provides local compatibility runtimes for KiriKiri2, Artemis, Siglus / RealLive, BGI / Ethornell, FVP, SoftPAL, CMVS, NScripter / ONScripter, and CrySirror.",
+        "提供 KiriKiri2、Artemis、Siglus / RealLive、BGI / Ethornell、FVP、SoftPAL、CMVS、NScripter / ONScripter、Leaf 及 CrySirror 等跨平台运行兼容支持。": "Provides local compatibility runtimes for KiriKiri2, Artemis, Siglus / RealLive, BGI / Ethornell, FVP, SoftPAL, CMVS, NScripter / ONScripter, Leaf, and CrySirror.",
         "音视频与图像解码基础库": "Audio, Video & Image Decoding Libraries",
         "采用业界通用的开源多媒体与压缩解码组件（包括 OpenAL Soft、Ogg / Vorbis / Opus、libpng、libjpeg-turbo、zlib、FreeType 等）提供本地音频与素材渲染支持。": "Built upon widely adopted open-source media and compression libraries including OpenAL Soft, Ogg / Vorbis / Opus, libpng, libjpeg-turbo, zlib, and FreeType.",
         "内置回退字体 · Noto Sans CJK": "Embedded Fallback Font · Noto Sans CJK",
         "用于未指定自定义字体时的清晰中日文显示，遵循 SIL Open Font License 1.1。": "Provides crisp CJK typography when no custom font is configured, licensed under the SIL Open Font License 1.1.",
+
+        // Metal upscale / sharpening
+        "画质增强": "Image Enhancement",
+        "原生": "Native",
+        "清透锐化": "CAS Sharp",
+        "硬件超分": "MetalFX",
+        "Catmull-Rom 视网膜缩放，忠实还原原画。": "Catmull-Rom Retina scaling faithful to original artwork.",
+        "FidelityFX CAS 自适应锐化，文字立绘更清晰且无白边。": "FidelityFX CAS adaptive sharpening for crisp text and sprites without ringing.",
+        "Apple MetalFX GPU 空间超分，低分画面放大更顺滑（不支持时自动回退锐化）。": "Apple MetalFX GPU spatial upscaling for smoother low-res art (falls back to CAS when unsupported).",
+
+        // Floating quick orb labels
+        "右键": "Right",
+        "适应": "Fit",
+        "铺满": "Fill",
+        "菜单": "Menu",
+        "退出": "Exit",
+        "快存": "QSave",
+        "快读": "QLoad",
+        "自动": "Auto",
+        "快进": "Skip",
+        "存档": "Save",
+        "读档": "Load",
+        "历史": "Log",
+        "系统": "Sys",
+        "隐藏": "Hide",
+        "空格": "Space",
+        "输入": "Text",
         ]
         #if !APP_STORE
         // Support & Sponsor (#if !APP_STORE)

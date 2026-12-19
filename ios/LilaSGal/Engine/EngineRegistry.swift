@@ -87,6 +87,13 @@ enum EngineRegistry {
             displayName: "AriaS 2D 多引擎核心",
             licenseSummary: "商业授权许可 (Author Granted)"
         ),
+        KnownEngine(
+            engineId: "leaf",
+            frameworkName: "AriaSLeaf",
+            legacyFrameworkName: "leaf",
+            displayName: "Leaf / Aquaplus (WA2)",
+            licenseSummary: "MIT"
+        ),
     ]
 
     static func frameworkBinaryURL(named frameworkName: String, fallback legacyName: String? = nil) -> URL? {
@@ -137,6 +144,8 @@ enum EngineRegistry {
             return "AriaSSoftPAL"
         case "onscripter", "ons":
             return "AriaSONS"
+        case "leaf":
+            return "AriaSLeaf"
         case "crysirror", "renpy", "catsystem2", "qlie", "advhd", "willplus",
              "system4", "system-nnn", "adv32", "circus", "livemaker", "majiro",
              "musica", "n2system", "malie", "exhibit", "rgss", "rpg2k", "wolf",
