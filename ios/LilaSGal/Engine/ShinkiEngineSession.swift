@@ -114,8 +114,11 @@ private enum ShinkiCoreLoader {
         default:
             ShinkiCoreLoader.logger.info("[\(prefix, privacy: .public)] \(msg, privacy: .public)")
             let isImportant = msg.contains("SHINKI_EMU_") || msg.contains("KRKR_")
-            let isAutoPathNoise = msg.contains("Rebuilding Auto Path Table") || msg.contains("file(s) activated.")
-            if isAutoPathNoise && !isImportant {
+            let isShaderOrPathNoise = prefix.hasPrefix("naga")
+                || prefix.hasPrefix("wgpu")
+                || msg.contains("Rebuilding Auto Path Table")
+                || msg.contains("file(s) activated.")
+            if isShaderOrPathNoise && !isImportant {
                 return
             }
             var shouldRecord = isImportant
@@ -157,26 +160,7 @@ private enum ShinkiCoreLoader {
         return String(decoding: buf, as: UTF8.self)
     }
 
-    /// [DSH-PATCH-25 20261208 · DSH/苏苏]
-    /// teardown 失败后 native 的 `runtime_poisoned` 会被永久置位，之后 open() 恒返回
-    /// KRKR_PREVIOUS_TEARDOWN_FAILED（status=3），只能重启 App 才能再开游戏。
-    /// 该标志是 framework 内的 static，Swift 无法直接清零 —— 卸载 framework，让下一次
-    /// dlopen 重新初始化静态区，等价一次「软重启」。只在失败路径调用，正常路径零代价。
-    /// [Muse 2026-12-13] 更正上段后半（原文保留对照）：实测 dlclose 从不真正卸载含
-    /// ObjC 类的 framework（krkr2 内有 cocos2d 等 ObjC 类），静态区不会重置、
-    /// runtime_poisoned 不会因 evict 清零；evict 实际只释放宿主侧句柄与引用，
-    /// 下一次 dlopen 拿到的是同一镜像。重进可靠性来自引擎侧 teardown 修复
-    /// （#75/#76），不是靠卸载重载。见 LilaSGalmemory.md §15.11。
-    static func evictAll() {
-        lock.lock(); defer { lock.unlock() }
-        guard !loaded.isEmpty else { return }
-        for (name, core) in loaded {
-            evictLocked(name: name, core: core)
-        }
-        loaded.removeAll()
-    }
-
-    // [Muse 2026-12-11] 新增：按名释放一个引用，归零才真正 evict；原因：stop() 原先无条件 evictAll 会 dlclose 别的会话仍在用的 framework。
+    // [Muse 2026-12-11] 按名释放一个引用，归零才真正 evict。
     static func release(frameworkName: String) {
         lock.lock(); defer { lock.unlock() }
         guard let core = loaded[frameworkName] else { return }
@@ -185,9 +169,6 @@ private enum ShinkiCoreLoader {
             LaunchDiagnostics.log("[Muse] release resident core: \(frameworkName) refCount=\(core.refCount) (still in use)")
             return
         }
-        // [DSH-PATCH-25d 20261209] experiment switch: LILAS_NO_EVICT=1 keeps the resident core
-        // mapped so the next session reuses the still-initialized engine (no re-init at all).
-        // [Muse 2026-12-11] NO_EVICT 检查从 stop() 移到这里；原因：release 是唯一的归零 evict 点，出口必须收敛到此处，否则旁路会绕过开关。
         if ProcessInfo.processInfo.environment["LILAS_NO_EVICT"] == "1" {
             LaunchDiagnostics.log("[DSH-PATCH-25d] keep resident core (LILAS_NO_EVICT=1)")
             return
@@ -196,16 +177,7 @@ private enum ShinkiCoreLoader {
         loaded.removeValue(forKey: frameworkName)
     }
 
-    // [Muse 2026-12-11] 新增：按名强制 evict 单个 framework（仅显式调用，调用方保证无会话在用）；原因：任务要求 loader 提供按名 evict 的方法，与 evictAll 对应。
-    static func evict(frameworkName: String) {
-        lock.lock(); defer { lock.unlock() }
-        guard let core = loaded[frameworkName] else { return }
-        evictLocked(name: frameworkName, core: core)
-        loaded.removeValue(forKey: frameworkName)
-    }
-
-    /// 调用方必须已持有 lock；先 destroy moduleOwner 再 dlclose（ABI 约定：destroy 仅在会话关闭且回调结束后调用，
-    /// 而走到这里时 close 已在 stop() 的 engineQueue 块里先完成，引用计数也已归零）。
+    /// 调用方必须已持有 lock；先 destroy moduleOwner 再 dlclose。
     private static func evictLocked(name: String, core: LoadedShinkiCore) {
         if let owner = core.moduleOwner, let ownerApi = core.moduleOwnerApi {
             var err = ShinkiEmuError()
@@ -398,21 +370,17 @@ private enum ShinkiCoreLoader {
 }
 
 func formatShinkiError(_ err: ShinkiEmuError, status: ShinkiEmuStatus) -> String {
-    let codeStr: String = withUnsafeBytes(of: err.code) { raw in
-        let count = min(Int(err.code_len), raw.count)
-        guard count > 0, let base = raw.baseAddress else { return "" }
-        let bytes = UnsafeBufferPointer(start: base.assumingMemoryBound(to: UInt8.self), count: count)
-        return String(decoding: bytes, as: UTF8.self)
+    func decodeInline<T>(_ tuple: T, len: UInt32) -> String {
+        withUnsafeBytes(of: tuple) { raw in
+            let count = min(Int(len), raw.count)
+            guard count > 0, let base = raw.baseAddress else { return "" }
+            let bytes = UnsafeBufferPointer(start: base.assumingMemoryBound(to: UInt8.self), count: count)
+            return String(decoding: bytes, as: UTF8.self)
+        }
     }
-    let msgStr: String = withUnsafeBytes(of: err.message) { raw in
-        let count = min(Int(err.message_len), raw.count)
-        guard count > 0, let base = raw.baseAddress else { return "" }
-        let bytes = UnsafeBufferPointer(start: base.assumingMemoryBound(to: UInt8.self), count: count)
-        return String(decoding: bytes, as: UTF8.self)
-    }
-    if !msgStr.isEmpty && !codeStr.isEmpty {
-        return "[\(codeStr)] \(msgStr)"
-    }
+    let codeStr = decodeInline(err.code, len: err.code_len)
+    let msgStr = decodeInline(err.message, len: err.message_len)
+    if !msgStr.isEmpty && !codeStr.isEmpty { return "[\(codeStr)] \(msgStr)" }
     if !msgStr.isEmpty { return msgStr }
     if !codeStr.isEmpty { return codeStr }
     return "status=\(status)"
@@ -651,7 +619,10 @@ final class ShinkiEngineSession: ObservableObject {
     )
     private var callbackBox: SessionCallbackBox?
     private var retainedBoxPtr: UnsafeMutableRawPointer?
+    private var retainedBoxEpoch: UInt64 = 0
     private var isClosing: Bool = false
+    private var closeInFlight: Bool = false
+    private var pendingCloseHandlers: [() -> Void] = []
     private var uploadedFrameCount: UInt64 = 0
     private var hasLoggedNonBlackFrame: Bool = false
     private var inputErrorLogCount: Int = 0
@@ -692,7 +663,7 @@ final class ShinkiEngineSession: ObservableObject {
         )
 
         DispatchQueue.main.async {
-            self.phase = .loading("正在启动 \(frameworkName) 引擎…")
+            self.phase = .loading(gameTitle)
         }
 
         let box = SessionCallbackBox()
@@ -714,14 +685,14 @@ final class ShinkiEngineSession: ObservableObject {
         }
 
         stateLock.lock()
-        // [Muse 2026-12-11] 原文：ShinkiEngineSession.nextEpochCounter += 1 / let epoch = ShinkiEngineSession.nextEpochCounter；原因：实例锁保护不了跨会话的静态计数器，改走静态锁分配。
-        // ShinkiEngineSession.nextEpochCounter += 1
-        // let epoch = ShinkiEngineSession.nextEpochCounter
         let epoch = ShinkiEngineSession.nextEpoch()
         self.sessionEpoch = epoch
-        // [Muse 2026-12-11] 新增：登记本代 boot 在途；原因：stop 的释放决策和 stale 判断都要它。注意：这里不碰 loadedFrameworkName，上一代 boot 线程可能还没走完取消路径，引用所有权由它和 stop 的 engineQueue 块按 epoch 交接。
         self.bootEpoch = epoch
         self.isClosing = false
+        self.closeInFlight = false
+        let orphanedCloseHandlers = self.pendingCloseHandlers
+        self.pendingCloseHandlers.removeAll()
+        let orphanedBoxPtr = self.retainedBoxPtr
         self.uploadedFrameCount = 0
         self.hasLoggedNonBlackFrame = false
         self.inputErrorLogCount = 0
@@ -729,14 +700,25 @@ final class ShinkiEngineSession: ObservableObject {
         self.callbackBox = box
         let rawCtx = Unmanaged.passRetained(box).toOpaque()
         self.retainedBoxPtr = rawCtx
-        self.currentWindowState = ShinkiEmuWindowState(
+        self.retainedBoxEpoch = epoch
+        let initialWindowSnapshot = ShinkiEmuWindowState(
             drawable_width: initialWidth,
             drawable_height: initialHeight,
             scale_factor: scale,
             focused: 1,
             suspended: 0
         )
+        self.currentWindowState = initialWindowSnapshot
         stateLock.unlock()
+
+        if let orphanedBoxPtr {
+            Unmanaged<SessionCallbackBox>.fromOpaque(orphanedBoxPtr).release()
+        }
+        if !orphanedCloseHandlers.isEmpty {
+            DispatchQueue.main.async {
+                for cb in orphanedCloseHandlers { cb() }
+            }
+        }
 
         // Run core loading & open() on a dedicated 8 MB stack thread rather than GCD's 512 KB stack.
         let bootThread = Thread { [weak self] in
@@ -762,7 +744,7 @@ final class ShinkiEngineSession: ObservableObject {
                 self.stateLock.unlock()
                 if bootStaleBeforeOpen {
                     ShinkiCoreLoader.release(frameworkName: frameworkName)
-                    self.releaseRetainedBoxIfUnopened()
+                    self.releaseRetainedBoxIfUnopened(forEpoch: epoch)
                     self.stateLock.lock()
                     if self.bootEpoch == epoch { self.bootEpoch = nil }
                     self.stateLock.unlock()
@@ -773,12 +755,12 @@ final class ShinkiEngineSession: ObservableObject {
                     throw NSError(domain: "LilaSGal.Engine", code: -102, userInfo: [NSLocalizedDescriptionKey: "引擎未实现 open 接口"])
                 }
 
-                // Match user encoding & font ONLY against fields explicitly declared by CoreApi.describe().
-                // [Codex 2026-12-14] 原 let matchedConfigPairs。仅 CMVS 且声明该字段才追加。
+                // Match user encoding, resource_language & font ONLY against fields declared by CoreApi.describe().
                 var matchedConfigPairs = self.buildMatchedConfigPairs(
                     schema: loadedCore.configFields,
                     encoding: encoding,
-                    customFontPath: customFontPath
+                    customFontPath: customFontPath,
+                    gameRootURL: gameRootURL
                 )
                 if frameworkName == "LilaCMVS", let gameID,
                    loadedCore.configFields.contains(where: { $0.id == "game_uuid" && $0.valueKind == UInt32(ShinkiEmuVALUE_STRING) }) {
@@ -830,8 +812,7 @@ final class ShinkiEngineSession: ObservableObject {
                 if status != ShinkiEmuOK || openResult.session == nil {
                     let msg = formatShinkiError(err, status: status)
                     LaunchDiagnostics.log("open() FAILED status=\(status) msg=\(msg)")
-                    self.releaseRetainedBoxIfUnopened()
-                    // [Muse 2026-12-11] 新增：open 失败时本线程释放 load 取得的引用并清 boot 标记；原因：没有会话接手这个引用，不释放就永远占着计数，framework 再也 evict 不掉。
+                    self.releaseRetainedBoxIfUnopened(forEpoch: epoch)
                     self.stateLock.lock()
                     let ownedName = self.loadedFrameworkName
                     self.loadedFrameworkName = nil
@@ -839,7 +820,6 @@ final class ShinkiEngineSession: ObservableObject {
                     self.stateLock.unlock()
                     if let ownedName { ShinkiCoreLoader.release(frameworkName: ownedName) }
                     DispatchQueue.main.async {
-                        // [Muse 2026-12-11] 新增：epoch 校验；原因：旧 boot 线程的失败回调不能把新一代会话的 phase 置 .failed。
                         self.stateLock.lock()
                         let stale = (self.sessionEpoch != epoch)
                         self.stateLock.unlock()
@@ -856,10 +836,9 @@ final class ShinkiEngineSession: ObservableObject {
                 LaunchDiagnostics.log("open() OK raster=\(openResult.surface.raster.width)x\(openResult.surface.raster.height) stride=\(openResult.surface.stride) fmt=\(openResult.surface.pixel_format)")
 
                 self.stateLock.lock()
-                // [Muse 2026-12-11] 原文：let cancelledDuringOpen = self.isClosing || box.isCancelled；原因：还要拦住过期代（stop 后又 start 了一代新的），否则 stale boot 会把刚 open 的会话安到新会话身上。
-                // let cancelledDuringOpen = self.isClosing || box.isCancelled
                 let cancelledDuringOpen = self.isClosing || box.isCancelled || self.sessionEpoch != epoch
                 var ownedName: String? = nil
+                var latestWinStateAfterOpen: ShinkiEmuWindowState? = nil
                 if !cancelledDuringOpen {
                     self.api = loadedApi
                     self.sessionHandle = openResult.session
@@ -868,8 +847,15 @@ final class ShinkiEngineSession: ObservableObject {
                         output_epoch: openResult.output_epoch,
                         generation: 0
                     )
+                    let curWin = self.currentWindowState
+                    if curWin.drawable_width != initialWindowSnapshot.drawable_width
+                        || curWin.drawable_height != initialWindowSnapshot.drawable_height
+                        || curWin.scale_factor != initialWindowSnapshot.scale_factor
+                        || curWin.focused != initialWindowSnapshot.focused
+                        || curWin.suspended != initialWindowSnapshot.suspended {
+                        latestWinStateAfterOpen = curWin
+                    }
                 } else {
-                    // [Muse 2026-12-11] 新增：在 boot 标记仍为本代时就把引用所有权拿过来；原因：stop 的 engineQueue 块看到本代 boot 在途会跳过释放，所以 dlclose 不可能与下面本线程的 cancel/close 交错；若晚拿，stop 块可能先 dlclose。
                     ownedName = self.loadedFrameworkName
                     self.loadedFrameworkName = nil
                 }
@@ -880,10 +866,16 @@ final class ShinkiEngineSession: ObservableObject {
                     loadedApi.pointee.cancel?(openResult.session)
                     var closeErr = ShinkiEmuError()
                     _ = loadedApi.pointee.close?(openResult.session, &closeErr)
-                    // [Muse 2026-12-11] 新增：释放上面拿过来的引用；原因：会话刚 open 即关，没有别的接手方。
                     if let ownedName { ShinkiCoreLoader.release(frameworkName: ownedName) }
-                    self.releaseRetainedBoxIfUnopened()
+                    self.releaseRetainedBoxIfUnopened(forEpoch: epoch)
                     return
+                }
+
+                if let syncedWin = latestWinStateAfterOpen {
+                    self.sendInputEvent { ev in
+                        ev.kind = UInt32(ShinkiEmuINPUT_WINDOW)
+                        ev.window = syncedWin
+                    }
                 }
 
                 let initialRaster = CGSize(
@@ -903,7 +895,7 @@ final class ShinkiEngineSession: ObservableObject {
                 }
             } catch {
                 LaunchDiagnostics.log("Boot exception: \(error.localizedDescription)")
-                self.releaseRetainedBoxIfUnopened()
+                self.releaseRetainedBoxIfUnopened(forEpoch: epoch)
                 // [Muse 2026-12-11] 新增：load 成功后才抛错（如 open 接口缺失）时释放引用并清 boot 标记；原因：同 open 失败路径，不释放就永远占着计数。
                 self.stateLock.lock()
                 let ownedName = self.loadedFrameworkName
@@ -931,7 +923,7 @@ final class ShinkiEngineSession: ObservableObject {
     /// and upload it into the Metal GPU texture, releasing the lease immediately afterward.
     @discardableResult
     func pollAndUploadFrame(into renderer: MetalFrameRenderer) -> FramePollOutcome {
-        guard apiCallLock.try() else { return .unchanged }
+        guard apiCallLock.try() else { return .pending }
         defer { apiCallLock.unlock() }
 
         stateLock.lock()
@@ -1039,7 +1031,7 @@ final class ShinkiEngineSession: ObservableObject {
         needNonBlackProbe = !self.hasLoggedNonBlackFrame
         stateLock.unlock()
         let isScheduledSample = (frameIndex <= 10 || frameIndex == 30 || frameIndex == 60)
-        if isScheduledSample || needNonBlackProbe {
+        if LaunchDiagnostics.isEnabled && (isScheduledSample || needNonBlackProbe) {
             let stats = Self.sampleFramePixels(
                 pixels: pixelPtr,
                 width: width,
@@ -1237,6 +1229,11 @@ final class ShinkiEngineSession: ObservableObject {
     func stop(onClosed: (() -> Void)? = nil) {
         stateLock.lock()
         if isClosing {
+            if closeInFlight {
+                if let onClosed { pendingCloseHandlers.append(onClosed) }
+                stateLock.unlock()
+                return
+            }
             stateLock.unlock()
             if let onClosed {
                 DispatchQueue.main.async { onClosed() }
@@ -1244,15 +1241,19 @@ final class ShinkiEngineSession: ObservableObject {
             return
         }
         isClosing = true
+        closeInFlight = true
+        if let onClosed {
+            pendingCloseHandlers.append(onClosed)
+        }
         let api = self.api
         let handle = self.sessionHandle
         let box = self.callbackBox
         let rawPtr = self.retainedBoxPtr
-        // [Muse 2026-12-11] 新增：记下本次 stop 属于哪一代；原因：收尾改 phase 时只改属于本次 stop 的那一代，不把 stop 后又 start 的新会话置 .finished。
         let stopEpoch = self.sessionEpoch
         self.sessionHandle = nil
         self.api = nil
         self.retainedBoxPtr = nil
+        self.retainedBoxEpoch = 0
         stateLock.unlock()
 
         box?.markCancelled()
@@ -1273,34 +1274,22 @@ final class ShinkiEngineSession: ObservableObject {
                     LaunchDiagnostics.log("close() FAILED status=\(closeStatus) msg=\(closeMsg)")
                 }
             }
-            // [DSH-PATCH-25b 20261208] 每次 stop 都卸载常驻 core（无论有没有 session、close 成功与否）。
-            // 实测「退出 → 再进」：上一局的 TJS 对象（menus.tjs / mainwindow.tjs 的 finalize）会在
-            // 新一局启动时访问已释放的全局 → "Accessing to nullptr object" → startup.tjs 抛错
-            // → open() 返回 KRKR_NATIVE_EXCEPTION(status=7)；随后 framework 内 runtime_poisoned 被置位，
-            // 再开就是 status=3。只卸载 close 失败的 core 不够（本例 close 是 OK 的），
-            // 且 open 直接失败时没有 session 可 close —— 所以放在 if 之外，无条件执行。
-            // 代价约百毫秒，换来每局都是干净 dlopen。
-            // [Muse 2026-12-13] 更正末句（原文保留对照）：dlclose 卸不掉含 ObjC 类的
-            // framework，「每局干净 dlopen」不成立，静态状态跨局残留；现在 stop 只
-            // 定向释放本会话引用（见下），重进靠引擎 teardown 修复（#75/#76）。
-            // [DSH-PATCH-25d 20261209] experiment switch: LILAS_NO_EVICT=1 keeps the resident core
-            // mapped so the next session reuses the still-initialized engine (no re-init at all).
-            // [Muse 2026-12-11] 原文：let dshNoEvict = ... / if dshNoEvict { log keep } else { ShinkiCoreLoader.evictAll() }；原因：无条件 evictAll 会 dlclose 别的会话仍在用的 framework；改为只释放本会话的引用，归零才 evict，LILAS_NO_EVICT=1 的出口收进 release() 里。
-            // let dshNoEvict = ProcessInfo.processInfo.environment["LILAS_NO_EVICT"] == "1"
-            // if dshNoEvict {
-            //     LaunchDiagnostics.log("[DSH-PATCH-25d] keep resident core (LILAS_NO_EVICT=1)")
-            // } else {
-            //     ShinkiCoreLoader.evictAll()
-            // }
-            // [Muse 2026-12-11] 新增：定向释放本会话的 framework 引用；只有本代 boot 已不在途（或已是新一代）才由这里释放——本代 boot 还在跑时它会在取消路径自己释放，二者恰好一次；self 已释放时无法确认归属，宁可漏放一个引用（framework 常驻）也不冒险 dlclose。
             var frameworkToRelease: String? = nil
+            var callbacksToRun: [() -> Void] = []
             if let self {
                 self.stateLock.lock()
                 if self.bootEpoch != stopEpoch, let owned = self.loadedFrameworkName {
                     self.loadedFrameworkName = nil
                     frameworkToRelease = owned
                 }
+                if self.sessionEpoch == stopEpoch {
+                    self.closeInFlight = false
+                    callbacksToRun = self.pendingCloseHandlers
+                    self.pendingCloseHandlers.removeAll()
+                }
                 self.stateLock.unlock()
+            } else if let onClosed {
+                callbacksToRun = [onClosed]
             }
             if let frameworkToRelease {
                 ShinkiCoreLoader.release(frameworkName: frameworkToRelease)
@@ -1309,9 +1298,8 @@ final class ShinkiEngineSession: ObservableObject {
                 Unmanaged<SessionCallbackBox>.fromOpaque(rawPtr).release()
             }
             DispatchQueue.main.async {
-                onClosed?()
+                for cb in callbacksToRun { cb() }
                 guard let self else { return }
-                // [Muse 2026-12-11] 新增：epoch 校验；原因：只改属于本次 stop 的那一代的 phase，不把 stop 后又 start 的新会话置 .finished。
                 self.stateLock.lock()
                 let stale = (self.sessionEpoch != stopEpoch)
                 self.stateLock.unlock()
@@ -1328,7 +1316,8 @@ final class ShinkiEngineSession: ObservableObject {
     private func buildMatchedConfigPairs(
         schema: [DeclaredConfigField],
         encoding: TextEncodingOption,
-        customFontPath: String?
+        customFontPath: String?,
+        gameRootURL: URL
     ) -> [(id: String, kind: UInt32, value: String)] {
         guard !schema.isEmpty else { return [] }
         var pairs: [(String, UInt32, String)] = []
@@ -1345,7 +1334,14 @@ final class ShinkiEngineSession: ObservableObject {
 
         for field in schema {
             let lowerId = field.id.lowercased()
-            if (lowerId.contains("nls") || lowerId.contains("encoding") || lowerId.contains("charset") || lowerId.contains("codepage")),
+            if lowerId == "resource_language", field.valueKind == UInt32(ShinkiEmuVALUE_ENUM) {
+                let wantsChs = (encoding == .gbk || encoding == .big5 || encoding == .auto)
+                    && Self.hasSiglusChinesePack(in: gameRootURL)
+                let desired = wantsChs ? "chs" : "original"
+                if let matched = field.choices.first(where: { $0.caseInsensitiveCompare(desired) == .orderedSame }) {
+                    pairs.append((field.id, UInt32(ShinkiEmuVALUE_ENUM), matched))
+                }
+            } else if (lowerId.contains("nls") || lowerId.contains("encoding") || lowerId.contains("charset") || lowerId.contains("codepage")),
                field.valueKind == UInt32(ShinkiEmuVALUE_ENUM) {
                 if let matchedChoice = field.choices.first(where: { choice in
                     encodingCandidates.contains(choice.lowercased())
@@ -1361,6 +1357,36 @@ final class ShinkiEngineSession: ObservableObject {
             }
         }
         return pairs
+    }
+
+    private static func hasSiglusChinesePack(in gameRootURL: URL) -> Bool {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(atPath: gameRootURL.path) else {
+            return false
+        }
+        let chsNames: Set<String> = [
+            "scene.chs", "scene.gbk", "scene_chs.pck", "scenechs.pck", "scenezh.pck", "scenecn.pck",
+            "gameexe.chs", "gameexe.gbk", "gameexe_chs.dat", "gameexechs.dat", "gameexezh.dat", "gameexecn.dat",
+        ]
+        var steamConfigName: String?
+        for entry in entries {
+            let lower = entry.lowercased()
+            if chsNames.contains(lower) {
+                return true
+            }
+            if lower == "steamconfig.ini" {
+                steamConfigName = entry
+            }
+        }
+        if let steamConfigName {
+            let iniURL = gameRootURL.appendingPathComponent(steamConfigName)
+            if let raw = try? Data(contentsOf: iniURL),
+               let text = String(data: raw.prefix(4096), encoding: .utf8)?.lowercased(),
+               text.contains("schinese") || text.contains("tchinese") {
+                return true
+            }
+        }
+        return false
     }
 
     private func withConfigEntries<R>(
@@ -1398,10 +1424,15 @@ final class ShinkiEngineSession: ObservableObject {
         }
     }
 
-    private func releaseRetainedBoxIfUnopened() {
+    private func releaseRetainedBoxIfUnopened(forEpoch epoch: UInt64) {
         stateLock.lock()
+        guard self.retainedBoxEpoch == epoch else {
+            stateLock.unlock()
+            return
+        }
         let rawPtr = self.retainedBoxPtr
         self.retainedBoxPtr = nil
+        self.retainedBoxEpoch = 0
         self.callbackBox = nil
         stateLock.unlock()
         if let rawPtr {
@@ -1434,12 +1465,10 @@ final class ShinkiEngineSession: ObservableObject {
             var err = ShinkiEmuError()
             let status: ShinkiEmuStatus
             if let physicalKey {
-                status = physicalKey.utf8CString.withUnsafeBufferPointer { buf in
-                    if let base = buf.baseAddress, buf.count > 1 {
-                        ev.physical_key = ShinkiEmuBytes(
-                            data: UnsafeRawPointer(base).assumingMemoryBound(to: UInt8.self),
-                            len: buf.count - 1
-                        )
+                let keyBytes = Array(physicalKey.utf8)
+                status = keyBytes.withUnsafeBufferPointer { buf in
+                    if let base = buf.baseAddress, !buf.isEmpty {
+                        ev.physical_key = ShinkiEmuBytes(data: base, len: buf.count)
                     }
                     return inputFn(handle, &ev, 1, &err)
                 }

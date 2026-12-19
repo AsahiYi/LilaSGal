@@ -269,7 +269,7 @@ struct AlbumHome: View {
         let target = store.games[(index + delta + count) % count]
         LilaSHaptics.selection()
         lastStep = delta > 0 ? -1 : 1
-        if let cached = CoverArtworkCache.shared.cached(for: target.id) { covers[target.id] = cached }
+        if let cached = CoverArtworkCache.shared.cached(for: target) { covers[target.id] = cached }
         selected = target.id
     }
 

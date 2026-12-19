@@ -1,0 +1,150 @@
+diff --git a/crates/rfvp/src/app.rs b/crates/rfvp/src/app.rs
+index 9abe81e..8dc6ea7 100644
+--- a/crates/rfvp/src/app.rs
++++ b/crates/rfvp/src/app.rs
+@@ -1006,16 +1006,22 @@ impl App {
+         // Save thumbnail: as in the original engine (SaveCreate(3) reads its render target back
+         // when called), the frame last shown, before the script's new state (a menu) is drawn.
+         let save_capture = gd_read(&self.game_data).save_manager.pending_save_capture();
+-        let save_frame = save_capture.map(|_| {
++        let save_frame = save_capture.and_then(|_| {
+             let mut encoder = self.resources.device.create_command_encoder(
+                 &wgpu::CommandEncoderDescriptor { label: Some("rfvp save capture") },
+             );
+             let readback = self
+                 .render_target
+                 .encode_readback_rgba8(&self.resources.device, &mut encoder, &mut self.save_readback);
++            let (rw, rh) = (readback.width, readback.height);
+             self.resources.queue.submit(Some(encoder.finish()));
+-            let rgba = readback.map_to_rgba8(&self.resources.device);
+-            (readback.width, readback.height, rgba)
++            match readback.try_map_to_rgba8(&self.resources.device) {
++                Ok(rgba) => Some((rw, rh, rgba)),
++                Err(err) => {
++                    log::warn!("save_capture readback failed: {err}");
++                    None
++                }
++            }
+         });
+ 
+         let dissolve_color: Option<glam::Vec4>;
+@@ -1032,10 +1038,15 @@ impl App {
+                 let readback = self
+                     .render_target
+                     .encode_readback_rgba8(&self.resources.device, &mut encoder, &mut self.save_readback);
++                let (rw, rh) = (readback.width, readback.height);
+                 self.resources.queue.submit(Some(encoder.finish()));
+-                let rgba = readback.map_to_rgba8(&self.resources.device);
+-                if let Some(frame) = image::RgbaImage::from_raw(readback.width, readback.height, rgba) {
+-                    self.prim_renderer.set_mask_snapshot(&gd.motion_manager, frame);
++                match readback.try_map_to_rgba8(&self.resources.device) {
++                    Ok(rgba) => {
++                        if let Some(frame) = image::RgbaImage::from_raw(rw, rh, rgba) {
++                            self.prim_renderer.set_mask_snapshot(&gd.motion_manager, frame);
++                        }
++                    }
++                    Err(err) => log::warn!("dissolve snapshot readback failed: {err}"),
+                 }
+             }
+ 
+diff --git a/crates/rfvp/src/app/embedded/session.rs b/crates/rfvp/src/app/embedded/session.rs
+index f09c7b8..700a731 100644
+--- a/crates/rfvp/src/app/embedded/session.rs
++++ b/crates/rfvp/src/app/embedded/session.rs
+@@ -75,7 +75,15 @@ impl NativeSession {
+             &subtitle_map, cancellation), platform, initially_suspended)
+     }
+ 
+-    /// Runs `open` and every later endpoint call on the private `rfvp-embedded` worker.
++fn panic_payload_text(payload: &(dyn std::any::Any + Send)) -> &str {
++    payload
++        .downcast_ref::<&str>()
++        .copied()
++        .or_else(|| payload.downcast_ref::<String>().map(|s| s.as_str()))
++        .unwrap_or("unknown panic")
++}
++
++/// Runs `open` and every later endpoint call on the private `rfvp-embedded` worker.
+     pub fn open_endpoint<E: Endpoint + 'static>(open: impl FnOnce(Arc<AtomicBool>) -> Result<E> + Send + 'static,
+         platform: Arc<dyn Platform>, initially_suspended: bool) -> Result<Self> {
+         let (commands, receiver) = mpsc::sync_channel(256);
+@@ -215,7 +223,10 @@ impl NativeSession {
+                 let error = match result {
+                     Ok(Ok(())) => None,
+                     Ok(Err(error)) => Some(format!("{error:#}")),
+-                    Err(_) => Some("RFVP_NATIVE_WORKER_PANICKED".into()),
++                    Err(payload) => Some(format!(
++                        "RFVP_NATIVE_WORKER_PANICKED: {}",
++                        Self::panic_payload_text(&*payload)
++                    )),
+                 };
+                 if let Some(error) = error {
+                     log::error!("{error}");
+@@ -253,7 +264,13 @@ impl NativeSession {
+                 let joined = worker.join();
+                 let message = match outcome {
+                     Ok(Err(message)) => message,
+-                    _ if joined.is_err() => "RFVP_NATIVE_STARTUP_PANICKED".into(),
++                    _ if joined.is_err() => {
++                        if let Some(Err(payload)) = joined.err().map(Err::<(), _>) {
++                            format!("RFVP_NATIVE_STARTUP_PANICKED: {}", Self::panic_payload_text(&*payload))
++                        } else {
++                            "RFVP_NATIVE_STARTUP_PANICKED".into()
++                        }
++                    }
+                     _ => snapshot.lock().error.clone().unwrap_or_else(|| "RFVP_NATIVE_STARTUP_FAILED".into()),
+                 };
+                 Err(anyhow::anyhow!(message))
+diff --git a/crates/rfvp/src/rendering/gpu_prim.rs b/crates/rfvp/src/rendering/gpu_prim.rs
+index b4fa791..67f88ca 100644
+--- a/crates/rfvp/src/rendering/gpu_prim.rs
++++ b/crates/rfvp/src/rendering/gpu_prim.rs
+@@ -481,14 +481,27 @@ impl GpuPrimRenderer {
+     fn texture_bind_group(&self, key: DrawTextureKey) -> &TextureBindGroup {
+         match key {
+             DrawTextureKey::White => self.white.bind_group(),
+-            DrawTextureKey::Mask => self.mask_texture.as_ref().expect("mask texture uploaded").texture.bind_group(),
+-            DrawTextureKey::PrevFrame => self.prev_frame.as_ref().expect("prev frame captured").bind_group(),
+-            DrawTextureKey::Graph(id) => self
+-                .graph_cache
+-                .get(&id)
+-                .expect("graph texture must be uploaded before use")
+-                .texture
+-                .bind_group(),
++            DrawTextureKey::Mask => match self.mask_texture.as_ref() {
++                Some(entry) => entry.texture.bind_group(),
++                None => {
++                    log::warn!("mask texture missing during draw; falling back to white");
++                    self.white.bind_group()
++                }
++            },
++            DrawTextureKey::PrevFrame => match self.prev_frame.as_ref() {
++                Some(prev) => prev.bind_group(),
++                None => {
++                    log::warn!("prev frame missing during draw; falling back to white");
++                    self.white.bind_group()
++                }
++            },
++            DrawTextureKey::Graph(id) => match self.graph_cache.get(&id) {
++                Some(entry) => entry.texture.bind_group(),
++                None => {
++                    log::warn!("graph texture {id} missing during draw; falling back to white");
++                    self.white.bind_group()
++                }
++            },
+         }
+     }
+ 
+diff --git a/crates/rfvp/src/rfvp_render/render_target.rs b/crates/rfvp/src/rfvp_render/render_target.rs
+index f538eb0..f8359e0 100644
+--- a/crates/rfvp/src/rfvp_render/render_target.rs
++++ b/crates/rfvp/src/rfvp_render/render_target.rs
+@@ -45,7 +45,7 @@ impl RenderTargetReadback {
+         self.map_generation = generation;
+         let pending = (generation << 2) | 1;
+         self.completion.store(pending, Ordering::Release);
+-        self.map_deadline = Some(Instant::now() + Duration::from_secs(5));
++        self.map_deadline = Some(Instant::now() + Duration::from_secs(30));
+         let completion = Arc::clone(&self.completion);
+         self.buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+             let done = (generation << 2) | if result.is_ok() { 2 } else { 3 };

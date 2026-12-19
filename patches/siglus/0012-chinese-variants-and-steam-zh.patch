@@ -1,0 +1,229 @@
+diff --git a/crates/siglus_scene_vm/src/resource.rs b/crates/siglus_scene_vm/src/resource.rs
+index a5d9153..6897f84 100644
+--- a/crates/siglus_scene_vm/src/resource.rs
++++ b/crates/siglus_scene_vm/src/resource.rs
+@@ -970,19 +970,152 @@ impl ResourceLanguage {
+     ) -> Result<siglus_assets::scene_pck::ScenePckDecodeOptions> {
+         match self {
+             Self::Original => load_scene_pck_decode_options(project_dir),
+-            // Never recover against another language pair or persist into its input tree.
+-            Self::Chs => siglus_assets::scene_pck::ScenePckDecodeOptions::from_project_dir(project_dir),
++            // Recover in-memory only against the selected CHS pair, never persisting key.toml.
++            Self::Chs => load_chs_scene_pck_decode_options(project_dir),
+         }
+     }
+ }
+ 
++const CHS_EXPLICIT_PAIRS: &[(&str, &str)] = &[
++    ("Scene.chs", "Gameexe.chs"),
++    ("Scene.gbk", "Gameexe.gbk"),
++    ("Scene_chs.pck", "Gameexe_chs.dat"),
++    ("SceneCHS.pck", "GameexeCHS.dat"),
++    ("SceneZH.pck", "GameexeZH.dat"),
++    ("SceneZH.pck", "GameexeZH.ini"),
++    ("SceneCN.pck", "GameexeCN.dat"),
++    ("SceneCN.pck", "GameexeCN.ini"),
++];
++
++pub(crate) fn steam_config_language_code(project_dir: &Path) -> Option<&'static str> {
++    let path = resolve_windows_case_insensitive_file(&project_dir.join("SteamConfig.ini")).ok()??;
++    let raw = std::fs::read(&path).ok()?;
++    let text = String::from_utf8_lossy(&raw).to_ascii_lowercase();
++    for line in text.lines() {
++        let trimmed = line.trim();
++        if trimmed.starts_with(';') || trimmed.starts_with('#') {
++            continue;
++        }
++        if let Some((k, v)) = trimmed.split_once('=')
++            && k.trim() == "language"
++        {
++            return match v.trim() {
++                "schinese" | "zh" | "chs" => Some("zh"),
++                "tchinese" | "zhtw" | "zh-tw" | "cht" => Some("zh-tw"),
++                "english" | "en" => Some("en"),
++                "german" | "de" => Some("de"),
++                "spanish" | "sp" | "es" => Some("sp"),
++                "japanese" | "ja" | "jp" => Some("ja"),
++                _ => None,
++            };
++        }
++    }
++    None
++}
++
+ fn chs_pair_paths(project_dir: &Path, append_dir: &str) -> Result<(PathBuf, PathBuf)> {
+     let base = base_in_append(project_dir, append_dir, "");
+-    let scene = resolve_windows_case_insensitive_file(&base.join("Scene.chs"))?
+-        .ok_or_else(|| anyhow::anyhow!("CHS resource pair requires Scene.chs in the active append"))?;
+-    let gameexe = resolve_windows_case_insensitive_file(&base.join("Gameexe.chs"))?
+-        .ok_or_else(|| anyhow::anyhow!("CHS resource pair requires Gameexe.chs in the active append"))?;
+-    Ok((scene, gameexe))
++    for (scene_name, gameexe_name) in CHS_EXPLICIT_PAIRS {
++        let scene = resolve_windows_case_insensitive_file(&base.join(scene_name))?;
++        let gameexe = resolve_windows_case_insensitive_file(&base.join(gameexe_name))?;
++        match (scene, gameexe) {
++            (Some(s), Some(g)) => return Ok((s, g)),
++            (Some(_), None) | (None, Some(_)) if *scene_name == "Scene.chs" || *scene_name == "Scene.gbk" => {
++                bail!("incomplete CHS resource pair ({scene_name} / {gameexe_name}) in active append");
++            }
++            _ => {}
++        }
++    }
++    if steam_config_language_code(project_dir) == Some("zh") {
++        let scene = resolve_windows_case_insensitive_file(&base.join("Scene.pck"))?;
++        let gameexe = resolve_windows_case_insensitive_file(&base.join("Gameexe.dat"))?
++            .or(resolve_windows_case_insensitive_file(&base.join("Gameexe.ini"))?);
++        if let (Some(s), Some(g)) = (scene, gameexe) {
++            return Ok((s, g));
++        }
++    }
++    bail!("CHS resource pair requires Scene.chs/Gameexe.chs or SceneZH.pck/GameexeZH.dat in the active append")
++}
++
++#[cfg(not(any(all(target_arch = "wasm32", target_os = "unknown"), target_os = "horizon")))]
++fn resolve_chs_pair_exe_key_in_memory(project_dir: &Path) -> Option<[u8; 16]> {
++    static CHS_KEY_CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, Option<[u8; 16]>>>> =
++        std::sync::OnceLock::new();
++    let cache_map = CHS_KEY_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
++    let key_dir = project_dir.canonicalize().unwrap_or_else(|_| project_dir.to_path_buf());
++    if let Ok(guard) = cache_map.lock()
++        && let Some(cached) = guard.get(&key_dir)
++    {
++        return *cached;
++    }
++    let configured = load_project_key_toml(project_dir)
++        .ok()
++        .flatten()
++        .and_then(|c| c.exe_key16)
++        .or_else(|| siglus_assets::key_toml::load_key16_from_project_dir(project_dir).ok().flatten());
++    let append = initial_select_ini_append(project_dir);
++    let Ok((scene_path, game_path)) = chs_pair_paths(project_dir, &append.dir) else {
++        return configured;
++    };
++    let is_steam_or_zh_pck = scene_path
++        .file_name()
++        .and_then(|n| n.to_str())
++        .is_some_and(|n| {
++            let l = n.to_ascii_lowercase();
++            l.contains("zh") || l.contains("cn") || l.ends_with(".pck")
++        });
++    let has_game_exe_binary = std::fs::read_dir(project_dir)
++        .ok()
++        .into_iter()
++        .flatten()
++        .flatten()
++        .any(|e| {
++            e.path()
++                .extension()
++                .and_then(|x| x.to_str())
++                .is_some_and(|x| x.eq_ignore_ascii_case("exe"))
++        });
++    if !is_steam_or_zh_pck && !has_game_exe_binary && configured.is_none() {
++        return None;
++    }
++    let Ok(game) = std::fs::read(&game_path) else {
++        return configured;
++    };
++    let Ok(scene) = std::fs::read(&scene_path) else {
++        return configured;
++    };
++    if !matches!(siglus_key_recovery::resources_require_exe_key(&game, &scene), Ok(true)) {
++        return configured;
++    }
++    if let Some(k) = configured
++        && matches!(
++            siglus_key_recovery::check_key(&game, &scene, &k),
++            Ok(siglus_key_recovery::KeyStatus::Accepted | siglus_key_recovery::KeyStatus::Unverifiable)
++        )
++    {
++        return Some(k);
++    }
++    if !matches!(siglus_key_recovery::scene_pack_is_compressed(&scene), Ok(true)) {
++        return configured;
++    }
++    let resolved = siglus_key_recovery::recover_key_from_resources(&game, &scene).ok().or(configured);
++    if let Ok(mut guard) = cache_map.lock() {
++        guard.insert(key_dir, resolved);
++    }
++    resolved
++}
++
++fn load_chs_scene_pck_decode_options(
++    project_dir: &Path,
++) -> Result<siglus_assets::scene_pck::ScenePckDecodeOptions> {
++    let mut opt = siglus_assets::scene_pck::ScenePckDecodeOptions::from_project_dir(project_dir)?;
++    #[cfg(not(any(all(target_arch = "wasm32", target_os = "unknown"), target_os = "horizon")))]
++    if opt.exe_angou_element.is_none()
++        && let Some(key) = resolve_chs_pair_exe_key_in_memory(project_dir)
++    {
++        opt.exe_angou_element = Some(key.to_vec());
++    }
++    Ok(opt)
+ }
+ 
+ pub struct SelectedGameexe {
+@@ -1004,6 +1137,14 @@ pub fn load_selected_gameexe(
+     } else {
+         let options = match language {
+             ResourceLanguage::Original if !read_only_inputs => load_gameexe_decode_options(project_dir)?,
++            ResourceLanguage::Chs => {
++                let mut opt = siglus_assets::gameexe::GameexeDecodeOptions::from_project_dir(project_dir)?;
++                #[cfg(not(any(all(target_arch = "wasm32", target_os = "unknown"), target_os = "horizon")))]
++                if opt.exe_key16.is_none() {
++                    opt.exe_key16 = resolve_chs_pair_exe_key_in_memory(project_dir);
++                }
++                opt
++            }
+             _ => {
+                 siglus_assets::gameexe::GameexeDecodeOptions::from_project_dir(project_dir)?
+             }
+@@ -1083,14 +1224,28 @@ pub(crate) fn initial_select_ini_append(project_dir: &Path) -> SelectIniAppendEn
+ /// "\\Scene.pck"`; it does not scan later append entries when a scene name is
+ /// missing.  Keeping the active append explicit is important because save/load
+ /// and return-to-menu can legitimately switch Scene.pck.
++const SCENE_PCK_CANDIDATES: &[&str] = &[
++    "Scene.pck",
++    "SceneEN.pck",
++    "SceneZH.pck",
++    "SceneZHTW.pck",
++    "SceneCN.pck",
++    "SceneDE.pck",
++    "SceneES.pck",
++    "SceneFR.pck",
++    "SceneID.pck",
++];
++
+ pub fn find_scene_pck_path_for_append(project_dir: &Path, append_dir: &str) -> Result<PathBuf> {
+     let mut base = project_dir.to_path_buf();
+     if !append_dir.is_empty() {
+         base = base.join(append_dir);
+     }
+-    let candidate = base.join("Scene.pck");
+-    if let Some(path) = resolve_windows_case_insensitive_file(&candidate)? {
+-        return Ok(path);
++    for name in SCENE_PCK_CANDIDATES {
++        let candidate = base.join(name);
++        if let Some(path) = resolve_windows_case_insensitive_file(&candidate)? {
++            return Ok(path);
++        }
+     }
+ 
+     // Historical extracted layouts used by this port sometimes place the root
+diff --git a/crates/siglus_scene_vm/src/runtime/mod.rs b/crates/siglus_scene_vm/src/runtime/mod.rs
+index 879b555..56fbae6 100644
+--- a/crates/siglus_scene_vm/src/runtime/mod.rs
++++ b/crates/siglus_scene_vm/src/runtime/mod.rs
+@@ -1665,6 +1665,13 @@ impl CommandContext {
+             last_button_hover_sound_pos: None,
+             suppress_next_right_syscom_open: false,
+         };
++        if std::env::var_os("SIGLUS_LANGUAGE").is_none() {
++            if language == crate::resource::ResourceLanguage::Chs {
++                ctx.globals.system.language_code = "zh".to_string();
++            } else if let Some(steam_lang) = crate::resource::steam_config_language_code(&ctx.project_dir) {
++                ctx.globals.system.language_code = steam_lang.to_string();
++            }
++        }
+         ctx.set_active_append(initial_append.dir, initial_append.name);
+         ctx.apply_gameexe_runtime_defaults();
+         ctx

@@ -10,9 +10,18 @@ pub struct Overlay {
 
 impl Overlay {
     fn mapped<'a>(&self, path: &'a Path) -> std::borrow::Cow<'a, Path> {
-        if let Ok(rel) = path.strip_prefix(&self.root)
-            && (rel == Path::new("data/pack/start.ps3") || rel == Path::new("data/pack/script.cpz")) {
-            return self.cache.join(rel.file_name().unwrap()).into();
+        if let Ok(rel) = path.strip_prefix(&self.root) {
+            let comps: Vec<String> = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+                .collect();
+            if comps.len() == 3
+                && comps[0] == "data"
+                && comps[1] == "pack"
+                && (comps[2] == "start.ps3" || comps[2] == "script.cpz")
+            {
+                return self.cache.join(&comps[2]).into();
+            }
         }
         path.into()
     }

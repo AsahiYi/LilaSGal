@@ -32,6 +32,7 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -99,12 +100,15 @@ const char *cstr_or_empty(const ShinkiEmuBytes &b, char *scratch, std::size_t ca
 // Session state
 // ---------------------------------------------------------------------------
 
+using FrameBuffer = std::shared_ptr<std::vector<uint8_t>>;
+
 struct Session {
     uint64_t session_epoch = 0;
     uint64_t context_epoch = 0;
     uint64_t output_epoch = 0;
     std::string game_path;
     std::string save_dir; // "<game_path>/savedata" until the host passes one.
+    std::string script_encoding = "GBK"; // "GBK" | "SHIFTJIS" | "UTF-8"
     ShinkiEmuSurfaceInfo surface{};
     std::atomic<uint32_t> state{ShinkiEmuSESSION_RUNNING};
     std::atomic<bool> cancelled{false};
@@ -115,10 +119,11 @@ struct Session {
     std::mutex input_mu;
     std::deque<lilaons_input_event> input_queue;
 
-    // Frame double buffer: stub present (engine thread) -> frame() (host).
+    // Frame buffer ring: stub present (engine thread) -> frame() lease (host).
     std::mutex frame_mu;
-    std::vector<uint8_t> front; // latest complete RGBA frame, top-down.
-    std::vector<uint8_t> back;  // being filled by the stub, then swapped in.
+    FrameBuffer front; // latest complete BGRA8 frame, leased via shared_ptr.
+    FrameBuffer back;  // next write target when unleased.
+    FrameBuffer spare; // third buffer so an in-flight host lease never reallocates.
     uint64_t generation = 0;    // increments on every present.
     uint64_t timestamp_ns = 0;
 
@@ -562,21 +567,6 @@ void frontend_log(enum retro_log_level level, const char *fmt, ...) {
         else if (level == RETRO_LOG_DEBUG) lvl = ShinkiEmuLOG_DEBUG;
         emit_ons_log(lvl, "upstream", "SHINKI_EMU_ONS_UPSTREAM " + clean);
     }
-    va_start(va, fmt);
-    std::vfprintf(stderr, fmt, va);
-    va_end(va);
-    // Simulator/device stderr is not reachable from the host log; mirror
-    // engine log lines to TMPDIR/lilaons.log for diagnosis.
-    const char *tmp = std::getenv("TMPDIR");
-    if (tmp && tmp[0]) {
-        std::string path = std::string(tmp) + "/lilaons.log";
-        if (FILE *fp = std::fopen(path.c_str(), "a")) {
-            va_start(va, fmt);
-            std::vfprintf(fp, fmt, va);
-            va_end(va);
-            std::fclose(fp);
-        }
-    }
 }
 
 bool frontend_environ(unsigned cmd, void *data) {
@@ -594,9 +584,9 @@ bool frontend_environ(unsigned cmd, void *data) {
             return true;
         case RETRO_ENVIRONMENT_GET_VARIABLE: {
             auto *var = static_cast<struct retro_variable *>(data);
-            if (!var->key) return false;
+            if (!var || !var->key) return false;
             if (std::strcmp(var->key, "onsyuri_script_encoding") == 0) {
-                var->value = "GBK"; // Chinese games; upstream default too.
+                var->value = s ? s->script_encoding.c_str() : "GBK";
                 return true;
             }
             if (std::strcmp(var->key, "onsyuri_mouse_mode") == 0) {
@@ -607,7 +597,7 @@ bool frontend_environ(unsigned cmd, void *data) {
         }
         case RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK: {
             auto *kb = static_cast<struct retro_keyboard_callback *>(data);
-            if (s) s->keyboard_cb = kb->callback;
+            if (s && kb) s->keyboard_cb = kb->callback;
             return true;
         }
         default:
@@ -621,16 +611,24 @@ void frontend_video(const void *data, unsigned width, unsigned height,
     if (!s || !data || width == 0 || height == 0) return;
     std::lock_guard<std::mutex> lk(s->frame_mu);
     const std::size_t need = static_cast<std::size_t>(width) * height * 4;
-    if (s->back.size() != need) s->back.assign(need, 0);
+    if (!s->back || s->back.use_count() > 1) {
+        if (s->spare && s->spare.use_count() == 1) {
+            s->back.swap(s->spare);
+        } else {
+            s->spare = s->back;
+            s->back = std::make_shared<std::vector<uint8_t>>(need, 0);
+        }
+    }
+    if (s->back->size() != need) s->back->assign(need, 0);
     const uint8_t *src = static_cast<const uint8_t *>(data);
     for (unsigned y = 0; y < height; ++y) {
-        std::memcpy(s->back.data() + static_cast<std::size_t>(y) * width * 4,
+        std::memcpy(s->back->data() + static_cast<std::size_t>(y) * width * 4,
                     src + static_cast<std::size_t>(y) * pitch,
                     static_cast<std::size_t>(width) * 4);
     }
     // Skip identical frames so the host is not woken for static screens.
-    if (s->front.size() == need &&
-        std::memcmp(s->front.data(), s->back.data(), need) == 0 &&
+    if (s->front && s->front->size() == need &&
+        std::memcmp(s->front->data(), s->back->data(), need) == 0 &&
         s->generation != 0) {
         return;
     }
@@ -802,13 +800,6 @@ void run_engine(Session *s) {
                  static_cast<unsigned long long>(archive_bytes),
                  archives.empty() ? "(none)" : archives.c_str());
     }
-    // Engine diagnostics go to stderr, unreachable in the host log on
-    // iOS; redirect to TMPDIR/lilaons-stderr.log (append across sessions).
-    if (const char *tmp = std::getenv("TMPDIR"); tmp && tmp[0]) {
-        std::string path = std::string(tmp) + "/lilaons-stderr.log";
-        std::freopen(path.c_str(), "a", stderr);
-        std::setvbuf(stderr, nullptr, _IONBF, 0);
-    }
     try {
         // SDL's iOS backend refuses SDL_Init unless the app went through
         // SDL_main; the host owns main(), so declare readiness ourselves
@@ -821,8 +812,9 @@ void run_engine(Session *s) {
         retro_set_input_state(frontend_input_state);
         retro_init();
         ons_logf(ShinkiEmuLOG_INFO, "engine.init",
-                 "SHINKI_EMU_ONS_ENGINE_INIT retro_init=ok encoding=GBK "
-                 "mouse=Touch");
+                 "SHINKI_EMU_ONS_ENGINE_INIT retro_init=ok encoding=%s "
+                 "mouse=Touch",
+                 s->script_encoding.c_str());
         audio_start(s, "before_load");
         struct retro_game_info info;
         std::memset(&info, 0, sizeof(info));
@@ -960,15 +952,23 @@ ShinkiEmuStatus core_describe(ShinkiEmuDescriptor *desc, ShinkiEmuError *err) {
     // CPU surface only. No CAP_TEXT_HOOK (no text replacement yet),
     // no CAP_RENDER_EXTENT: the raster size is the game's native size
     // (ons.getWidth()/getHeight() after init), not host-chosen.
+    static const ShinkiEmuBytes kEncChoices[] = {
+        bytes_of("auto"), bytes_of("gbk"), bytes_of("sjis"), bytes_of("utf8")
+    };
+    static const ShinkiEmuConfigField kConfigFields[] = {{
+        bytes_of("encoding"),
+        bytes_of("Script Encoding"),
+        {},
+        {ShinkiEmuVALUE_ENUM, 0, 0, 0.0, kEncChoices[1]},
+        0, 0, 0.0, 0.0, 32, 0,
+        kEncChoices, 4,
+        {}, nullptr, 0.0, {}
+    }};
     desc->capabilities = ShinkiEmuCAP_CPU_SURFACE;
     desc->formats = kFormatBytes;
     desc->format_count = 4;
-    desc->configuration = nullptr;
-    desc->configuration_count = 0;
-    // TODO(step 3b): declare one enum field "ons.encoding" (sjis/gbk/utf8,
-    // default gbk — upstream defaults to GBK2UTF16 when no -enc is given)
-    // once the host's enum-value convention is confirmed against a shipped
-    // Rust engine's describe. Until then the engine always uses gbk.
+    desc->configuration = kConfigFields;
+    desc->configuration_count = 1;
     desc->display_name = bytes_of(LILAONS_DISPLAY_NAME);
     desc->family_name = bytes_of(LILAONS_FAMILY_NAME);
     desc->render.min = {0, 0};
@@ -1062,13 +1062,27 @@ ShinkiEmuStatus core_open(const ShinkiEmuOpenRequest *req,
     s->output_epoch = req->session_epoch;
     s->game_path = game_path;
     s->save_dir = game_path + "/savedata";
+    if (req->configuration && req->configuration_count > 0) {
+        for (std::size_t i = 0; i < req->configuration_count; ++i) {
+            std::string key = bytes_to_string(req->configuration[i].id);
+            if (key == "encoding") {
+                std::string val = bytes_to_string(req->configuration[i].value.text);
+                if (val == "sjis" || val == "shift-jis" || val == "shift_jis") {
+                    s->script_encoding = "SHIFTJIS";
+                } else if (val == "utf8" || val == "utf-8") {
+                    s->script_encoding = "UTF-8";
+                } else {
+                    s->script_encoding = "GBK";
+                }
+            }
+        }
+    }
     // Raster size: ONScripter's default 640x480 placeholder, replaced by
     // the real game size on the first video callback (the host reads the
     // raster size per frame, so a size change is safe). The host window
     // size is deliberately NOT used: ONS games render at native size.
     uint32_t w = 640;
     uint32_t h = 480;
-    (void)req;
     s->surface.kind = ShinkiEmuSURFACE_CPU;
     // Upstream XRGB8888 in little-endian memory is B,G,R,X = BGRA8 with
     // ignored alpha; the host uploads BGRA8 directly (zero conversion).
@@ -1079,8 +1093,8 @@ ShinkiEmuStatus core_open(const ShinkiEmuOpenRequest *req,
     s->surface.logical = {w, h};
     s->surface.raster = {w, h};
     s->surface.stride = static_cast<uint64_t>(w) * 4;
-    s->front.assign(static_cast<std::size_t>(w) * h * 4, 0);
-    s->back.assign(static_cast<std::size_t>(w) * h * 4, 0);
+    s->front = std::make_shared<std::vector<uint8_t>>(static_cast<std::size_t>(w) * h * 4, 0);
+    s->back = std::make_shared<std::vector<uint8_t>>(static_cast<std::size_t>(w) * h * 4, 0);
     out->session = static_cast<ShinkiEmuSession>(s);
     out->context_epoch = s->context_epoch;
     out->output_epoch = s->output_epoch;
@@ -1240,11 +1254,8 @@ ShinkiEmuStatus core_state(ShinkiEmuSession session,
     return ShinkiEmuOK;
 }
 
-void lilaons_release_noop(void *owner) {
-    // The frame buffer is owned by the session's double buffer and stays
-    // valid until the next present or close; the host must not free it.
-    // This no-op release exists so the lease always has a callable release.
-    (void)owner;
+void lilaons_release_lease(void *owner) {
+    delete static_cast<FrameBuffer *>(owner);
 }
 
 ShinkiEmuStatus core_frame(ShinkiEmuSession session,
@@ -1259,23 +1270,25 @@ ShinkiEmuStatus core_frame(ShinkiEmuSession session,
     out->identity = identity;
     std::lock_guard<std::mutex> lk(s->frame_mu);
     out->info = s->surface; // under lock: video callback updates size.
-    // The host passes the generation it last displayed; equal means the
-    // host already has this frame. Phase 1 has no producer yet, so the
-    // generation never advances and this always reports UNCHANGED.
-    if (s->generation == identity.generation || s->front.empty()) {
+    if (s->generation == identity.generation || !s->front || s->front->empty()) {
         out->state = ShinkiEmuFRAME_UNCHANGED;
         out->timestamp_ns = s->timestamp_ns;
         return ShinkiEmuOK;
+    }
+    auto *lease = new (std::nothrow) FrameBuffer(s->front);
+    if (!lease) {
+        set_error(err, "lilaons.capacity", "frame: out of memory");
+        return ShinkiEmuCAPACITY;
     }
     out->state = ShinkiEmuFRAME_READY;
     out->identity.session_epoch = s->session_epoch;
     out->identity.output_epoch = s->output_epoch;
     out->identity.generation = s->generation;
     out->timestamp_ns = s->timestamp_ns;
-    out->cpu.pixels.data = s->front.data();
-    out->cpu.pixels.len = s->front.size();
-    out->cpu.owner = nullptr;
-    out->cpu.release = lilaons_release_noop;
+    out->cpu.pixels.data = (*lease)->data();
+    out->cpu.pixels.len = (*lease)->size();
+    out->cpu.owner = lease;
+    out->cpu.release = lilaons_release_lease;
     return ShinkiEmuOK;
 }
 

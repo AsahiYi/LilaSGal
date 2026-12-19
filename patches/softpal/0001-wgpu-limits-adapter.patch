@@ -1,0 +1,16 @@
+diff --git a/crates/pal-vm/src/renderer/wgpu_backend.rs b/crates/pal-vm/src/renderer/wgpu_backend.rs
+index 81ee4f1..693a19d 100644
+--- a/crates/pal-vm/src/renderer/wgpu_backend.rs
++++ b/crates/pal-vm/src/renderer/wgpu_backend.rs
+@@ -281,7 +281,10 @@ impl WgpuBackend {
+             .await
+             .map_err(|err| anyhow::anyhow!("no compatible GPU adapter: {err}"))?;
+         let (device, queue) = adapter
+-            .request_device(&wgpu::DeviceDescriptor::default())
++            .request_device(&wgpu::DeviceDescriptor {
++                required_limits: adapter.limits(),
++                ..wgpu::DeviceDescriptor::default()
++            })
+             .await
+             .map_err(|err| anyhow::anyhow!("GPU device request failed: {err}"))?;
+         let capabilities = surface.as_ref().map(|surface| surface.get_capabilities(&adapter));

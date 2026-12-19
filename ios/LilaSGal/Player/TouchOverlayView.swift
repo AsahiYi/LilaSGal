@@ -34,7 +34,7 @@ private final class LocalGameSchemeHandler: NSObject, WKURLSchemeHandler {
 
         ioQueue.async { [weak self] in
             guard let self else { return }
-            if self.isCancelled(taskID) { return }
+            if self.consumeCancelled(taskID) { return }
 
             let rawPath = url.path
                 .replacingOccurrences(of: "\\", with: "/")
@@ -90,10 +90,10 @@ private final class LocalGameSchemeHandler: NSObject, WKURLSchemeHandler {
         lock.unlock()
     }
 
-    private func isCancelled(_ taskID: ObjectIdentifier) -> Bool {
+    private func consumeCancelled(_ taskID: ObjectIdentifier) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        return cancelledTasks.contains(taskID)
+        return cancelledTasks.remove(taskID) != nil
     }
 
     private func finish(
@@ -162,6 +162,8 @@ private final class LocalGameSchemeHandler: NSObject, WKURLSchemeHandler {
         return resolved
     }
 
+    private static let maxOpenEndedRangeChunkBytes: Int64 = 2 * 1024 * 1024
+
     private static func parseByteRange(_ header: String, fileSize: Int64) -> (Int64, Int64)? {
         guard header.hasPrefix("bytes="), fileSize > 0 else { return nil }
         let spec = header.dropFirst("bytes=".count).split(separator: ",").first.map(String.init) ?? ""
@@ -171,9 +173,15 @@ private final class LocalGameSchemeHandler: NSObject, WKURLSchemeHandler {
         let end: Int64
         if let s = Int64(parts[0]) {
             start = max(0, s)
-            end = Int64(parts[1]).map { min(fileSize - 1, $0) } ?? (fileSize - 1)
+            if let explicitEnd = Int64(parts[1]) {
+                end = min(fileSize - 1, explicitEnd)
+            } else {
+                // Clamp open-ended `Range: bytes=0-` probes to 2 MB chunks so large videos never OOM.
+                end = min(fileSize - 1, start + maxOpenEndedRangeChunkBytes - 1)
+            }
         } else if let suffix = Int64(parts[1]), suffix > 0 {
-            start = max(0, fileSize - suffix)
+            let clampedSuffix = min(suffix, maxOpenEndedRangeChunkBytes)
+            start = max(0, fileSize - clampedSuffix)
             end = fileSize - 1
         } else {
             return nil
@@ -273,16 +281,13 @@ final class TouchOverlayUIView: UIView {
     var isInputEnabled: Bool = true {
         didSet {
             if !isInputEnabled {
-                cancelPendingPrimaryUp()
-                if activeSingleTouch != nil {
-                    activeSingleTouch = nil
-                    onPrimaryCancel?()
-                }
+                abortActivePrimaryIfNeeded()
             }
         }
     }
 
     private var activeSingleTouch: UITouch?
+    private var isPrimaryButtonDown = false
     private var primaryDownTimestamp: CFTimeInterval = 0
     private var pendingPrimaryUp: (point: CGPoint, size: CGSize, workItem: DispatchWorkItem)?
     private var lastPanY: CGFloat = 0
@@ -295,12 +300,20 @@ final class TouchOverlayUIView: UIView {
         guard let pending = pendingPrimaryUp else { return }
         pendingPrimaryUp = nil
         pending.workItem.cancel()
-        onPrimaryUp?(pending.point, pending.size)
+        if isPrimaryButtonDown {
+            isPrimaryButtonDown = false
+            onPrimaryUp?(pending.point, pending.size)
+        }
     }
 
-    private func cancelPendingPrimaryUp() {
+    private func abortActivePrimaryIfNeeded() {
         pendingPrimaryUp?.workItem.cancel()
         pendingPrimaryUp = nil
+        activeSingleTouch = nil
+        if isPrimaryButtonDown {
+            isPrimaryButtonDown = false
+            onPrimaryCancel?()
+        }
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -338,16 +351,13 @@ final class TouchOverlayUIView: UIView {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         let allCount = event?.allTouches?.count ?? touches.count
         if allCount > 1 {
-            cancelPendingPrimaryUp()
-            if activeSingleTouch != nil {
-                activeSingleTouch = nil
-                onPrimaryCancel?()
-            }
+            abortActivePrimaryIfNeeded()
             return
         }
         guard let touch = touches.first else { return }
         flushPendingPrimaryUpIfNeeded()
         activeSingleTouch = touch
+        isPrimaryButtonDown = true
         primaryDownTimestamp = CACurrentMediaTime()
         onPrimaryDown?(touch.location(in: self), bounds.size)
     }
@@ -372,20 +382,21 @@ final class TouchOverlayUIView: UIView {
             let item = DispatchWorkItem { [weak self] in
                 guard let self else { return }
                 self.pendingPrimaryUp = nil
-                self.onPrimaryUp?(pt, sz)
+                if self.isPrimaryButtonDown {
+                    self.isPrimaryButtonDown = false
+                    self.onPrimaryUp?(pt, sz)
+                }
             }
             pendingPrimaryUp = (pt, sz, item)
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
-        } else {
+        } else if isPrimaryButtonDown {
+            isPrimaryButtonDown = false
             onPrimaryUp?(pt, sz)
         }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        cancelPendingPrimaryUp()
-        guard activeSingleTouch != nil else { return }
-        activeSingleTouch = nil
-        onPrimaryCancel?()
+        abortActivePrimaryIfNeeded()
     }
 
     @objc private func handleTap2(_ g: UITapGestureRecognizer) {

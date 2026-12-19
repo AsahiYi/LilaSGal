@@ -3,6 +3,8 @@ import Foundation
 /// Safe Swift bridge over `rust/lilas-core` (`LilaSCore.xcframework`),
 /// imported directly through `LilaSGal-Bridging-Header.h`.
 enum LilaSCoreBridge {
+    private static let decoder = JSONDecoder()
+
     static var abiVersion: UInt32 {
         lilas_core_abi_version()
     }
@@ -24,7 +26,7 @@ enum LilaSCoreBridge {
             return String(cString: ptr)
         }
         if let data = rawJSON.data(using: .utf8),
-           let decoded = try? JSONDecoder().decode(EngineDetectionResult.self, from: data) {
+           let decoded = try? decoder.decode(EngineDetectionResult.self, from: data) {
             return decoded
         }
 

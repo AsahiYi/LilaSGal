@@ -7,25 +7,30 @@ import UIKit
 // 保留 last_launch.log、崩溃记录与独立诊断页。
 enum LaunchDiagnostics {
     private static let lock = NSLock()
+    private static let ioLock = NSLock()
     // [Codex 2026-12-14] 原无条件写日志。开关与缓冲共用锁，关闭时恢复原处理器。
     static let preference = "lilas.debug.enabled"
     private static var enabled = UserDefaults.standard.bool(forKey: preference)
     static var isEnabled: Bool { lock.withLock { enabled } }
     private static var previousActions: [Int32: sigaction] = [:]
-    private static var previousExceptionHandler: (@convention(c) (NSException) -> Void)?
+    fileprivate static var previousExceptionHandler: (@convention(c) (NSException) -> Void)?
     private static var observersInstalled = false
 
     static func setEnabled(_ value: Bool) {
+        var pendingToWrite: [String] = []
         lock.withLock {
             enabled = value
             if !value {
-                flushLogLocked()
+                pendingToWrite = drainLogBufferLocked()
                 for (sig, var action) in previousActions { sigaction(sig, &action, nil) }
                 if !previousActions.isEmpty { NSSetUncaughtExceptionHandler(previousExceptionHandler) }
                 previousActions.removeAll()
                 logFlushTimer?.cancel()
                 logFlushTimer = nil
             }
+        }
+        if !pendingToWrite.isEmpty {
+            writeLinesToDisk(pendingToWrite)
         }
         if value { installCrashHandlersIfNeeded() }
     }
@@ -94,8 +99,17 @@ enum LaunchDiagnostics {
         NSSetUncaughtExceptionHandler { exception in
             let reason = exception.reason ?? "(no reason)"
             let stack = exception.callStackSymbols.prefix(24).joined(separator: "\n  ")
-            LaunchDiagnostics.log("[CRASH][NSException] \(exception.name.rawValue): \(reason)\n  \(stack)")
+            let text = "[CRASH][NSException] \(exception.name.rawValue): \(reason)\n  \(stack)\n"
+            if let logPath = LaunchDiagnostics.cLogPathBuffer {
+                let fd = Darwin.open(logPath, O_WRONLY | O_CREAT | O_APPEND, mode_t(0o644))
+                if fd >= 0 {
+                    text.withCString { ptr in _ = Darwin.write(fd, ptr, strlen(ptr)) }
+                    Darwin.fsync(fd)
+                    Darwin.close(fd)
+                }
+            }
             LaunchDiagnostics.writeCrashMarkerFileSync(label: "NSException: \(exception.name.rawValue)")
+            LaunchDiagnostics.previousExceptionHandler?(exception)
         }
 
         let signals: [Int32] = [SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE]
@@ -202,26 +216,20 @@ enum LaunchDiagnostics {
         lock.unlock()
     }
 
-    // [Codex 2026-12-14] 原 message: String 会在关闭时仍做每帧格式化。
     static func log(_ makeMessage: @autoclosure () -> String) {
         guard isEnabled else { return }
         let message = makeMessage()
         let ts = String(format: "%.3f", ProcessInfo.processInfo.systemUptime)
-        let formatted = "[\(ts)] \(message)"
-        let line = formatted + "\n"
+        let line = "[\(ts)] \(message)\n"
 
+        var toWrite: [String] = []
         lock.lock()
         guard enabled else { lock.unlock(); return }
         if logBufferedMode {
-            // [Muse 2026-12-11] 新增：缓冲模式——攒够行数/超时才一次写盘 + fsync；
-            // [CRASH] 行不进缓冲，立即连同待刷行一起落盘（崩溃时尽量不丢最后几行）。
-            // 原文（默认模式仍走这条路）：每次 open + write + fsync + close，见下。
             if message.contains("[CRASH]") {
-                flushLogLocked()
-                writeLineLocked(line)
+                toWrite = drainLogBufferLocked()
+                toWrite.append(line)
             } else {
-                // [Muse 2026-12-11] 计时起点：缓冲由空变非空时才起算 2 秒，避免 lastFlush 初始 0
-                // 导致缓冲模式下的首行立即刷盘（那就失去缓冲意义）；单行久置的风险见文件头注释。
                 let wasEmpty = logBuffer.isEmpty
                 let now = ProcessInfo.processInfo.systemUptime
                 if wasEmpty {
@@ -230,29 +238,44 @@ enum LaunchDiagnostics {
                 logBuffer.append(line)
                 if logBuffer.count >= logBufferMaxLines
                     || (!wasEmpty && now - logBufferLastFlushUptime >= logBufferMaxDelay) {
-                    flushLogLocked()
+                    toWrite = drainLogBufferLocked()
                 }
             }
         } else {
-            writeLineLocked(line)
+            toWrite = [line]
         }
         lock.unlock()
+
+        if !toWrite.isEmpty {
+            writeLinesToDisk(toWrite)
+        }
     }
 
-    /// 把缓冲里待刷的行一次写盘 + fsync。未缓冲模式（LILAS_LOG_BUFFERED=0）下缓冲恒为空，本函数是空操作。
     static func flushLog() {
         lock.lock()
-        defer { lock.unlock() }
-        flushLogLocked()
+        let pending = drainLogBufferLocked()
+        lock.unlock()
+        if !pending.isEmpty {
+            writeLinesToDisk(pending)
+        }
     }
 
-    /// 调用方须已持 lock。缓冲为空时不碰文件。
-    private static func flushLogLocked() {
-        guard !logBuffer.isEmpty else { return }
+    private static func drainLogBufferLocked() -> [String] {
+        guard !logBuffer.isEmpty else { return [] }
+        let drained = logBuffer
+        logBuffer.removeAll(keepingCapacity: true)
+        logBufferLastFlushUptime = ProcessInfo.processInfo.systemUptime
+        return drained
+    }
+
+    private static func writeLinesToDisk(_ lines: [String]) {
+        guard !lines.isEmpty else { return }
+        ioLock.lock()
+        defer { ioLock.unlock() }
         let path = lastLaunchLogURL.path
         let fd = Darwin.open(path, O_WRONLY | O_CREAT | O_APPEND, mode_t(0o644))
         if fd >= 0 {
-            for pending in logBuffer {
+            for pending in lines {
                 pending.withCString { ptr in
                     let len = strlen(ptr)
                     if len > 0 {
@@ -263,24 +286,16 @@ enum LaunchDiagnostics {
             Darwin.fsync(fd)
             Darwin.close(fd)
         }
-        logBuffer.removeAll(keepingCapacity: true)
-        logBufferLastFlushUptime = ProcessInfo.processInfo.systemUptime
     }
 
-    /// 调用方须已持 lock。原文的逐行写盘路径（open + write + fsync + close），未缓冲模式（LILAS_LOG_BUFFERED=0）专用。
-    private static func writeLineLocked(_ line: String) {
-        let path = lastLaunchLogURL.path
-        let fd = Darwin.open(path, O_WRONLY | O_CREAT | O_APPEND, mode_t(0o644))
-        if fd >= 0 {
-            line.withCString { ptr in
-                let len = strlen(ptr)
-                if len > 0 {
-                    _ = Darwin.write(fd, ptr, len)
-                }
-            }
-            Darwin.fsync(fd)
-            Darwin.close(fd)
+    static func logFileSignature() -> (size: Int64, mtime: TimeInterval) {
+        flushLog()
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: lastLaunchLogURL.path) else {
+            return (0, 0)
         }
+        let sz = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        let mt = (attrs[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? 0
+        return (sz, mt)
     }
 
     /// Reads at most the head (8 KB) + tail (56 KB) of `last_launch.log` so displaying logs in SwiftUI
@@ -348,9 +363,10 @@ enum LaunchDiagnostics {
 
     static func clearLog() {
         lock.lock()
-        defer { lock.unlock() }
-        // [Muse 2026-12-11] 新增：清日志时直接丢弃缓冲（文件本身要删，刷了也是白刷）；未缓冲模式缓冲恒为空。
         logBuffer.removeAll(keepingCapacity: true)
+        lock.unlock()
+        ioLock.lock()
+        defer { ioLock.unlock() }
         try? FileManager.default.removeItem(at: lastLaunchLogURL)
         try? FileManager.default.removeItem(at: crashMarkerURL)
     }
@@ -464,10 +480,9 @@ enum LaunchDiagnostics {
 }
 
 private func lilasSignalCrashHandler(_ sig: Int32) {
-    if LaunchDiagnostics.fatalSignalHandled != 0 {
+    if !OSAtomicCompareAndSwap32Barrier(0, 1, &LaunchDiagnostics.fatalSignalHandled) {
         Darwin._exit(128 + sig)
     }
-    LaunchDiagnostics.fatalSignalHandled = 1
     LaunchDiagnostics.writeFatalSignalAndBacktraceAsyncSafe(sig)
     Darwin.signal(sig, nil)
     Darwin._exit(128 + sig)

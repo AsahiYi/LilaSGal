@@ -188,6 +188,9 @@ struct GameDetailSheet: View {
                                     Button {
                                         LilaSHaptics.light()
                                         store.fixStartupTjs(for: game)
+                                        if let latest = store.games.first(where: { $0.id == game.id }) {
+                                            game.needsStartupTjs = latest.needsStartupTjs
+                                        }
                                     } label: {
                                         HStack {
                                             Image(systemName: "wrench.and.screwdriver.fill")

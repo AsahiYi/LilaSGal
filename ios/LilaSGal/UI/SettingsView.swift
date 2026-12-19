@@ -509,11 +509,18 @@ struct LaunchDiagnosticsSheet: View {
     @Environment(\.appLanguage) private var lang
     @State private var logText: String = ""
     @State private var copiedHint: Bool = false
+    @State private var lastLogSig: (Int64, TimeInterval) = (-1, -1)
 
-    private func reloadLogAsync() {
+    private func reloadLogAsync(force: Bool = false) {
         Task.detached(priority: .userInitiated) {
+            let sig = LaunchDiagnostics.logFileSignature()
+            let shouldRead = await MainActor.run {
+                force || sig.0 != lastLogSig.0 || sig.1 != lastLogSig.1
+            }
+            guard shouldRead else { return }
             let content = LaunchDiagnostics.readLastLaunchLog()
             await MainActor.run {
+                lastLogSig = sig
                 logText = content
             }
         }
@@ -539,7 +546,7 @@ struct LaunchDiagnosticsSheet: View {
                         Image(systemName: "square.and.arrow.up")
                     }
                     Button {
-                        reloadLogAsync()
+                        reloadLogAsync(force: true)
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -555,11 +562,11 @@ struct LaunchDiagnosticsSheet: View {
                 }
             }
             .task {
-                reloadLogAsync()
+                reloadLogAsync(force: true)
                 while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
                     if Task.isCancelled { break }
-                    reloadLogAsync()
+                    reloadLogAsync(force: false)
                 }
             }
         }

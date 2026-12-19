@@ -136,6 +136,7 @@ final class OrientationLockedHostingController<Content: View>: UIHostingControll
 
 private struct OrientationLockedCoverPresenter<Item: Identifiable, Content: View>: UIViewControllerRepresentable {
     @Binding var item: Item?
+    @Environment(\.appLanguage) private var appLanguage
     let content: (Item) -> Content
 
     final class Coordinator {
@@ -162,7 +163,11 @@ private struct OrientationLockedCoverPresenter<Item: Identifiable, Content: View
                 return
             }
             let itemBinding = $item
-            let hosting = OrientationLockedHostingController(rootView: content(activeItem))
+            let lang = appLanguage
+            let rootedContent = content(activeItem)
+                .environment(\.appLanguage, lang)
+                .environment(\.locale, lang.locale)
+            let hosting = OrientationLockedHostingController(rootView: rootedContent)
             hosting.modalPresentationStyle = .fullScreen
             hosting.view.backgroundColor = .black
             hosting.onDismissed = { [weak coord, weak hosting] in

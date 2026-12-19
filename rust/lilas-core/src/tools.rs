@@ -78,21 +78,17 @@ fn canonicalize_best_effort(p: &Path) -> Option<PathBuf> {
 }
 
 /// Recursively copies a directory without following symlinks and within strict size limits.
+/// Pre-scans budgets and stages into a sibling directory before committing so budget or I/O
+/// failures never leave `dst` half-written or corrupt existing save files.
 pub fn copy_dir_safe(src: &Path, dst: &Path) -> i32 {
     if !src.exists() || !src.is_dir() {
         return STATUS_ERR_NOT_FOUND;
     }
-    // [Muse 2026-12-11] 原文：if src == dst { return STATUS_ERR_INVALID_ARG; }
-    // 原因：Path 相等性会被 /a/b 与 /a/b/、.. 或 symlink 等价路径绕过；改用规范化路径比较，
-    // 失败时回退到原比较；同时禁止 dst 在 src 内部（否则复制会自我递归/膨胀），未开始复制即返回。
     let src_canon = fs::canonicalize(src).ok();
     let dst_canon = canonicalize_best_effort(dst);
     match (&src_canon, &dst_canon) {
         (Some(s), Some(d)) => {
-            if s == d {
-                return STATUS_ERR_INVALID_ARG;
-            }
-            if d.starts_with(s) {
+            if s == d || d.starts_with(s) {
                 return STATUS_ERR_INVALID_ARG;
             }
         }
@@ -102,13 +98,94 @@ pub fn copy_dir_safe(src: &Path, dst: &Path) -> i32 {
             }
         }
     }
-    if fs::create_dir_all(dst).is_err() {
+    if let Ok(md) = fs::symlink_metadata(dst) {
+        if md.file_type().is_symlink() || md.is_file() {
+            return STATUS_ERR_INVALID_ARG;
+        }
+    }
+
+    let mut total_files: usize = 0;
+    let mut total_bytes: u64 = 0;
+    let scan_rc = prescan_recursive(src, &mut total_files, &mut total_bytes);
+    if scan_rc != STATUS_OK {
+        return scan_rc;
+    }
+
+    let Some(dst_parent) = dst.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return STATUS_ERR_INVALID_ARG;
+    };
+    if fs::create_dir_all(dst_parent).is_err() {
+        return STATUS_ERR_IO;
+    }
+
+    static STAGE_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let seq = STAGE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let stage_dir = dst_parent.join(format!(
+        ".lilas_copy_stage_{}_{}",
+        std::process::id(),
+        seq
+    ));
+    let _ = fs::remove_dir_all(&stage_dir);
+    if fs::create_dir_all(&stage_dir).is_err() {
         return STATUS_ERR_IO;
     }
 
     let mut files_copied: usize = 0;
     let mut bytes_copied: u64 = 0;
-    copy_recursive(src, dst, &mut files_copied, &mut bytes_copied)
+    let copy_rc = copy_recursive(src, &stage_dir, &mut files_copied, &mut bytes_copied);
+    if copy_rc != STATUS_OK {
+        let _ = fs::remove_dir_all(&stage_dir);
+        return copy_rc;
+    }
+
+    if !dst.exists() {
+        match fs::rename(&stage_dir, dst) {
+            Ok(()) => return STATUS_OK,
+            Err(_) => {}
+        }
+    }
+
+    let commit_rc = commit_staged_tree(&stage_dir, dst);
+    let _ = fs::remove_dir_all(&stage_dir);
+    commit_rc
+}
+
+fn prescan_recursive(src: &Path, files: &mut usize, bytes: &mut u64) -> i32 {
+    let Ok(rd) = fs::read_dir(src) else {
+        return STATUS_ERR_IO;
+    };
+    for entry_res in rd {
+        let Ok(entry) = entry_res else {
+            return STATUS_ERR_IO;
+        };
+        let Ok(ft) = entry.file_type() else {
+            return STATUS_ERR_IO;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        let src_path = entry.path();
+        if ft.is_dir() {
+            let rc = prescan_recursive(&src_path, files, bytes);
+            if rc != STATUS_OK {
+                return rc;
+            }
+        } else if ft.is_file() {
+            if *files >= MAX_COPY_FILES {
+                return STATUS_ERR_BUDGET_EXCEEDED;
+            }
+            let Ok(md) = entry.metadata() else {
+                return STATUS_ERR_IO;
+            };
+            let len = md.len();
+            if bytes.saturating_add(len) > MAX_COPY_BYTES {
+                return STATUS_ERR_BUDGET_EXCEEDED;
+            }
+            *files += 1;
+            *bytes = bytes.saturating_add(len);
+        }
+    }
+    STATUS_OK
 }
 
 fn copy_recursive(src: &Path, dst: &Path, files: &mut usize, bytes: &mut u64) -> i32 {
@@ -116,9 +193,13 @@ fn copy_recursive(src: &Path, dst: &Path, files: &mut usize, bytes: &mut u64) ->
         return STATUS_ERR_IO;
     };
 
-    for entry in rd.flatten() {
-        let Ok(ft) = entry.file_type() else { continue };
-        // Never follow symlinks when backing up or restoring save files
+    for entry_res in rd {
+        let Ok(entry) = entry_res else {
+            return STATUS_ERR_IO;
+        };
+        let Ok(ft) = entry.file_type() else {
+            return STATUS_ERR_IO;
+        };
         if ft.is_symlink() {
             continue;
         }
@@ -136,14 +217,13 @@ fn copy_recursive(src: &Path, dst: &Path, files: &mut usize, bytes: &mut u64) ->
             }
         } else if ft.is_file() {
             if *files >= MAX_COPY_FILES {
-                // [Muse 2026-12-11] 原文：return STATUS_ERR_IO;
-                // 原因：文件数超限是预算超限（lilas_core.h 已定义 -5 BUDGET_EXCEEDED），真实 I/O 错误仍返回 -3。
                 return STATUS_ERR_BUDGET_EXCEEDED;
             }
-            let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            let Ok(md) = entry.metadata() else {
+                return STATUS_ERR_IO;
+            };
+            let len = md.len();
             if bytes.saturating_add(len) > MAX_COPY_BYTES {
-                // [Muse 2026-12-11] 原文：return STATUS_ERR_IO;
-                // 原因：字节数超限是预算超限（lilas_core.h 已定义 -5 BUDGET_EXCEEDED），真实 I/O 错误仍返回 -3。
                 return STATUS_ERR_BUDGET_EXCEEDED;
             }
             if fs::copy(&src_path, &dst_path).is_err() {
@@ -154,6 +234,52 @@ fn copy_recursive(src: &Path, dst: &Path, files: &mut usize, bytes: &mut u64) ->
         }
     }
 
+    STATUS_OK
+}
+
+fn commit_staged_tree(stage: &Path, dst: &Path) -> i32 {
+    if let Ok(md) = fs::symlink_metadata(dst) {
+        if md.file_type().is_symlink() || md.is_file() {
+            return STATUS_ERR_INVALID_ARG;
+        }
+    }
+    if fs::create_dir_all(dst).is_err() {
+        return STATUS_ERR_IO;
+    }
+    let Ok(rd) = fs::read_dir(stage) else {
+        return STATUS_ERR_IO;
+    };
+    for entry_res in rd {
+        let Ok(entry) = entry_res else {
+            return STATUS_ERR_IO;
+        };
+        let Ok(ft) = entry.file_type() else {
+            return STATUS_ERR_IO;
+        };
+        let dst_path = dst.join(entry.file_name());
+        if let Ok(dst_md) = fs::symlink_metadata(&dst_path) {
+            if dst_md.file_type().is_symlink() {
+                return STATUS_ERR_INVALID_ARG;
+            }
+        }
+        let src_path = entry.path();
+        if ft.is_dir() {
+            if dst_path.is_file() {
+                return STATUS_ERR_INVALID_ARG;
+            }
+            let rc = commit_staged_tree(&src_path, &dst_path);
+            if rc != STATUS_OK {
+                return rc;
+            }
+        } else if ft.is_file() {
+            if dst_path.is_dir() {
+                return STATUS_ERR_INVALID_ARG;
+            }
+            if fs::rename(&src_path, &dst_path).is_err() && fs::copy(&src_path, &dst_path).is_err() {
+                return STATUS_ERR_IO;
+            }
+        }
+    }
     STATUS_OK
 }
 
@@ -206,6 +332,26 @@ mod tests {
         }
         let rc = copy_dir_safe(&dir.join("src"), &dir.join("dst"));
         assert_eq!(rc, STATUS_ERR_BUDGET_EXCEEDED);
+        assert!(!dir.join("dst").exists(), "budget failure must not create partial dst");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copy_budget_failure_preserves_existing_dst() {
+        let dir = unique_tmp_dir("budget_preserve");
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::create_dir_all(dir.join("dst")).unwrap();
+        write_file(&dir.join("dst").join("save01.dat"), b"precious_save");
+        for i in 0..(MAX_COPY_FILES + 1) {
+            write_file(&dir.join("src").join(format!("f{i:05}.txt")), b"new");
+        }
+        let rc = copy_dir_safe(&dir.join("src"), &dir.join("dst"));
+        assert_eq!(rc, STATUS_ERR_BUDGET_EXCEEDED);
+        assert_eq!(
+            fs::read_to_string(dir.join("dst").join("save01.dat")).unwrap(),
+            "precious_save"
+        );
+        assert!(!dir.join("dst").join("f00000.txt").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 

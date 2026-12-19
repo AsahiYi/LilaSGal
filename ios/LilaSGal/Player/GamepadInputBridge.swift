@@ -25,6 +25,7 @@ final class GamepadInputBridge: ObservableObject {
 
     private var observers: [NSObjectProtocol] = []
     private var attachedControllers: [ObjectIdentifier: GCController] = [:]
+    private var heldKeys: Set<String> = []
     private var isStarted = false
 
     func start() {
@@ -67,6 +68,7 @@ final class GamepadInputBridge: ObservableObject {
             NotificationCenter.default.removeObserver(obs)
         }
         observers.removeAll()
+        releaseHeldInputs()
         for (_, ctrl) in attachedControllers {
             clearHandlers(on: ctrl)
         }
@@ -74,51 +76,96 @@ final class GamepadInputBridge: ObservableObject {
         connectedName = nil
     }
 
+    func releaseHeldInputs() {
+        guard !heldKeys.isEmpty else { return }
+        let keys = heldKeys
+        heldKeys.removeAll()
+        for key in keys {
+            onKey?(key, false)
+        }
+    }
+
+    private func sendTrackedKey(_ key: String, pressed: Bool) {
+        guard isStarted else { return }
+        if pressed {
+            heldKeys.insert(key)
+        } else {
+            heldKeys.remove(key)
+        }
+        onKey?(key, pressed)
+    }
+
     private func attach(_ ctrl: GCController) {
+        guard isStarted else { return }
         let id = ObjectIdentifier(ctrl)
         attachedControllers[id] = ctrl
 
         if let pad = ctrl.extendedGamepad {
             pad.buttonA.pressedChangedHandler = { [weak self] _, _, pressed in
                 guard pressed else { return }
-                Task { @MainActor in self?.onAdvance?() }
+                Task { @MainActor in
+                    guard let self, self.isStarted else { return }
+                    self.onAdvance?()
+                }
             }
             pad.buttonB.pressedChangedHandler = { [weak self] _, _, pressed in
                 guard pressed else { return }
-                Task { @MainActor in self?.onSecondaryClick?() }
+                Task { @MainActor in
+                    guard let self, self.isStarted else { return }
+                    self.onSecondaryClick?()
+                }
             }
             pad.buttonX.pressedChangedHandler = { [weak self] _, _, pressed in
                 guard pressed else { return }
-                Task { @MainActor in self?.onQuickSave?() }
+                Task { @MainActor in
+                    guard let self, self.isStarted else { return }
+                    self.onQuickSave?()
+                }
             }
             pad.buttonY.pressedChangedHandler = { [weak self] _, _, pressed in
-                Task { @MainActor in self?.onKey?("ControlLeft", pressed) }
+                Task { @MainActor in self?.sendTrackedKey("ControlLeft", pressed: pressed) }
             }
             pad.leftShoulder.pressedChangedHandler = { [weak self] _, _, pressed in
                 guard pressed else { return }
-                Task { @MainActor in self?.onWheel?(1.0) }
+                Task { @MainActor in
+                    guard let self, self.isStarted else { return }
+                    self.onWheel?(1.0)
+                }
             }
             pad.rightShoulder.pressedChangedHandler = { [weak self] _, _, pressed in
                 guard pressed else { return }
-                Task { @MainActor in self?.onWheel?(-1.0) }
+                Task { @MainActor in
+                    guard let self, self.isStarted else { return }
+                    self.onWheel?(-1.0)
+                }
             }
             pad.dpad.up.pressedChangedHandler = { [weak self] _, _, pressed in
                 guard pressed else { return }
-                Task { @MainActor in self?.onWheel?(1.0) }
+                Task { @MainActor in
+                    guard let self, self.isStarted else { return }
+                    self.onWheel?(1.0)
+                }
             }
             pad.dpad.down.pressedChangedHandler = { [weak self] _, _, pressed in
                 guard pressed else { return }
-                Task { @MainActor in self?.onWheel?(-1.0) }
+                Task { @MainActor in
+                    guard let self, self.isStarted else { return }
+                    self.onWheel?(-1.0)
+                }
             }
             pad.dpad.left.pressedChangedHandler = { [weak self] _, _, pressed in
-                Task { @MainActor in self?.onKey?("ArrowLeft", pressed) }
+                Task { @MainActor in self?.sendTrackedKey("ArrowLeft", pressed: pressed) }
             }
             pad.dpad.right.pressedChangedHandler = { [weak self] _, _, pressed in
-                Task { @MainActor in self?.onKey?("ArrowRight", pressed) }
+                Task { @MainActor in self?.sendTrackedKey("ArrowRight", pressed: pressed) }
             }
             pad.buttonMenu.pressedChangedHandler = { [weak self] _, _, pressed in
                 guard pressed else { return }
-                Task { @MainActor in self?.onToggleMenu?() }
+                Task { @MainActor in
+                    guard let self, self.isStarted else { return }
+                    self.releaseHeldInputs()
+                    self.onToggleMenu?()
+                }
             }
         }
         refreshConnectedName()
@@ -127,6 +174,9 @@ final class GamepadInputBridge: ObservableObject {
     private func detach(_ ctrl: GCController) {
         clearHandlers(on: ctrl)
         attachedControllers.removeValue(forKey: ObjectIdentifier(ctrl))
+        if attachedControllers.isEmpty {
+            releaseHeldInputs()
+        }
         refreshConnectedName()
     }
 

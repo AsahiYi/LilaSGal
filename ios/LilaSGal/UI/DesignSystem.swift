@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreImage
 import CoreText
+import ImageIO
 import SwiftUI
 import UIKit
 
@@ -114,106 +115,16 @@ struct ScalePressButtonStyle: ButtonStyle {
 
 extension View {
     @ViewBuilder
-    func lilasGlassCapsule(tint: Color? = nil, interactive: Bool = true) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            if let tint {
-                if interactive {
-                    self.glassEffect(.regular.tint(tint).interactive(), in: Capsule())
-                } else {
-                    self.glassEffect(.regular.tint(tint), in: Capsule())
-                }
-            } else {
-                if interactive {
-                    self.glassEffect(.regular.interactive(), in: Capsule())
-                } else {
-                    self.glassEffect(.regular, in: Capsule())
-                }
-            }
-        } else {
-            self.lilasFallbackGlassCapsule(tint: tint)
-        }
-        #else
-        self.lilasFallbackGlassCapsule(tint: tint)
-        #endif
-    }
-
-    private func lilasFallbackGlassCapsule(tint: Color?) -> some View {
-        self
-            .background {
-                ZStack {
-                    Capsule().fill(.ultraThinMaterial)
-                    if let tint {
-                        Capsule().fill(tint.opacity(0.24))
-                    }
-                }
-            }
-            .overlay {
-                Capsule()
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [.white.opacity(0.45), .white.opacity(0.10)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 0.6
-                    )
-            }
-            .shadow(color: .black.opacity(0.16), radius: 10, x: 0, y: 5)
-    }
-
-    @ViewBuilder
-    func lilasGlassCircle(tint: Color? = nil, interactive: Bool = true) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            if let tint {
-                if interactive {
-                    self.glassEffect(.regular.tint(tint).interactive(), in: Circle())
-                } else {
-                    self.glassEffect(.regular.tint(tint), in: Circle())
-                }
-            } else {
-                if interactive {
-                    self.glassEffect(.regular.interactive(), in: Circle())
-                } else {
-                    self.glassEffect(.regular, in: Circle())
-                }
-            }
-        } else {
-            self.lilasFallbackGlassCircle(tint: tint)
-        }
-        #else
-        self.lilasFallbackGlassCircle(tint: tint)
-        #endif
-    }
-
-    private func lilasFallbackGlassCircle(tint: Color?) -> some View {
-        self
-            .background {
-                ZStack {
-                    Circle().fill(.ultraThinMaterial)
-                    if let tint {
-                        Circle().fill(tint.opacity(0.28))
-                    }
-                }
-            }
-            .overlay {
-                Circle()
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [.white.opacity(0.48), .white.opacity(0.10)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 0.65
-                    )
-            }
-            .shadow(color: .black.opacity(0.18), radius: 10, x: 0, y: 5)
-    }
-
-    @ViewBuilder
-    func lilasGlassCard(cornerRadius: CGFloat = 24, tint: Color? = nil, interactive: Bool = false) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+    func lilasGlass<S: InsettableShape>(
+        in shape: S,
+        tint: Color? = nil,
+        tintOpacity: Double = 0.22,
+        borderOpacity: Double = 0.42,
+        shadowOpacity: Double = 0.16,
+        shadowRadius: CGFloat = 10,
+        shadowY: CGFloat = 5,
+        interactive: Bool = true
+    ) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             if let tint {
@@ -230,21 +141,44 @@ extension View {
                 }
             }
         } else {
-            self.lilasFallbackGlassCard(cornerRadius: cornerRadius, tint: tint)
+            self.lilasFallbackGlass(
+                in: shape,
+                tint: tint,
+                tintOpacity: tintOpacity,
+                borderOpacity: borderOpacity,
+                shadowOpacity: shadowOpacity,
+                shadowRadius: shadowRadius,
+                shadowY: shadowY
+            )
         }
         #else
-        self.lilasFallbackGlassCard(cornerRadius: cornerRadius, tint: tint)
+        self.lilasFallbackGlass(
+            in: shape,
+            tint: tint,
+            tintOpacity: tintOpacity,
+            borderOpacity: borderOpacity,
+            shadowOpacity: shadowOpacity,
+            shadowRadius: shadowRadius,
+            shadowY: shadowY
+        )
         #endif
     }
 
-    private func lilasFallbackGlassCard(cornerRadius: CGFloat, tint: Color?) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        return self
+    private func lilasFallbackGlass<S: InsettableShape>(
+        in shape: S,
+        tint: Color?,
+        tintOpacity: Double,
+        borderOpacity: Double,
+        shadowOpacity: Double,
+        shadowRadius: CGFloat,
+        shadowY: CGFloat
+    ) -> some View {
+        self
             .background {
                 ZStack {
                     shape.fill(.ultraThinMaterial)
                     if let tint {
-                        shape.fill(tint.opacity(0.14))
+                        shape.fill(tint.opacity(tintOpacity))
                     }
                 }
             }
@@ -252,14 +186,35 @@ extension View {
                 shape
                     .strokeBorder(
                         LinearGradient(
-                            colors: [.white.opacity(0.36), .white.opacity(0.08)],
+                            colors: [.white.opacity(borderOpacity), .white.opacity(0.09)],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         ),
                         lineWidth: 0.65
                     )
             }
-            .shadow(color: .black.opacity(0.14), radius: 14, x: 0, y: 8)
+            .shadow(color: .black.opacity(shadowOpacity), radius: shadowRadius, x: 0, y: shadowY)
+    }
+
+    func lilasGlassCapsule(tint: Color? = nil, interactive: Bool = true) -> some View {
+        lilasGlass(in: Capsule(), tint: tint, tintOpacity: 0.24, borderOpacity: 0.45, interactive: interactive)
+    }
+
+    func lilasGlassCircle(tint: Color? = nil, interactive: Bool = true) -> some View {
+        lilasGlass(in: Circle(), tint: tint, tintOpacity: 0.28, borderOpacity: 0.48, shadowOpacity: 0.18, interactive: interactive)
+    }
+
+    func lilasGlassCard(cornerRadius: CGFloat = 24, tint: Color? = nil, interactive: Bool = false) -> some View {
+        lilasGlass(
+            in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous),
+            tint: tint,
+            tintOpacity: 0.14,
+            borderOpacity: 0.36,
+            shadowOpacity: 0.14,
+            shadowRadius: 14,
+            shadowY: 8,
+            interactive: interactive
+        )
     }
 
     @ViewBuilder
@@ -359,39 +314,53 @@ struct LoadedArtwork {
 final class CoverArtworkCache {
     static let shared = CoverArtworkCache()
 
-    private var memory: [UUID: LoadedArtwork] = [:]
-    // [Muse 2026-12-11] 新增：插入顺序数组 + 上限 100 项；原因：memory 字典原来只增不减，游戏一多就常驻一堆封面图；超限淘汰最久未用的（命中时移到队尾，简单 FIFO 近似 LRU，不引入复杂结构）。
-    private var order: [UUID] = []
-    private static let maxEntries = 100
+    private var memory: [String: LoadedArtwork] = [:]
+    private var order: [String] = []
+    private static let maxEntries = 32
+    private static let maxDisplayPixelDimension = 900
     private let ciContext = CIContext(options: [.workingColorSpace: NSNull()])
 
-    func cached(for id: UUID) -> LoadedArtwork? {
-        // [Muse 2026-12-11] 原文：memory[id]；原因：命中也算“用过”，移到队尾，淘汰时最久未用的先走。
-        // memory[id]
-        guard let hit = memory[id] else { return nil }
-        touch(id)
+    private init() {
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.memory.removeAll()
+                self?.order.removeAll()
+            }
+        }
+    }
+
+    private func cacheKey(for game: GameItem) -> String {
+        "\(game.id.uuidString)|\(game.customCoverFileName ?? "")|\(game.coverRelPath)"
+    }
+
+    func cached(for game: GameItem) -> LoadedArtwork? {
+        let key = cacheKey(for: game)
+        guard let hit = memory[key] else { return nil }
+        touch(key)
         return hit
     }
 
-    // [Muse 2026-12-11] 新增：统一入库 + 超限淘汰；原因：load() 里有 4 处 memory[game.id] = result，分散写容易漏淘汰。
-    // [Muse 2026-12-11 10:56] 修复：原名 store 与 load(for:store:) 的参数 store: GameLibraryStore 同名，调用 store(...) 会被解析成那个参数（非函数类型），Codemagic 构建 #1 报 cannot call value of non-function type 'GameLibraryStore'；改名为 storeResult。
-    private func storeResult(_ result: LoadedArtwork, for id: UUID) {
-        if memory[id] == nil {
-            order.append(id)
+    private func storeResult(_ result: LoadedArtwork, for key: String) {
+        if memory[key] == nil {
+            order.append(key)
         } else {
-            touch(id)
+            touch(key)
         }
-        memory[id] = result
+        memory[key] = result
         while order.count > Self.maxEntries, let oldest = order.first {
             order.removeFirst()
             memory.removeValue(forKey: oldest)
         }
     }
 
-    private func touch(_ id: UUID) {
-        if let idx = order.firstIndex(of: id) {
+    private func touch(_ key: String) {
+        if let idx = order.firstIndex(of: key) {
             order.remove(at: idx)
-            order.append(id)
+            order.append(key)
         }
     }
 
@@ -399,12 +368,26 @@ final class CoverArtworkCache {
         ProceduralPosterPalette.palette(for: game).accent
     }
 
+    nonisolated private static func decodeDownsampledImage(at url: URL) -> UIImage? {
+        let srcOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        if let src = CGImageSourceCreateWithURL(url as CFURL, srcOpts as CFDictionary) {
+            let thumbOpts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxDisplayPixelDimension,
+            ]
+            if let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) {
+                return UIImage(cgImage: cg)
+            }
+        }
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return UIImage(data: data)
+    }
+
     func load(for game: GameItem, store: GameLibraryStore) async -> LoadedArtwork {
-        // [Muse 2026-12-11] 原文：if let hit = memory[game.id] { return hit }；原因：命中也要刷新使用顺序，改走 cached(for:)。
-        // if let hit = memory[game.id] {
-        //     return hit
-        // }
-        if let hit = cached(for: game.id) {
+        let key = cacheKey(for: game)
+        if let hit = cached(for: game) {
             return hit
         }
 
@@ -412,15 +395,13 @@ final class CoverArtworkCache {
 
         // Priority 1: Sandboxed online-matched or user-picked custom cover
         if let customURL = store.resolvedCustomCoverURL(for: game) {
-            let customData: Data? = await Task.detached(priority: .utility) {
-                try? Data(contentsOf: customURL)
+            let decoded: UIImage? = await Task.detached(priority: .utility) {
+                Self.decodeDownsampledImage(at: customURL)
             }.value
-            if let data = customData, let uiImage = UIImage(data: data) {
+            if let uiImage = decoded {
                 let extracted = extractVibrantColor(from: uiImage) ?? fallback
                 let result = LoadedArtwork(image: uiImage, dominantColor: extracted)
-                // [Muse 2026-12-11] 原文：memory[game.id] = result；原因：改走统一入库，超限淘汰。
-                // memory[game.id] = result
-                storeResult(result, for: game.id)
+                storeResult(result, for: key)
                 return result
             }
         }
@@ -429,38 +410,35 @@ final class CoverArtworkCache {
         guard !game.coverRelPath.isEmpty,
               let resolved = store.resolveGameURL(for: game) else {
             let result = LoadedArtwork(image: nil, dominantColor: fallback)
-            // [Muse 2026-12-11] 原文：memory[game.id] = result；原因：改走统一入库，超限淘汰。
-            // memory[game.id] = result
-            storeResult(result, for: game.id)
+            storeResult(result, for: key)
             return result
         }
 
         let fileURL = resolved.url.appendingPathComponent(game.coverRelPath)
-        let imageData: Data? = await Task.detached(priority: .utility) {
-            try? Data(contentsOf: fileURL)
+        let decoded: UIImage? = await Task.detached(priority: .utility) {
+            Self.decodeDownsampledImage(at: fileURL)
         }.value
         resolved.stopScope()
 
-        guard let data = imageData, let uiImage = UIImage(data: data) else {
+        guard let uiImage = decoded else {
             let result = LoadedArtwork(image: nil, dominantColor: fallback)
-            // [Muse 2026-12-11] 原文：memory[game.id] = result；原因：改走统一入库，超限淘汰。
-            // memory[game.id] = result
-            storeResult(result, for: game.id)
+            storeResult(result, for: key)
             return result
         }
 
         let extracted = extractVibrantColor(from: uiImage) ?? fallback
         let result = LoadedArtwork(image: uiImage, dominantColor: extracted)
-        // [Muse 2026-12-11] 原文：memory[game.id] = result；原因：改走统一入库，超限淘汰。
-        // memory[game.id] = result
-        storeResult(result, for: game.id)
+        storeResult(result, for: key)
         return result
     }
 
     func invalidate(for id: UUID) {
-        memory.removeValue(forKey: id)
-        // [Muse 2026-12-11] 新增：同步清掉顺序数组；原因：否则 order 里留着已失效的 id，淘汰时会空转、且计数失真。
-        order.removeAll { $0 == id }
+        let prefix = "\(id.uuidString)|"
+        let matching = order.filter { $0.hasPrefix(prefix) }
+        for k in matching {
+            memory.removeValue(forKey: k)
+        }
+        order.removeAll { $0.hasPrefix(prefix) }
     }
 
     private func extractVibrantColor(from image: UIImage) -> Color? {

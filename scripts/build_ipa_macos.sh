@@ -17,7 +17,7 @@ mkdir -p "${OUT_DIR}" "${BUILD_DIR}"
 # [Muse 2026-12-11] 构建前磁盘余量检查：IPA 构建吃磁盘（DerivedData、Rust target、framework 动辄数 GB），
 # 磁盘满会在构建中途以奇怪错误失败；<20GB 直接拒绝并提示清理路径。
 # df -k 在 macOS 与 Linux 下可用空间均为第 4 列（macOS 表头 Available、Linux 表头 Available），用 awk NR==2 取 $4，不假设其他格式。
-_DISK_AVAIL_KB="$(df -k "${BUILD_DIR}" | awk 'NR==2 {print $4}')"
+_DISK_AVAIL_KB="$(df -k -P "${BUILD_DIR}" | awk 'NR==2 {print $4}')"
 if [[ -n "${_DISK_AVAIL_KB}" ]] && [[ "${_DISK_AVAIL_KB}" -lt 20971520 ]]; then
   echo "::error::磁盘可用空间不足 20GB（当前约 $(( _DISK_AVAIL_KB / 1048576 ))GB），拒绝构建；请先清理 ios/build、build/engines/*/cargo-target、~/.cache/vcpkg 后再试。" >&2
   exit 1
@@ -110,7 +110,7 @@ if [[ "${MODE}" == "device" ]]; then
   codesign --verify --strict --deep "${STAGE_DIR}/Payload/LilaSGal.app"
 
   # [Muse 2026-12-13] 原 LilaSGal-unsigned.ipa；改名 AriaS，文件名带版本号 AriaS-<version>-unsigned.ipa
-  APP_VERSION="$(grep -m1 'MARKETING_VERSION' "${IOS_DIR}/project.yml" | sed -E 's/.*"([^"]+)".*/\1/')"
+  APP_VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "${STAGE_DIR}/Payload/LilaSGal.app/Info.plist" 2>/dev/null || grep -m1 'MARKETING_VERSION' "${IOS_DIR}/project.yml" | sed -E 's/.*"([^"]+)".*/\1/')"
   IPA_PATH="${OUT_DIR}/AriaS-${APP_VERSION:-0.0.0}-unsigned.ipa"
   rm -f "${IPA_PATH}" "${IPA_PATH}.sha256"
   (cd "${STAGE_DIR}" && zip -qry "${IPA_PATH}" Payload)
@@ -145,11 +145,11 @@ elif [[ "${MODE}" == "simulator" ]]; then
     SIM_FW_LIST=("${SIM_FW_SRC_DIR}"/*.framework)
     shopt -u nullglob
     if [[ "${#SIM_FW_LIST[@]}" -gt 0 ]]; then
+      rm -rf "${APP_PATH}/Frameworks"
       mkdir -p "${APP_PATH}/Frameworks"
       for fw in "${SIM_FW_LIST[@]}"; do
         fw_name="$(basename "${fw}")"
         echo "  Embedding Simulator ${fw_name} into LilaSGal.app/Frameworks/"
-        rm -rf "${APP_PATH}/Frameworks/${fw_name}"
         cp -R "${fw}" "${APP_PATH}/Frameworks/"
         codesign --force --timestamp=none --sign - "${APP_PATH}/Frameworks/${fw_name}"
       done

@@ -245,6 +245,18 @@ final class BrandIntroAssetCache {
         lock.unlock()
     }
 
+    func evictExcept(skin: BrandIntroSkin?) {
+        lock.lock()
+        if let skin, let keep = prepared[skin] {
+            prepared = [skin: keep]
+        } else {
+            prepared.removeAll()
+            sharedStrokeMap = nil
+            sharedBloomMap = nil
+        }
+        lock.unlock()
+    }
+
     fileprivate func cached(for skin: BrandIntroSkin) -> PreparedBrandIntroAssets? {
         lock.lock()
         defer { lock.unlock() }
@@ -280,12 +292,18 @@ final class BrandIntroAssetCache {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
             let prefix = skin.rawValue
-            guard let stBytes = decodePremultipliedRGBA8(named: "\(prefix)_strokes"),
-                  let ptBytes = decodePremultipliedRGBA8(named: "\(prefix)_petals"),
-                  let flBytes = decodePremultipliedRGBA8(named: "\(prefix)_full") else {
-                self.finishLoad(skin: skin, assets: nil)
-                return
-            }
+            let strokesTex: MTLTexture? = {
+                guard let raw = decodePremultipliedRGBA8(named: "\(prefix)_strokes") else { return nil }
+                return uploadTexture(device: device, from: raw)
+            }()
+            let petalsTex: MTLTexture? = {
+                guard let raw = decodePremultipliedRGBA8(named: "\(prefix)_petals") else { return nil }
+                return uploadTexture(device: device, from: raw)
+            }()
+            let fullTex: MTLTexture? = {
+                guard let raw = decodePremultipliedRGBA8(named: "\(prefix)_full") else { return nil }
+                return uploadTexture(device: device, from: raw)
+            }()
 
             let strokeMapTex: MTLTexture?
             if let existingStrokeMap {
@@ -305,9 +323,9 @@ final class BrandIntroAssetCache {
                 bloomMapTex = nil
             }
 
-            guard let strokesTex = uploadTexture(device: device, from: stBytes),
-                  let petalsTex = uploadTexture(device: device, from: ptBytes),
-                  let fullTex = uploadTexture(device: device, from: flBytes),
+            guard let strokesTex,
+                  let petalsTex,
+                  let fullTex,
                   let strokeMapTex,
                   let bloomMapTex else {
                 self.finishLoad(skin: skin, assets: nil)
@@ -439,6 +457,12 @@ private final class IntroPlaybackSync {
     func setAssetsReady(_ assets: PreparedBrandIntroAssets) {
         lock.lock()
         readyAssets = assets
+        lock.unlock()
+    }
+
+    func clearAssets() {
+        lock.lock()
+        readyAssets = nil
         lock.unlock()
     }
 
@@ -895,8 +919,14 @@ private final class BrandIntroStageViewController: UIViewController {
         fxHosting?.view.removeFromSuperview()
         fxHosting?.removeFromParent()
         fxHosting = nil
+        snapshotView?.image = nil
         snapshotView?.removeFromSuperview()
         snapshotView = nil
+        finalSnapshotImage = nil
+        sync.clearAssets()
+        if !isPreview {
+            BrandIntroAssetCache.shared.evictAll()
+        }
         backdropView.isHidden = true
         // [小染 20261216] Hide the container instead of letting SwiftUI remove the intro from the
         // root ZStack: toggling the overlay out re-evaluates the hierarchy over the Liquid Glass /

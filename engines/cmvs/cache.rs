@@ -8,12 +8,44 @@ use cmvs_core::format::digest::{sha256_reader, to_hex};
 use common::Result;
 use std::{fs, io::{Read, Seek, SeekFrom}, path::{Path, PathBuf}};
 
-fn verified(game: &Path, name: &str, expected: &str) -> Result<fs::File> {
-    let path = game.join(name).canonicalize()?;
+fn find_rel_ci(base: &Path, parts: &[&str]) -> Option<PathBuf> {
+    let mut cur = base.to_path_buf();
+    for (idx, part) in parts.iter().enumerate() {
+        let want_dir = idx + 1 < parts.len();
+        let direct = cur.join(part);
+        if let Ok(md) = fs::symlink_metadata(&direct)
+            && !md.file_type().is_symlink()
+            && ((want_dir && md.is_dir()) || (!want_dir && md.is_file()))
+        {
+            cur = direct;
+            continue;
+        }
+        let rd = fs::read_dir(&cur).ok()?;
+        let mut matched = None;
+        for entry in rd.flatten() {
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_symlink() || (want_dir && !ft.is_dir()) || (!want_dir && !ft.is_file()) {
+                continue;
+            }
+            if entry.file_name().to_string_lossy().eq_ignore_ascii_case(part) {
+                matched = Some(entry.path());
+                break;
+            }
+        }
+        cur = matched?;
+    }
+    Some(cur)
+}
+
+fn verified(game: &Path, parts: &[&str], expected: &str) -> Result<fs::File> {
+    let display = parts.join("/");
+    let resolved = find_rel_ci(game, parts)
+        .ok_or_else(|| format!("缺少天津罪补丁文件 ({display})"))?;
+    let path = resolved.canonicalize()?;
     if !path.starts_with(game) { return Err("patch file outside game".into()); }
     let mut file = fs::File::open(path)?;
     if file.metadata()?.len() > 150 << 20 || to_hex(&sha256_reader(&mut file)?) != expected {
-        return Err(format!("不支持的天津罪补丁版本或文件不完整 ({name})").into());
+        return Err(format!("不支持的天津罪补丁版本或文件不完整 ({display})").into());
     }
     file.rewind()?;
     Ok(file)
@@ -76,23 +108,25 @@ fn complete(dir: &Path) -> std::io::Result<bool> {
 }
 
 pub fn prepare(game: &Path, cache: &Path, cancelled: &dyn Fn() -> bool) -> Result<Option<PathBuf>> {
-    if !game.join("Pk/Scripts.pk").is_file() { return Ok(None); }
+    if find_rel_ci(game, &["Pk", "Scripts.pk"]).is_none() { return Ok(None); }
     let game = game.canonicalize()?;
-    let scripts = verified(&game, "Pk/Scripts.pk", "46d1c5b62f227e07c56fd63d1ab718f03f314b90e333e2d4c67f6b8f3c855a23")?;
-    let updates = verified(&game, "Scriptspk.UPD", "47fa7ef7c927d7b9c3e6502394fe3322366d45d207cbd2d8be79bad8fe93e839")?;
-    verified(&game, "data/pack/script.cpz", "92b367e8c3d2791f1dd2ca8426581974fbb640d2766f2e82ab12383d2f5359e4")?;
-    let v103 = game.join("data/pack/update.cpz").is_file();
+    let v103 = find_rel_ci(&game, &["data", "pack", "update.cpz"]).is_some();
     let version = if v103 { "103" } else { "100" };
-    verified(&game, "data/pack/start.ps3", if v103 {
-        "14a5f200dc0c8dfc00cbc1c3293d09849fd4da060ecdc1d6cbced031691a4986"
-    } else { "c338313949a803e834acf0d746c93f09c4d41f558af8fb6c13ab1ee55aff2bd0" })?;
-    let graphics = verified(&game, "Pk/Graphic.pk", "e681f35ee0b6d311ab7894338462b8f13258d6017c0603ec8a8e7d41d352b9dc")?;
-    if v103 {
-        verified(&game, "data/pack/update.cpz", "110227721cc13338468e3b31ddfd6ffb3d06b0fe94fd799ef2cc5fa0506c3cf8")?;
-    }
     fs::create_dir_all(cache)?;
     let dest = cache.join(format!("amatsu-{version}-utf8-v1"));
+    // Fast reuse path: skip re-hashing ~150 MB of archives when an intact verified cache already exists.
     if dest.is_dir() && complete(&dest)? { return Ok(Some(dest)); }
+    if cancelled() { return Err("cancelled".into()); }
+    let scripts = verified(&game, &["Pk", "Scripts.pk"], "46d1c5b62f227e07c56fd63d1ab718f03f314b90e333e2d4c67f6b8f3c855a23")?;
+    let updates = verified(&game, &["Scriptspk.UPD"], "47fa7ef7c927d7b9c3e6502394fe3322366d45d207cbd2d8be79bad8fe93e839")?;
+    verified(&game, &["data", "pack", "script.cpz"], "92b367e8c3d2791f1dd2ca8426581974fbb640d2766f2e82ab12383d2f5359e4")?;
+    verified(&game, &["data", "pack", "start.ps3"], if v103 {
+        "14a5f200dc0c8dfc00cbc1c3293d09849fd4da060ecdc1d6cbced031691a4986"
+    } else { "c338313949a803e834acf0d746c93f09c4d41f558af8fb6c13ab1ee55aff2bd0" })?;
+    let graphics = verified(&game, &["Pk", "Graphic.pk"], "e681f35ee0b6d311ab7894338462b8f13258d6017c0603ec8a8e7d41d352b9dc")?;
+    if v103 {
+        verified(&game, &["data", "pack", "update.cpz"], "110227721cc13338468e3b31ddfd6ffb3d06b0fe94fd799ef2cc5fa0506c3cf8")?;
+    }
     if cancelled() { return Err("cancelled".into()); }
     let tmp = tempfile::tempdir_in(cache)?;
     let stage = tmp.path();

@@ -124,6 +124,7 @@ struct BrandIntroSettingsView: View {
     @AppStorage("lilas.appearanceMode") private var appearanceRaw: String = AppearanceMode.system.rawValue
     @State private var activeIconChoice: AriaSAppIconChoice = .from(alternateName: UIApplication.shared.alternateIconName)
     @State private var iconSwitchError: String?
+    @State private var isSwitchingIcon = false
 
     private var currentAppearance: AppearanceMode {
         AppearanceMode(rawValue: appearanceRaw) ?? .system
@@ -170,6 +171,9 @@ struct BrandIntroSettingsView: View {
             for skin in orderedSkins {
                 BrandIntroAssetCache.shared.prewarm(skin: skin)
             }
+        }
+        .onDisappear {
+            BrandIntroAssetCache.shared.evictAll()
         }
     }
 
@@ -285,6 +289,7 @@ struct BrandIntroSettingsView: View {
     }
 
     private func selectAppIcon(_ choice: AriaSAppIconChoice) {
+        guard !isSwitchingIcon else { return }
         guard choice != activeIconChoice else {
             LilaSHaptics.light()
             return
@@ -294,10 +299,12 @@ struct BrandIntroSettingsView: View {
             return
         }
         LilaSHaptics.selection()
+        isSwitchingIcon = true
         iconSwitchError = nil
         let currentLang = lang
         UIApplication.shared.setAlternateIconName(choice.alternateIconName) { error in
             Task { @MainActor in
+                isSwitchingIcon = false
                 if let error {
                     let nsError = error as NSError
                     let isContainerPermError = nsError.code == -54
@@ -554,7 +561,6 @@ struct StorageManagementView: View {
     }
 
     private func clearCaches() async {
-        let logURL = LaunchDiagnostics.lastLaunchLogURL
         let cachesRoot = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
         await Task.detached(priority: .userInitiated) {
             let fm = FileManager.default
@@ -562,9 +568,7 @@ struct StorageManagementView: View {
                fm.fileExists(atPath: ariaCache.path) {
                 try? fm.removeItem(at: ariaCache)
             }
-            if fm.fileExists(atPath: logURL.path) {
-                try? fm.removeItem(at: logURL)
-            }
+            LaunchDiagnostics.clearLog()
         }.value
         LilaSHaptics.light()
         clearedBanner = lang.t("缓存与诊断日志已清理")

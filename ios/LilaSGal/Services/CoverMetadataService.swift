@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import UIKit
 
 struct OnlineCoverMatch: Sendable {
@@ -27,22 +28,21 @@ enum CoverMetadataService {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.2"
     }
 
+    private static let jsonDecoder = JSONDecoder()
+    private static let cleanupRegexes: [NSRegularExpression] = [
+        #"\[[^\]]*\]"#,
+        #"【[^】]*】"#,
+        #"\([^)]*\)"#,
+        #"（[^）]*）"#,
+        #"(?i)\b(v\d+(\.\d+)*|ver\.?\s*\d+(\.\d+)*|krkr2?|krkrz|chs|cht|jp|cn|eng|steam|gog|dlc|patch|full|repack)\b"#,
+        #"(全CG版|全cg版|CG版|cg版|全回想版|全语音版|完整汉化版|精翻汉化版|机翻汉化版|硬盘版|免安装版|免安装|汉化版|简体中文版|繁体中文版|简体中文|繁体中文|中文版|完整版|重制版|典藏版|移植版|手机版|破解版|整合版|全CG|全cg|全回想|步兵|无修|生肉|熟肉)"#,
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
     static func sanitizeSearchQuery(_ rawTitle: String) -> String {
         var s = rawTitle
-        // Remove common bracketed release tags and Chinese repack suffixes
-        let patterns = [
-            #"\[[^\]]*\]"#,
-            #"【[^】]*】"#,
-            #"\([^)]*\)"#,
-            #"（[^）]*）"#,
-            #"(?i)\b(v\d+(\.\d+)*|ver\.?\s*\d+(\.\d+)*|krkr2?|krkrz|chs|cht|jp|cn|eng|steam|gog|dlc|patch|full|repack)\b"#,
-            #"(全CG版|全cg版|CG版|cg版|全回想版|全语音版|完整汉化版|精翻汉化版|机翻汉化版|硬盘版|免安装版|免安装|汉化版|简体中文版|繁体中文版|简体中文|繁体中文|中文版|完整版|重制版|典藏版|移植版|手机版|破解版|整合版|全CG|全cg|全回想|步兵|无修|生肉|熟肉)"#,
-        ]
-        for pattern in patterns {
-            if let regex = try? NSRegularExpression(pattern: pattern) {
-                let range = NSRange(s.startIndex..<s.endIndex, in: s)
-                s = regex.stringByReplacingMatches(in: s, options: [], range: range, withTemplate: " ")
-            }
+        for regex in cleanupRegexes {
+            let range = NSRange(s.startIndex..<s.endIndex, in: s)
+            s = regex.stringByReplacingMatches(in: s, options: [], range: range, withTemplate: " ")
         }
         s = s.replacingOccurrences(of: "_", with: " ")
             .replacingOccurrences(of: ".", with: " ")
@@ -70,26 +70,23 @@ enum CoverMetadataService {
     }
 
     /// Downscales and normalizes any downloaded or photo-picked image into a crisp JPEG
-    /// (max 1200px edge) to keep memory and disk footprint tiny.
+    /// (max 1200px edge) via ImageIO thumbnailing so multi-megapixel photos never decode full-size bitmaps.
     static func normalizeCoverJPEG(from rawData: Data, maxDimension: CGFloat = 1200) -> Data? {
-        guard let image = UIImage(data: rawData) else { return nil }
-        let size = image.size
-        guard size.width > 0, size.height > 0 else { return nil }
-
-        let longest = max(size.width, size.height)
-        if longest <= maxDimension {
-            return image.jpegData(compressionQuality: 0.88)
+        let srcOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        if let src = CGImageSourceCreateWithData(rawData as CFData, srcOpts as CFDictionary) {
+            let thumbOpts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: Int(maxDimension),
+            ]
+            if let cgThumb = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) {
+                return UIImage(cgImage: cgThumb).jpegData(compressionQuality: 0.88)
+            }
         }
-
-        let ratio = maxDimension / longest
-        let targetSize = CGSize(width: round(size.width * ratio), height: round(size.height * ratio))
-        let format = UIGraphicsImageRendererFormat.default()
-        format.scale = 1.0
-        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
-        let resized = renderer.image { _ in
-            image.draw(in: CGRect(origin: .zero, size: targetSize))
-        }
-        return resized.jpegData(compressionQuality: 0.88)
+        guard let image = UIImage(data: rawData),
+              image.size.width > 0, image.size.height > 0 else { return nil }
+        return image.jpegData(compressionQuality: 0.88)
     }
 
     // MARK: - Bangumi v0 Game Search
@@ -128,7 +125,7 @@ enum CoverMetadataService {
         guard let (data, resp) = try? await session.data(for: req),
               let http = resp as? HTTPURLResponse,
               (200..<300).contains(http.statusCode),
-              let decoded = try? JSONDecoder().decode(BangumiSearchResponse.self, from: data),
+              let decoded = try? jsonDecoder.decode(BangumiSearchResponse.self, from: data),
               let items = decoded.data,
               !items.isEmpty else {
             return nil
@@ -185,7 +182,7 @@ enum CoverMetadataService {
         guard let (data, resp) = try? await session.data(for: req),
               let http = resp as? HTTPURLResponse,
               (200..<300).contains(http.statusCode),
-              let decoded = try? JSONDecoder().decode(VNDBSearchResponse.self, from: data),
+              let decoded = try? jsonDecoder.decode(VNDBSearchResponse.self, from: data),
               let results = decoded.results,
               !results.isEmpty else {
             return nil

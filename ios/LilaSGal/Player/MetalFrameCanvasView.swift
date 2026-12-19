@@ -58,11 +58,16 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate {
     private var pipelineState: MTLRenderPipelineState?
     // [Muse 2026-12-11] 新增：管线创建失败的可观测状态；原因：原来 buildPipeline 失败只静默黑屏，PlayerContainerView 诊断里看不到。
     private(set) var lastPipelineError: String?
-    private var frameTexture: MTLTexture?
+    private static let ringCapacity = 3
+    private var textureRing: [MTLTexture?] = [nil, nil, nil]
+    private var ringWriteIndex: Int = 0
+    private var currentTexture: MTLTexture?
+    private let inFlightSemaphore = DispatchSemaphore(value: 3)
     private var texturePixelFormat: MTLPixelFormat = .rgba8Unorm
     private var forceOpaqueAlpha: Bool = true
     private var flipYAxis: Bool = false
     private var unchangedStreak: Int = 0
+    private var pendingStreak: Int = 0
 
     var aspectFill: Bool = false
     private(set) var sourceSize: CGSize = .zero
@@ -98,6 +103,7 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate {
     /// Immediately restores 60Hz rendering on user touch or menu dismissal for zero input lag.
     func wakeHighRefreshRate() {
         unchangedStreak = 0
+        pendingStreak = 0
         if let view = hostView, view.preferredFramesPerSecond != 60 {
             view.preferredFramesPerSecond = 60
         }
@@ -154,10 +160,20 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate {
     ) {
         guard width > 0, height > 0, width <= 8192, height <= 8192, strideBytes >= width * 4 else { return }
         let desiredFormat: MTLPixelFormat = isBGRA ? .bgra8Unorm : .rgba8Unorm
-        if frameTexture == nil
-            || frameTexture?.width != width
-            || frameTexture?.height != height
-            || texturePixelFormat != desiredFormat {
+        if Int(sourceSize.width) != width || Int(sourceSize.height) != height || texturePixelFormat != desiredFormat {
+            textureRing = [nil, nil, nil]
+            currentTexture = nil
+            texturePixelFormat = desiredFormat
+            sourceSize = CGSize(width: width, height: height)
+        }
+        ringWriteIndex = (ringWriteIndex + 1) % Self.ringCapacity
+        let slotTex: MTLTexture
+        if let existing = textureRing[ringWriteIndex],
+           existing.width == width,
+           existing.height == height,
+           existing.pixelFormat == desiredFormat {
+            slotTex = existing
+        } else {
             let desc = MTLTextureDescriptor.texture2DDescriptor(
                 pixelFormat: desiredFormat,
                 width: width,
@@ -165,18 +181,19 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate {
                 mipmapped: false
             )
             desc.usage = [.shaderRead]
-            frameTexture = device.makeTexture(descriptor: desc)
-            texturePixelFormat = desiredFormat
-            sourceSize = CGSize(width: width, height: height)
+            guard let created = device.makeTexture(descriptor: desc) else { return }
+            textureRing[ringWriteIndex] = created
+            slotTex = created
         }
         forceOpaqueAlpha = forceOpaque
         flipYAxis = flipY
-        frameTexture?.replace(
+        slotTex.replace(
             region: MTLRegionMake2D(0, 0, width, height),
             mipmapLevel: 0,
             withBytes: pixels,
             bytesPerRow: strideBytes
         )
+        currentTexture = slotTex
     }
 
     /// Maps a point in UIKit view points into exact displayed frame pixel coordinates
@@ -227,22 +244,29 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate {
     }
 
     func draw(in view: MTKView) {
+        guard inFlightSemaphore.wait(timeout: .now()) == .success else { return }
+
         if let outcome = onFrameTick?(self) {
             switch outcome {
             case .ready:
                 unchangedStreak = 0
+                pendingStreak = 0
                 if view.preferredFramesPerSecond != 60 {
                     view.preferredFramesPerSecond = 60
                 }
             case .unchanged:
                 unchangedStreak += 1
+                pendingStreak = 0
                 // After ~0.4s of static visual novel dialogue, lower idle polling to 15fps
                 // to dramatically reduce GPU/CPU burn and heat.
                 if unchangedStreak == 24 && view.preferredFramesPerSecond != 15 {
                     view.preferredFramesPerSecond = 15
                 }
             case .pending:
-                break
+                pendingStreak += 1
+                if (currentTexture == nil || pendingStreak >= 24) && view.preferredFramesPerSecond != 15 {
+                    view.preferredFramesPerSecond = 15
+                }
             }
         }
 
@@ -250,10 +274,11 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate {
               let renderPass = view.currentRenderPassDescriptor,
               let cmdBuf = commandQueue.makeCommandBuffer(),
               let encoder = cmdBuf.makeRenderCommandEncoder(descriptor: renderPass) else {
+            inFlightSemaphore.signal()
             return
         }
 
-        if let pipeline = pipelineState, let tex = frameTexture, sourceSize.width > 0, sourceSize.height > 0 {
+        if let pipeline = pipelineState, let tex = currentTexture, sourceSize.width > 0, sourceSize.height > 0 {
             let viewW = max(1.0, Float(view.drawableSize.width))
             let viewH = max(1.0, Float(view.drawableSize.height))
             let srcAspect = Float(sourceSize.width / sourceSize.height)
@@ -285,6 +310,8 @@ final class MetalFrameRenderer: NSObject, MTKViewDelegate {
         }
 
         encoder.endEncoding()
+        let sem = inFlightSemaphore
+        cmdBuf.addCompletedHandler { _ in sem.signal() }
         cmdBuf.present(drawable)
         cmdBuf.commit()
     }

@@ -21,12 +21,15 @@ enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var resolved: AppLanguage {
-        guard self == .system else { return self }
+    private static let cachedSystemResolved: AppLanguage = {
         let preferred = Locale.preferredLanguages.first?.lowercased() ?? "zh"
         if preferred.hasPrefix("ja") { return .ja }
         if preferred.hasPrefix("zh") { return .zhHans }
         return .en
+    }()
+
+    var resolved: AppLanguage {
+        self == .system ? Self.cachedSystemResolved : self
     }
 
     var locale: Locale {
@@ -51,6 +54,7 @@ enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
     private static let jaTable: [String: String] = [
         // Common & Appearance
         "设置": "設定",
+        "返回": "戻る",
         "完成": "完了",
         "关闭": "閉じる",
         "取消": "キャンセル",
@@ -158,7 +162,6 @@ enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
         "本地导入游戏": "ローカル保存ゲーム",
         "存档备份快照": "セーブバックアップ",
         "引擎与封面缓存": "エンジン・ジャケットキャッシュ",
-        "启动诊断日志_项": "起動診断ログ",
         "总计占用": "合計使用量",
         "计算中…": "計算中…",
         "清理引擎缓存与诊断日志": "キャッシュと診断ログを削除",
@@ -235,6 +238,7 @@ enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
     private static let enTable: [String: String] = [
         // Common & Appearance
         "设置": "Settings",
+        "返回": "Back",
         "完成": "Done",
         "关闭": "Close",
         "取消": "Cancel",
@@ -342,7 +346,6 @@ enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
         "本地导入游戏": "Imported Games",
         "存档备份快照": "Save Snapshots",
         "引擎与封面缓存": "Engine & Cover Cache",
-        "启动诊断日志_项": "Diagnostic Logs",
         "总计占用": "Total Usage",
         "计算中…": "Calculating…",
         "清理引擎缓存与诊断日志": "Clear Cache & Diagnostic Logs",

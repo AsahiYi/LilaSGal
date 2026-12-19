@@ -8,6 +8,9 @@ options:
 
 settings:
   base:
+    # [Neon 20261219] 0.3.4 (35): unified Option 2A LilaS loading stage, Siglus Chinese pack & Steam
+    # multi-language compatibility + arm64 rebuild, SoftPAL wgpu adapter limits, FVP non-panicking
+    # readback & panic diagnostics, and Carbon full-stack P0-P3 concurrency/memory/ZIP hardening.
     # [Neon 20261217] 0.3.3 (34): real-device engine rebuild — krkr2 motionplayer `varibleKeys`
     # class-object-safe raw callbacks (《魔女的夜宴》 crash), artemis `pc-hlsl` shader fallback +
     # P0-1/2/3 & P1-4 memory/readback fixes (《ATRI》).
@@ -16,11 +19,11 @@ settings:
     # Acknowledgements, and friendly sideload-container guidance for App Icon switching (-54).
     # [Neon 20261216] 0.3.1 (32): fix LilaS intro Safe-Area 12.5pt offset (double mini-flower ghosting),
     # soften sweep sheen & unify sRGB pipeline; add 4-tile App Icon switcher inside Settings -> LilaS.
-    # [小染 20261216] 0.3.0 (31): real-device flash fix #2 — static final-logo snapshot during the
+    # [Neon 20261216] 0.3.0 (31): real-device flash fix #2 — static final-logo snapshot during the
     # fade (no CAMetalLayer in the fade) + keep the intro overlay mounted (no root ZStack change).
     # Three-state AppIcon (Light/Dark/Tinted).
-    MARKETING_VERSION: "0.3.3"
-    CURRENT_PROJECT_VERSION: "34"
+    MARKETING_VERSION: "0.3.4"
+    CURRENT_PROJECT_VERSION: "35"
     # [Codex 2026-12-14] 原 0.2.11 (22)，新增 CMVS。
     # [Codex 2026-12-13] 原 0.2.10 (21)，修复退出与启动显示，更新盘面。
     # [Codex 2026-12-13] 新版 CD 首页。原 MARKETING_VERSION 为 "0.2.9"，CURRENT_PROJECT_VERSION 为 "20"。

@@ -444,9 +444,15 @@ final class GameLibraryStore: ObservableObject {
             }
             return nil
         }()
-        let pathDisplay = folderURL.lastPathComponent
 
-        if let idx = games.firstIndex(where: { $0.importMode == .inPlaceBookmark && $0.storedPath == pathDisplay }) {
+        if let idx = games.firstIndex(where: { existing in
+            guard existing.importMode == .inPlaceBookmark else { return false }
+            if let existingPath = resolvedBookmarkStandardizedPath(for: existing) {
+                return existingPath == outerPath
+            }
+            return existing.storedPath == outerPath
+        }) {
+            games[idx].storedPath = outerPath
             games[idx].bookmarkData = bookmark
             games[idx].relativeSubpath = nestedSubpath
             applyDetectionReport(report, toIndex: idx)
@@ -458,7 +464,7 @@ final class GameLibraryStore: ObservableObject {
             let item = makeGameItem(
                 from: report,
                 mode: .inPlaceBookmark,
-                storedPath: pathDisplay,
+                storedPath: outerPath,
                 relativeSubpath: nestedSubpath,
                 bookmark: bookmark
             )
@@ -467,6 +473,20 @@ final class GameLibraryStore: ObservableObject {
             showToast("已原地导入：\(item.title)（\(report.engineName)）")
         }
         saveCatalog()
+    }
+
+    private func resolvedBookmarkStandardizedPath(for item: GameItem) -> String? {
+        guard let data = item.bookmarkData else { return nil }
+        var stale = false
+        guard let url = try? URL(
+            resolvingBookmarkData: data,
+            options: [.withoutUI],
+            relativeTo: nil,
+            bookmarkDataIsStale: &stale
+        ) else {
+            return nil
+        }
+        return url.standardizedFileURL.path
     }
 
     /// Import Mode B: Extract `.zip` archive directly into `Documents/Games/<ArchiveName>`.

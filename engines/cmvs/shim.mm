@@ -22,19 +22,62 @@ using Error = ShinkiEmuError;
 using Frame = std::shared_ptr<std::vector<uint8_t>>;
 Bytes bytes(const char *s) { return {(const uint8_t *)s, s ? strlen(s) : 0}; }
 NSString *stringOf(Bytes b) {
-    return [[NSString alloc] initWithBytes:b.data length:b.len encoding:NSUTF8StringEncoding];
+    if (!b.data || !b.len) return @"";
+    NSString *s = [[NSString alloc] initWithBytes:b.data length:b.len encoding:NSUTF8StringEncoding];
+    return s ?: @"";
 }
 id json(CmvsApple *h) {
+    if (!h) return nil;
     const char *s = cmvs_apple_text(h);
-    return [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:s length:strlen(s)] options:0 error:nil];
+    if (!s || !s[0]) return nil;
+    NSData *data = [NSData dataWithBytes:s length:strlen(s)];
+    return data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+}
+NSDictionary *dictJson(CmvsApple *h) {
+    id obj = json(h);
+    return [obj isKindOfClass:[NSDictionary class]] ? (NSDictionary *)obj : nil;
+}
+NSString *strField(NSDictionary *d, NSString *key) {
+    id v = d[key];
+    return [v isKindOfClass:[NSString class]] ? (NSString *)v : @"";
+}
+NSString *resolveSubpathCI(NSString *base, NSArray<NSString *> *parts, BOOL wantDir) {
+    NSString *cur = base;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    for (NSUInteger idx = 0; idx < parts.count; ++idx) {
+        BOOL last = (idx + 1 == parts.count);
+        BOOL expectDir = last ? wantDir : YES;
+        NSString *target = parts[idx];
+        NSString *direct = [cur stringByAppendingPathComponent:target];
+        BOOL isDir = NO;
+        if ([fm fileExistsAtPath:direct isDirectory:&isDir] && isDir == expectDir) {
+            cur = direct;
+            continue;
+        }
+        NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:cur error:nil];
+        NSString *matched = nil;
+        for (NSString *item in items) {
+            if ([item caseInsensitiveCompare:target] == NSOrderedSame) {
+                NSString *cand = [cur stringByAppendingPathComponent:item];
+                if ([fm fileExistsAtPath:cand isDirectory:&isDir] && isDir == expectDir) {
+                    matched = cand;
+                    break;
+                }
+            }
+        }
+        if (!matched) return nil;
+        cur = matched;
+    }
+    return cur;
 }
 int fail(Error *e, const char *s) {
+    const char *msg = s ? s : "unknown CMVS error";
     if (e) {
         *e = {};
         e->code_len = 4;
         memcpy(e->code, "cmvs", 4);
-        e->message_len = (uint32_t)std::min(strlen(s), sizeof(e->message));
-        memcpy(e->message, s, e->message_len);
+        e->message_len = (uint32_t)std::min(strlen(msg), sizeof(e->message));
+        memcpy(e->message, msg, e->message_len);
     }
     return ShinkiEmuCORE_ERROR;
 }
@@ -57,34 +100,43 @@ struct Session {
     bool paused = false;
     std::deque<Input> pending;
     Frame frame;
+    Frame pool[3];
     std::thread worker;
-    ~Session() { cmvs_apple_destroy(h); }
+    ~Session() { if (h) cmvs_apple_destroy(h); }
 
     void events() {
         while (!stop && cmvs_apple_next_event(h) == 1) {
-            NSDictionary *ev = json(h);
-            NSString *kind = ev[@"kind"];
-            if ([kind isEqual:@"message"] || [kind isEqual:@"title"]) {
-                bool modal = [kind isEqual:@"message"];
+            NSDictionary *ev = dictJson(h);
+            if (!ev) continue;
+            NSString *kind = strField(ev, @"kind");
+            if ([kind isEqualToString:@"message"] || [kind isEqualToString:@"title"]) {
+                bool modal = [kind isEqualToString:@"message"];
+                NSString *text = strField(ev, @"text");
+                NSString *title = strField(ev, @"title");
                 ShinkiEmuWindowButton buttons[] = {{1,0,bytes("确定")}, {2,0,bytes("取消")}};
                 ShinkiEmuWindowRequest q{};
                 q.session_epoch = epoch; q.context_epoch = 1; q.request_id = ++request;
                 q.kind = modal ? ShinkiEmuWINDOW_MODAL : ShinkiEmuWINDOW_TITLE;
-                q.text = bytes([ev[@"text"] UTF8String]);
-                q.caption = bytes([ev[@"title"] UTF8String]);
+                q.text = bytes(text.UTF8String);
+                q.caption = bytes(title.UTF8String);
                 if (modal) {
                     q.buttons = buttons;
-                    q.button_count = [ev[@"confirm"] boolValue] ? 2 : 1;
+                    id confirmVal = ev[@"confirm"];
+                    bool confirm = [confirmVal respondsToSelector:@selector(boolValue)] && [confirmVal boolValue];
+                    q.button_count = confirm ? 2 : 1;
                 }
                 ShinkiEmuWindowResult answer{};
                 Error e{};
                 bool ok = host.window.request && !host.window.request(host.window.context, &q, &answer, &e);
                 if (modal) cmvs_apple_message(h, ok && answer.selected_button == 1);
-            } else if ([kind isEqual:@"font"]) {
+            } else if ([kind isEqualToString:@"font"]) {
                 cmvs_apple_font(h, nullptr); // Host font selection lives in game settings.
-            } else if ([kind isEqual:@"comment"]) {
-                cmvs_apple_comment(h, [ev[@"id"] unsignedIntValue], [ev[@"text"] UTF8String]);
-            } else if ([kind isEqual:@"audioPaused"]) {
+            } else if ([kind isEqualToString:@"comment"]) {
+                id idVal = ev[@"id"];
+                uint32_t cid = [idVal respondsToSelector:@selector(unsignedIntValue)] ? [idVal unsignedIntValue] : 0;
+                NSString *text = strField(ev, @"text");
+                cmvs_apple_comment(h, cid, text.UTF8String);
+            } else if ([kind isEqualToString:@"audioPaused"]) {
                 if (cmvs_apple_restart_audio(h) == 0) cmvs_apple_pause(h, false);
             }
         }
@@ -135,10 +187,30 @@ struct Session {
                         fail(&status.error, cmvs_apple_text(h));
                         break;
                     }
-                    auto next = std::make_shared<std::vector<uint8_t>>(pixels, pixels + surface.stride * surface.raster.height);
+                    const size_t byteLen = (size_t)surface.stride * surface.raster.height;
+                    Frame next;
                     {
                         std::lock_guard guard(lock);
-                        frame.swap(next);
+                        for (auto &cand : pool) {
+                            if (cand && cand.use_count() == 1) {
+                                next = cand;
+                                break;
+                            }
+                        }
+                    }
+                    if (!next) {
+                        next = std::make_shared<std::vector<uint8_t>>(byteLen);
+                        std::lock_guard guard(lock);
+                        for (auto &slot : pool) {
+                            if (!slot) { slot = next; break; }
+                        }
+                    } else if (next->size() != byteLen) {
+                        next->resize(byteLen);
+                    }
+                    memcpy(next->data(), pixels, byteLen);
+                    {
+                        std::lock_guard guard(lock);
+                        frame = next;
                         generation++;
                         timestamp = duration_cast<nanoseconds>(now.time_since_epoch()).count();
                     }
@@ -168,9 +240,12 @@ int describe(ShinkiEmuDescriptor *d, Error *) {
 }
 int probe(Bytes root, ShinkiEmuProbeResult *out, Error *) {
     if (!out) return ShinkiEmuINVALID_ARGUMENT;
-    NSString *dir = [stringOf(root) stringByAppendingPathComponent:@"data/pack"];
-    for (NSString *file in @[@"script.cpz",@"start.ps3"])
-        if (![NSFileManager.defaultManager fileExistsAtPath:[dir stringByAppendingPathComponent:file]]) return ShinkiEmuNO_MATCH;
+    NSString *rootPath = stringOf(root);
+    if (!rootPath.length) return ShinkiEmuNO_MATCH;
+    if (!resolveSubpathCI(rootPath, @[@"data", @"pack", @"script.cpz"], NO) ||
+        !resolveSubpathCI(rootPath, @[@"data", @"pack", @"start.ps3"], NO)) {
+        return ShinkiEmuNO_MATCH;
+    }
     *out = {bytes("cmvs"),bytes("cpz"),9500,0};
     return 0;
 }
@@ -179,8 +254,14 @@ NSDictionary *fontChoice(CmvsApple *h, NSString *custom) {
     NSString *bundle = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"LilaCMVS.framework/Noto.otf"];
     for (NSString *path in @[custom ?: @"",bundle ?: @""]) {
         if (!path.length || cmvs_apple_inspect_font(h,path.fileSystemRepresentation) < 0) continue;
-        for (NSDictionary *face in json(h)) {
-            if ([face[@"cjk"] intValue] == 2) return @{@"font":path,@"face":face[@"index"]};
+        id faces = json(h);
+        if (![faces isKindOfClass:[NSArray class]]) continue;
+        for (id item in (NSArray *)faces) {
+            if (![item isKindOfClass:[NSDictionary class]]) continue;
+            NSDictionary *face = (NSDictionary *)item;
+            if ([face[@"cjk"] respondsToSelector:@selector(intValue)] && [face[@"cjk"] intValue] == 2 && face[@"index"]) {
+                return @{@"font":path,@"face":face[@"index"]};
+            }
         }
     }
     return nil;
@@ -190,38 +271,53 @@ int start(const ShinkiEmuOpenRequest *r, ShinkiEmuOpenResult *out, Error *e) {
     *out = {};
     @autoreleasepool {
         auto s = std::make_unique<Session>();
+        if (!s->h) return fail(e, "无法初始化 CMVS 实例");
         s->epoch = r->session_epoch;
         s->host = r->host;
         NSString *root = [stringOf(r->game_path) stringByResolvingSymlinksInPath];
         NSMutableDictionary *args = [NSMutableDictionary dictionary];
-        for (size_t i=0; i<r->configuration_count; ++i) {
-            auto &cfg = r->configuration[i];
-            NSString *key = stringOf(cfg.id);
-            if (key) args[key] = stringOf(cfg.value.text);
+        if (r->configuration && r->configuration_count > 0) {
+            for (size_t i=0; i<r->configuration_count; ++i) {
+                auto &cfg = r->configuration[i];
+                NSString *key = stringOf(cfg.id);
+                if (key.length) args[key] = stringOf(cfg.value.text);
+            }
         }
         NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:args[@"game_uuid"] ?: @""];
         if (!uuid || !root.length) return fail(e,"缺少 CMVS 游戏标识或目录");
         NSString *sub = [@"AriaS/CMVS" stringByAppendingPathComponent:uuid.UUIDString];
         auto directory = ^NSString *(NSSearchPathDirectory type) {
-            return [NSSearchPathForDirectoriesInDomains(type, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:sub];
+            NSString *base = NSSearchPathForDirectoriesInDomains(type, NSUserDomainMask, YES).firstObject ?: NSTemporaryDirectory();
+            return [base stringByAppendingPathComponent:sub];
         };
         NSString *cache = directory(NSCachesDirectory);
         NSString *user = directory(NSApplicationSupportDirectory);
         auto h = s->h;
         if (aria_prepare(h,root.fileSystemRepresentation,cache.fileSystemRepresentation,(void *)r,cancelled) < 0)
             return cancelled((void *)r) ? ShinkiEmuCANCELLED : fail(e,cmvs_apple_text(h));
-        id overlay = json(h)[@"cache"];
+        NSDictionary *prepInfo = dictJson(h);
+        id rawOverlay = prepInfo[@"cache"];
+        NSString *overlay = [rawOverlay isKindOfClass:[NSString class]] ? (NSString *)rawOverlay : @"";
         NSMutableDictionary *cfg = [fontChoice(h,args[@"font"]) mutableCopy];
         if (!cfg) return fail(e,"未找到可读的中日文字体，请在游戏设置中指定 CJK 字体");
-        [cfg addEntriesFromDictionary:@{@"root":root,@"user":user,@"cache":overlay,@"encoding":args[@"encoding"] ?: @"auto",
+        NSString *encArg = [args[@"encoding"] isKindOfClass:[NSString class]] && [args[@"encoding"] length] ? args[@"encoding"] : @"auto";
+        [cfg addEntriesFromDictionary:@{@"root":root,@"user":user,@"cache":overlay,@"encoding":encArg,
           @"game_savedata":@NO,@"native_audio":@YES,@"metal":@NO,@"skip_auto_resume":@NO,
           @"continue_without_snapshot":@NO,@"block_presumed":@NO,@"block_unreviewed":@NO}];
         NSData *data = [NSJSONSerialization dataWithJSONObject:cfg options:0 error:nil];
+        if (!data) return fail(e, "CMVS 配置序列化失败");
         NSString *config = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+        if (!config.length) return fail(e, "CMVS 配置编码失败");
         if (cancelled((void *)r)) return ShinkiEmuCANCELLED;
         if (cmvs_apple_open(h,config.UTF8String) < 0) return fail(e,cmvs_apple_text(h));
-        NSArray *size = json(h)[@"size"];
-        uint32_t w = [size[0] unsignedIntValue], height = [size[1] unsignedIntValue];
+        NSDictionary *openInfo = dictJson(h);
+        id rawSize = openInfo[@"size"];
+        if (![rawSize isKindOfClass:[NSArray class]] || [(NSArray *)rawSize count] < 2) {
+            return fail(e, "invalid CMVS surface metadata");
+        }
+        NSArray *size = (NSArray *)rawSize;
+        uint32_t w = [size[0] respondsToSelector:@selector(unsignedIntValue)] ? [size[0] unsignedIntValue] : 0;
+        uint32_t height = [size[1] respondsToSelector:@selector(unsignedIntValue)] ? [size[1] unsignedIntValue] : 0;
         if (!w || !height || w > 16384 || height > 16384 || (uint64_t)w*height*4 > ShinkiEmuMAX_FRAME_BYTES)
             return fail(e,"invalid CMVS surface");
         s->surface = {ShinkiEmuSURFACE_CPU,ShinkiEmuPIXEL_RGBA8,ShinkiEmuCOLOR_SRGB,ShinkiEmuALPHA_OPAQUE,
@@ -235,6 +331,7 @@ int start(const ShinkiEmuOpenRequest *r, ShinkiEmuOpenResult *out, Error *e) {
 }
 
 int input(void *ptr, const ShinkiEmuInputEvent *events, size_t count, Error *) {
+    if (!ptr || (count > 0 && !events)) return ShinkiEmuINVALID_ARGUMENT;
     auto &s = *static_cast<Session *>(ptr);
     std::lock_guard guard(s.lock);
     if (s.paused) return 0;
@@ -271,6 +368,7 @@ int input(void *ptr, const ShinkiEmuInputEvent *events, size_t count, Error *) {
     return 0;
 }
 int control(void *ptr, uint32_t code, Error *) {
+    if (!ptr) return ShinkiEmuINVALID_ARGUMENT;
     auto &s = *static_cast<Session *>(ptr);
     if (code != ShinkiEmuCONTROL_PAUSE && code != ShinkiEmuCONTROL_RESUME) return ShinkiEmuUNSUPPORTED;
     std::lock_guard guard(s.lock);
@@ -280,6 +378,7 @@ int control(void *ptr, uint32_t code, Error *) {
     return 0;
 }
 int state(void *ptr, ShinkiEmuSessionState *out, Error *) {
+    if (!ptr || !out) return ShinkiEmuINVALID_ARGUMENT;
     auto &s = *static_cast<Session *>(ptr);
     std::lock_guard guard(s.lock);
     *out = s.status;
@@ -287,6 +386,7 @@ int state(void *ptr, ShinkiEmuSessionState *out, Error *) {
     return 0;
 }
 int frame(void *ptr, ShinkiEmuFrameIdentity prev, ShinkiEmuFrameSurface *out, Error *) {
+    if (!ptr || !out) return ShinkiEmuINVALID_ARGUMENT;
     auto &s = *static_cast<Session *>(ptr);
     std::lock_guard guard(s.lock);
     *out = {};
@@ -305,15 +405,17 @@ int frame(void *ptr, ShinkiEmuFrameIdentity prev, ShinkiEmuFrameSurface *out, Er
     return 0;
 }
 void cancel(void *ptr) {
+    if (!ptr) return;
     auto &s = *static_cast<Session *>(ptr);
     // [Codex 2026-12-14] 同步暂停等待的谓词，避免退出时漏掉唤醒。
     { std::lock_guard guard(s.lock); s.stop = true; }
     s.wake.notify_all();
 }
 int finish(void *ptr, Error *e) {
+    if (!ptr) return ShinkiEmuINVALID_ARGUMENT;
     std::unique_ptr<Session> s(static_cast<Session *>(ptr));
     cancel(ptr);
-    s->worker.join();
+    if (s->worker.joinable()) s->worker.join();
     if (cmvs_apple_save_preferences(s->h) < 0) return fail(e,cmvs_apple_text(s->h));
     return 0;
 }

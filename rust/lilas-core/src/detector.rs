@@ -3,8 +3,9 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-const MAX_ENTRIES: usize = 2048;
-const MAX_HEADER_READS: usize = 512;
+const MAX_ENTRIES_PER_DIR: usize = 1536;
+const MAX_TOTAL_ENTRIES: usize = 8192;
+const MAX_HEADER_READS: usize = 1024;
 const MAX_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 const HEADER_PROBE_LEN: usize = 64;
 
@@ -154,6 +155,56 @@ fn engine_meta(id: &str) -> EngineMeta {
     }
 }
 
+fn entry_boot_priority(engine_id: &str, rel: &str) -> u8 {
+    let file = rel
+        .rsplit('/')
+        .next()
+        .unwrap_or(rel)
+        .to_ascii_lowercase();
+    let rel_lower = rel.to_ascii_lowercase();
+    match engine_id {
+        "krkr" => match file.as_str() {
+            "startup.tjs" => 100,
+            "data.xp3" => 90,
+            _ => 10,
+        },
+        "siglus" => match file.as_str() {
+            "scene.chs" | "scene.gbk" | "scene_chs.pck" | "scenechs.pck" => 100,
+            "scenezh.pck" | "scenecn.pck" | "scenezhtw.pck" => 95,
+            "scene.pck" => 90,
+            "sceneen.pck" | "scenede.pck" | "scenees.pck" | "scenefr.pck" | "sceneid.pck" => 85,
+            _ => 10,
+        },
+        "onscripter" => match file.as_str() {
+            "0.txt" | "00.txt" => 95,
+            "nscript.dat" | "nscr_sec.dat" | "onscript.nt2" | "onscript.nt3" | "nscript.___" => 90,
+            _ => 10,
+        },
+        "artemis" => match file.as_str() {
+            "startup.ast" => 100,
+            "root.pfs" | "root.pfs.000" => 95,
+            _ => 10,
+        },
+        "softpal" => match file.as_str() {
+            "system.pac" => 100,
+            "script.pac" | "data.pac" => 90,
+            _ => 10,
+        },
+        "ethornell" => match file.as_str() {
+            "sysgrp.arc" | "system.arc" | "data01000.arc" => 95,
+            _ => 10,
+        },
+        "cmvs" => {
+            if rel_lower.ends_with("data/pack/script.cpz") || file == "script.cpz" {
+                100
+            } else {
+                10
+            }
+        }
+        _ => 10,
+    }
+}
+
 fn add_score(
     scores: &mut HashMap<&'static str, (u8, Vec<String>, Option<String>)>,
     id: &'static str,
@@ -166,9 +217,34 @@ fn add_score(
     if slot.1.len() < 8 && !slot.1.contains(&signal) {
         slot.1.push(signal);
     }
-    if slot.2.is_none() && entry_file.is_some() {
-        slot.2 = entry_file;
+    if let Some(new_entry) = entry_file {
+        let replace = match &slot.2 {
+            None => true,
+            Some(cur) => entry_boot_priority(id, &new_entry) > entry_boot_priority(id, cur),
+        };
+        if replace {
+            slot.2 = Some(new_entry);
+        }
     }
+}
+
+fn has_ascii_word_tag(name_lower: &str, tag: &str) -> bool {
+    let bytes = name_lower.as_bytes();
+    let needle = tag.as_bytes();
+    if needle.is_empty() || bytes.len() < needle.len() {
+        return false;
+    }
+    for i in 0..=(bytes.len() - needle.len()) {
+        if &bytes[i..i + needle.len()] == needle {
+            let left_ok = i == 0 || !bytes[i - 1].is_ascii_alphabetic();
+            let right_ok =
+                i + needle.len() == bytes.len() || !bytes[i + needle.len()].is_ascii_alphabetic();
+            if left_ok && right_ok {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 // [Muse 2026-12-11] 原文：
@@ -188,8 +264,16 @@ fn add_score(
 // 简体特有字只取日文用繁体写法（或无对应汉字）的字，繁体特有字只取现代日文基本不用的字；
 // 九州体/旧字体标题等边界情况仍可能误判，见各表注释。
 fn looks_chinese_hint(name_lower: &str) -> bool {
-    let keywords = ["chs", "cht", "cn", "zh", "汉化", "中文", "简体", "繁體", "补丁", "gbk"];
-    if keywords.iter().any(|k| name_lower.contains(k)) {
+    if ["chs", "cn", "zh", "gbk"]
+        .iter()
+        .any(|k| has_ascii_word_tag(name_lower, k))
+    {
+        return true;
+    }
+    if ["汉化", "中文", "简体", "补丁"]
+        .iter()
+        .any(|k| name_lower.contains(k))
+    {
         return true;
     }
     // 简体特有字：日文对应写法是繁体字（或无对应汉字），如 汉→漢、语→語、说→説。
@@ -219,24 +303,26 @@ fn looks_japanese_hint(name_lower: &str) -> bool {
 
 // [Muse 2026-12-11] 新增：繁体提示与简体提示分开跟踪，繁体建议 big5 而非 gbk。
 fn looks_traditional_hint(name_lower: &str) -> bool {
-    if ["cht", "繁體", "繁体", "big5"]
+    if ["cht", "big5", "zhtw"]
         .iter()
-        .any(|k| name_lower.contains(k))
+        .any(|k| has_ascii_word_tag(name_lower, k))
     {
         return true;
     }
+    if ["繁體", "繁体"].iter().any(|k| name_lower.contains(k)) {
+        return true;
+    }
     // 繁体特有字：现代日文基本不用的繁体写法（如 體→体、學→学）。
-    // 刻意排除日文仍用的字（如 龍「龍が如く」、機、館、過/達/運/動「過去/友達/運動/動物」）。
+    // 刻意排除日文常用字（話/謝/誰/頭/義/鏡/長/門/問/間/龍/機/館/過/達/運/動等）。
     name_lower
         .chars()
         .any(|c| TRADITIONAL_ONLY_CHARS.contains(&c))
 }
 
-/// 繁体特有字表（与 SIMPLIFIED_ONLY_CHARS 一一对应，如 讀↔读、說↔说）。
+/// 繁体特有字表（排除现代日文常用新字体：話/謝/誰/頭/義/鏡/長/門/問/間）。
 const TRADITIONAL_ONLY_CHARS: &[char] = &[
-    '體', '學', '讀', '說', '讓', '認', '識', '試', '視', '話', '謝', '誰', '頭', '對', '關',
-    '義', '僅', '網', '錄', '鐵', '錢', '鏡', '長', '門', '問', '間', '靈', '廣', '觸', '觀',
-    '龜', '歲', '寫', '賣', '麼', '嗎', '呢', '這', '與',
+    '體', '學', '讀', '說', '讓', '認', '識', '試', '視', '對', '關', '僅', '網', '錄', '鐵',
+    '錢', '靈', '廣', '觸', '觀', '龜', '歲', '寫', '賣', '麼', '嗎', '呢', '這', '與',
 ];
 
 fn is_cover_ext(ext: &str) -> bool {
@@ -255,16 +341,50 @@ fn cover_priority(name_lower: &str) -> u8 {
     }
 }
 
+fn find_child_ci(base: &Path, target: &str, want_dir: bool) -> Option<PathBuf> {
+    let direct = base.join(target);
+    if let Ok(md) = fs::symlink_metadata(&direct) {
+        if !md.file_type().is_symlink() && ((want_dir && md.is_dir()) || (!want_dir && md.is_file())) {
+            return Some(direct);
+        }
+    }
+    let rd = fs::read_dir(base).ok()?;
+    for entry in rd.flatten() {
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_symlink() || (want_dir && !ft.is_dir()) || (!want_dir && !ft.is_file()) {
+            continue;
+        }
+        if entry.file_name().to_string_lossy().eq_ignore_ascii_case(target) {
+            return Some(entry.path());
+        }
+    }
+    None
+}
+
+fn find_rel_file_ci(root: &Path, parts: &[&str]) -> Option<PathBuf> {
+    let mut cur = root.to_path_buf();
+    for (idx, part) in parts.iter().enumerate() {
+        let is_last = idx + 1 == parts.len();
+        cur = find_child_ci(&cur, part, !is_last)?;
+    }
+    Some(cur)
+}
+
 fn collect_scan_dirs(root: &Path) -> Vec<PathBuf> {
     let mut dirs = vec![root.to_path_buf()];
+    // Note: "savedata" is intentionally excluded so large save folders neither waste scan budget
+    // nor pollute cover/encoding heuristics.
     let known_subdirs = [
-        "data", "startdata", "game", "usrdir", "advdata", "pack", "tyrano", "savedata",
+        "data", "startdata", "game", "usrdir", "advdata", "pack", "tyrano",
         "chs", "cn", "patch", "system", "resource", "resources",
-        // [DSH-DETECT 20261209] SiglusEngine keeps its scenes in Scene/*.x
-        "scene",
-        // [AGT-Neon 2026-12-15] HTML5 VN / RPG Maker MV/MZ / WebGAL / CrySirror VN roots
+        "scene", "pdt", "gan",
         "www", "js", "spt", "rld", "init", "basicdata",
     ];
+    let mut push_unique = |p: PathBuf| {
+        if !dirs.contains(&p) {
+            dirs.push(p);
+        }
+    };
     if let Ok(rd) = fs::read_dir(root) {
         for entry in rd.flatten().take(128) {
             let Ok(ft) = entry.file_type() else { continue };
@@ -274,28 +394,21 @@ fn collect_scan_dirs(root: &Path) -> Vec<PathBuf> {
             let name_lower = entry.file_name().to_string_lossy().to_lowercase();
             if known_subdirs.iter().any(|s| *s == name_lower) {
                 let sub = entry.path();
-                // Also inspect nested Data/pack, AdvData/MES, or www/js
+                // Inspect nested Data/pack, AdvData/MES, or www/js case-insensitively (APFS-safe).
                 if name_lower == "data" {
-                    let pack = sub.join("pack");
-                    if pack.is_dir() {
-                        dirs.push(pack);
+                    if let Some(pack) = find_child_ci(&sub, "pack", true) {
+                        push_unique(pack);
                     }
                 } else if name_lower == "advdata" {
-                    let mes = sub.join("MES");
-                    if mes.is_dir() {
-                        dirs.push(mes);
-                    }
-                    let mes_l = sub.join("mes");
-                    if mes_l.is_dir() && mes_l != sub.join("MES") {
-                        dirs.push(mes_l);
+                    if let Some(mes) = find_child_ci(&sub, "mes", true) {
+                        push_unique(mes);
                     }
                 } else if name_lower == "www" {
-                    let www_js = sub.join("js");
-                    if www_js.is_dir() {
-                        dirs.push(www_js);
+                    if let Some(www_js) = find_child_ci(&sub, "js", true) {
+                        push_unique(www_js);
                     }
                 }
-                dirs.push(sub);
+                push_unique(sub);
             }
         }
     }
@@ -316,22 +429,35 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
     let mut budget = ScanBudget::new();
     let mut scores: HashMap<&'static str, (u8, Vec<String>, Option<String>)> = HashMap::new();
 
-    let mut has_chinese_hint = looks_chinese_hint(&title.to_lowercase());
-    // [Muse 2026-12-11] 新增：繁体提示单独跟踪，用于编码建议 big5（简体仍 gbk）。
-    let mut has_traditional_hint = looks_traditional_hint(&title.to_lowercase());
-    // [Muse 2026-12-11] 新增：日文提示单独跟踪（假名/日文关键词），用于编码建议 sjis；
-    // 旧逻辑里任一汉字都会置 has_chinese_hint，导致日文游戏被误判为 gbk，见 looks_chinese_hint 注释。
-    let mut has_japanese_hint = looks_japanese_hint(&title.to_lowercase());
+    let title_lower = title.to_lowercase();
+    let mut has_chinese_hint = looks_chinese_hint(&title_lower);
+    let mut has_traditional_hint = looks_traditional_hint(&title_lower);
+    let mut has_japanese_hint = looks_japanese_hint(&title_lower);
+    let mut has_explicit_chs_pack = ["汉化", "中文", "简体"]
+        .iter()
+        .any(|k| title_lower.contains(k))
+        || ["chs", "gbk"]
+            .iter()
+            .any(|k| has_ascii_word_tag(&title_lower, k));
+    let mut has_explicit_cht_pack = ["繁體", "繁体"]
+        .iter()
+        .any(|k| title_lower.contains(k))
+        || ["cht", "big5", "zhtw"]
+            .iter()
+            .any(|k| has_ascii_word_tag(&title_lower, k));
     let mut has_krkr_xp3 = false;
     let mut has_krkr_data_xp3 = false;
     let mut has_startup_tjs = false;
     let mut has_gameexe_ini = false;
+    let mut gameexe_ini_rel: Option<String> = None;
     // [DSH-DETECT 20261209] SiglusEngine ships Gameexe.ini + Scene/*.x (no scene.pck)
     let mut has_scene_x = false;
+    let mut scene_x_rel: Option<String> = None;
     let mut has_seen_txt = false;
     // [Muse 2026-12-11] 新增：.pdt 只置标志，循环后与 gameexe.ini 组合统一加分（原循环内即时判断依赖 read_dir 顺序）。
     let mut has_pdt = false;
     let mut pdt_rel: Option<String> = None;
+    let mut has_softpal_text_dat: Option<String> = None;
     let mut has_tyrano_dir = false;
     let mut has_index_html = false;
     let mut has_www_index_html = false;
@@ -340,26 +466,40 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
     let mut has_webgal_config = false;
     let mut best_cover: Option<(u8, String)> = None;
 
-    // [Codex 2026-12-14] Prioritize a verified boot pair before scanning arbitrary archives.
-    let archive = "data/pack/script.cpz";
-    if budget.read_header(&root.join(archive), 8).is_some_and(|v|
-        [b"CPZ3", b"CPZ5", b"CPZ6", b"CPZ7"].iter().any(|m| v.starts_with(*m)))
-        && budget.read_header(&root.join("data/pack/start.ps3"), 8)
-            .is_some_and(|v| v.starts_with(b"PS2A")) {
-        add_score(&mut scores, "cmvs", 100, "boot:script.cpz+start.ps3".into(), Some(archive.into()));
+    // [Codex 2026-12-14] Prioritize a verified boot pair before scanning arbitrary archives (APFS case-insensitive).
+    if let (Some(cpz_path), Some(ps3_path)) = (
+        find_rel_file_ci(root, &["data", "pack", "script.cpz"]),
+        find_rel_file_ci(root, &["data", "pack", "start.ps3"]),
+    ) {
+        if budget
+            .read_header(&cpz_path, 8)
+            .is_some_and(|v| [b"CPZ3", b"CPZ5", b"CPZ6", b"CPZ7"].iter().any(|m| v.starts_with(*m)))
+            && budget
+                .read_header(&ps3_path, 8)
+                .is_some_and(|v| v.starts_with(b"PS2A"))
+        {
+            let cpz_rel = cpz_path
+                .strip_prefix(root)
+                .unwrap_or(&cpz_path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            add_score(&mut scores, "cmvs", 100, "boot:script.cpz+start.ps3".into(), Some(cpz_rel));
+        }
     }
     let scan_dirs = collect_scan_dirs(root);
 
     for dir in scan_dirs {
-        if budget.entries_seen >= MAX_ENTRIES {
+        if budget.entries_seen >= MAX_TOTAL_ENTRIES {
             break;
         }
         let Ok(rd) = fs::read_dir(&dir) else { continue };
+        let mut dir_entries_seen: usize = 0;
         for entry in rd.flatten() {
-            if budget.entries_seen >= MAX_ENTRIES {
+            if budget.entries_seen >= MAX_TOTAL_ENTRIES || dir_entries_seen >= MAX_ENTRIES_PER_DIR {
                 break;
             }
             budget.entries_seen += 1;
+            dir_entries_seen += 1;
 
             let Ok(ft) = entry.file_type() else { continue };
             if ft.is_symlink() {
@@ -418,6 +558,7 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
                 let rel_lower = rel.to_lowercase();
                 if rel_lower.starts_with("scene/") || rel_lower.contains("/scene/") {
                     has_scene_x = true;
+                    scene_x_rel = Some(rel.clone());
                 }
             }
 
@@ -430,14 +571,65 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
                 "data.xp3" => {
                     has_krkr_data_xp3 = true;
                 }
-                "scene.pck" => {
+                "scene.pck" | "sceneen.pck" | "scenede.pck" | "scenees.pck" | "scenefr.pck" | "sceneid.pck" => {
                     add_score(&mut scores, "siglus", 70, format!("file:{rel}"), Some(rel.clone()));
                 }
-                "gameexe.dat" => {
+                "scenezh.pck" | "scenecn.pck" | "scene_chs.pck" | "scenechs.pck" | "scene.chs" | "scene.gbk" => {
+                    has_chinese_hint = true;
+                    has_explicit_chs_pack = true;
+                    add_score(&mut scores, "siglus", 70, format!("file:{rel}"), Some(rel.clone()));
+                }
+                "scenezhtw.pck" | "scene_cht.pck" | "scenecht.pck" | "scene.cht" => {
+                    has_traditional_hint = true;
+                    has_explicit_cht_pack = true;
+                    add_score(&mut scores, "siglus", 70, format!("file:{rel}"), Some(rel.clone()));
+                }
+                "gameexe.dat" | "gameexeen.dat" | "gameexede.dat" | "gameexees.dat" | "gameexefr.dat" | "gameexeid.dat"
+                | "gameexeen.ini" | "gameexede.ini" | "gameexees.ini" | "gameexefr.ini" | "gameexeid.ini" => {
                     add_score(&mut scores, "siglus", 35, format!("file:{rel}"), None);
+                }
+                "gameexezh.dat" | "gameexecn.dat" | "gameexe_chs.dat" | "gameexechs.dat" | "gameexe.chs" | "gameexe.gbk"
+                | "gameexezh.ini" | "gameexecn.ini" => {
+                    has_chinese_hint = true;
+                    has_explicit_chs_pack = true;
+                    add_score(&mut scores, "siglus", 35, format!("file:{rel}"), None);
+                }
+                "gameexezhtw.dat" | "gameexe_cht.dat" | "gameexecht.dat" | "gameexe.cht" | "gameexezhtw.ini" => {
+                    has_traditional_hint = true;
+                    has_explicit_cht_pack = true;
+                    add_score(&mut scores, "siglus", 35, format!("file:{rel}"), None);
+                }
+                "steamconfig.ini" => {
+                    if let Some(hdr) = budget.read_header(&path, 2048) {
+                        let text = String::from_utf8_lossy(&hdr).to_ascii_lowercase();
+                        for line in text.lines() {
+                            let trimmed = line.trim();
+                            if trimmed.starts_with(';') || trimmed.starts_with('#') {
+                                continue;
+                            }
+                            if let Some((k, v)) = trimmed.split_once('=') {
+                                if k.trim() == "language" {
+                                    match v.trim() {
+                                        "schinese" | "zh" | "chs" => {
+                                            has_chinese_hint = true;
+                                            has_explicit_chs_pack = true;
+                                        }
+                                        "tchinese" | "zhtw" | "cht" => {
+                                            has_traditional_hint = true;
+                                            has_explicit_cht_pack = true;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 "gameexe.ini" => {
                     has_gameexe_ini = true;
+                    if gameexe_ini_rel.is_none() {
+                        gameexe_ini_rel = Some(rel.clone());
+                    }
                 }
                 "seen.txt" => {
                     has_seen_txt = true;
@@ -479,8 +671,13 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
                 "start.mes" => {
                     add_score(&mut scores, "adv32", 80, format!("file:{rel}"), Some(rel.clone()));
                 }
-                "script.src" | "text.dat" => {
-                    add_score(&mut scores, "softpal", 40, format!("file:{rel}"), None);
+                "script.src" => {
+                    add_score(&mut scores, "softpal", 40, format!("file:{rel}"), Some(rel.clone()));
+                }
+                "text.dat" => {
+                    if has_softpal_text_dat.is_none() {
+                        has_softpal_text_dat = Some(rel.clone());
+                    }
                 }
                 "rio.arc" | "chip.arc" => {
                     add_score(&mut scores, "advhd", 55, format!("file:{rel}"), Some(rel.clone()));
@@ -532,6 +729,8 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
                         } else {
                             add_score(&mut scores, "krkr", 50, format!("ext:xp3({rel})"), Some(rel.clone()));
                         }
+                    } else {
+                        add_score(&mut scores, "krkr", 50, format!("ext:xp3({rel})"), Some(rel.clone()));
                     }
                 }
                 "arc" => {
@@ -667,6 +866,8 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
                         } else {
                             add_score(&mut scores, "rgss", 80, format!("ext:{ext}({rel})"), Some(rel.clone()));
                         }
+                    } else {
+                        add_score(&mut scores, "rgss", 80, format!("ext:{ext}({rel})"), Some(rel.clone()));
                     }
                 }
                 "rxdata" | "rvdata" | "rvdata2" => {
@@ -689,6 +890,11 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
         }
     }
 
+    if let Some(rel) = has_softpal_text_dat {
+        if scores.contains_key("softpal") {
+            add_score(&mut scores, "softpal", 30, format!("file:{rel}"), None);
+        }
+    }
     if has_gameexe_ini && has_seen_txt {
         add_score(&mut scores, "reallive", 25, "pair:Gameexe.ini+Seen.txt".to_string(), None);
     }
@@ -704,7 +910,13 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
     }
     // [DSH-DETECT 20261209] SiglusEngine real layout: Gameexe.ini + Scene/*.x
     if has_gameexe_ini && has_scene_x {
-        add_score(&mut scores, "siglus", 60, "pair:Gameexe.ini+Scene/*.x".to_string(), None);
+        add_score(
+            &mut scores,
+            "siglus",
+            60,
+            "pair:Gameexe.ini+Scene/*.x".to_string(),
+            gameexe_ini_rel.clone().or(scene_x_rel),
+        );
     }
     if has_index_html && has_tyrano_dir {
         add_score(
@@ -804,13 +1016,21 @@ pub fn detect_game_dir(root: &Path) -> Result<DetectionReport, String> {
     // 顺序：繁体（关键词/繁体特有字）> 日文（假名/日文关键词）> 简体（关键词/简体特有字）>
     // 默认 sjis。繁体优先于日文：繁体中文标题基本不含假名；日文优先于简体：含假名的标题必为日文，
     // 而简体特有字不会出现在日文标题里。无任何信号的汉字串默认 sjis（日文游戏占多数）。
-    let recommended_encoding = if (engine_id == "cmvs" && root.join("Pk/Scripts.pk").is_file())
-        || engine_id == "tyrano" || engine_id == "renpy" || engine_id == "krkr" {
+    let has_cmvs_pk_patch = engine_id == "cmvs" && find_rel_file_ci(root, &["Pk", "Scripts.pk"]).is_some();
+    let recommended_encoding = if has_cmvs_pk_patch
+        || engine_id == "tyrano"
+        || engine_id == "renpy"
+        || engine_id == "krkr"
+    {
         "utf8".to_string()
-    } else if has_traditional_hint {
+    } else if has_explicit_cht_pack {
         "big5".to_string()
+    } else if has_explicit_chs_pack {
+        "gbk".to_string()
     } else if has_japanese_hint {
         "sjis".to_string()
+    } else if has_traditional_hint {
+        "big5".to_string()
     } else if has_chinese_hint {
         "gbk".to_string()
     } else {
@@ -1409,5 +1629,74 @@ mod tests {
         let rep = detect_game_dir(&malie).unwrap();
         assert_eq!(rep.engine_id, "malie");
         let _ = fs::remove_dir_all(&malie);
+    }
+
+    #[test]
+    fn detects_siglus_chinese_variants_without_renaming() {
+        // Steam CLANNAD layout: GameexeZH.dat + SceneZH.pck + SteamConfig.ini
+        let steam = unique_tmp_dir("siglus_steam_zh");
+        let _ = fs::remove_dir_all(&steam);
+        fs::create_dir_all(&steam).unwrap();
+        write_file(&steam.join("GameexeZH.dat"), b"\x00\x01\x02\x03");
+        write_file(&steam.join("SceneZH.pck"), b"\x00\x01\x02\x03");
+        write_file(&steam.join("SteamConfig.ini"), b"[Settings]\r\nLanguage = schinese\r\n");
+        let rep = detect_game_dir(&steam).unwrap();
+        assert_eq!(rep.engine_id, "siglus");
+        assert_eq!(rep.confidence, 100);
+        assert_eq!(rep.entry_file, "SceneZH.pck");
+        assert_eq!(rep.recommended_encoding, "gbk");
+        let _ = fs::remove_dir_all(&steam);
+
+        // Fan CHS layout: Scene.pck + Scene.chs + Gameexe.chs -> prefers Scene.chs & gbk
+        let fan = unique_tmp_dir("siglus_fan_chs");
+        let _ = fs::remove_dir_all(&fan);
+        fs::create_dir_all(&fan).unwrap();
+        write_file(&fan.join("Scene.pck"), b"\x00\x01");
+        write_file(&fan.join("Scene.chs"), b"\x00\x02");
+        write_file(&fan.join("Gameexe.chs"), b"\x00\x03");
+        let rep_fan = detect_game_dir(&fan).unwrap();
+        assert_eq!(rep_fan.engine_id, "siglus");
+        assert_eq!(rep_fan.confidence, 100);
+        assert_eq!(rep_fan.entry_file, "Scene.chs");
+        assert_eq!(rep_fan.recommended_encoding, "gbk");
+        let _ = fs::remove_dir_all(&fan);
+    }
+
+    #[test]
+    fn japanese_joyo_kanji_and_scn_filename_do_not_false_trigger_chinese() {
+        let dir = named_tmp_dir("lilas_enc_ja_joyo_物語と時間");
+        write_file(&dir.join("scn01.arc"), b"BURIKO ARC20\x00\x00\x00\x00");
+        write_file(&dir.join("icon.icns"), b"icns");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.engine_id, "ethornell");
+        assert_eq!(rep.recommended_encoding, "sjis");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bare_text_dat_does_not_false_positive_softpal() {
+        let dir = unique_tmp_dir("bare_text_dat");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        write_file(&dir.join("text.dat"), b"generic data");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.engine_id, "unknown");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn canonical_boot_entry_overrides_earlier_archive() {
+        let dir = unique_tmp_dir("krkr_entry_order");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut magic = b"XP3\r\n \n\x1a\x8b\x67\x01".to_vec();
+        magic.extend_from_slice(&[0u8; 16]);
+        write_file(&dir.join("aaa_bgm.xp3"), &magic);
+        write_file(&dir.join("zzz_data.xp3"), &magic);
+        write_file(&dir.join("startup.tjs"), b"// boot");
+        let rep = detect_game_dir(&dir).unwrap();
+        assert_eq!(rep.engine_id, "krkr");
+        assert_eq!(rep.entry_file, "startup.tjs");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

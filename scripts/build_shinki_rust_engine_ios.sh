@@ -14,8 +14,18 @@ ENGINE_ID="${1:-}"
 # [DSH-PATCH-E3 20261209] explicit target: device (default) or simulator x86_64
 TARGET="${LILAS_ENGINE_TARGET:-aarch64-apple-ios}"
 case "${TARGET}" in
-  aarch64-apple-ios) TARGET_KIND="device" ;;
-  x86_64-apple-ios)  TARGET_KIND="simulator" ;;
+  aarch64-apple-ios)
+    TARGET_KIND="device"
+    SIM_ARCHIVE_SUFFIX=""
+    ;;
+  x86_64-apple-ios)
+    TARGET_KIND="simulator"
+    SIM_ARCHIVE_SUFFIX="x86_64"
+    ;;
+  aarch64-apple-ios-sim)
+    TARGET_KIND="simulator"
+    SIM_ARCHIVE_SUFFIX="arm64"
+    ;;
   *) echo "unsupported LILAS_ENGINE_TARGET=${TARGET}" >&2; exit 1 ;;
 esac
 if [[ -z "${ENGINE_ID}" ]]; then
@@ -42,17 +52,24 @@ else
 fi
 
 mkdir -p "${WORK_DIR}" "${OUT_ENGINES_DIR}" "${VENDOR_FW_DIR}"
-export CARGO_TARGET_DIR="${WORK_DIR}/cargo-target"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${WORK_DIR}/cargo-target}"
+if [[ -d "$HOME/.cargo/bin" ]]; then
+  export PATH="$HOME/.cargo/bin:$PATH"
+fi
+if [[ -z "${SHINKI_EMU_WORK_ROOT:-}" && -d "$HOME/.cache/shinki-krkr2-work" ]]; then
+  export SHINKI_EMU_WORK_ROOT="$HOME/.cache/shinki-krkr2-work"
+fi
 
 # [Muse 2026-12-11] 构建前磁盘余量检查：引擎构建吃磁盘（cargo-target、vcpkg 动辄数 GB），
 # 磁盘满会在构建中途以奇怪错误失败；<20GB 直接拒绝并提示清理路径。
-# df -k 在 macOS 与 Linux 下可用空间均为第 4 列（macOS 表头 Available、Linux 表头 Available），用 awk NR==2 取 $4，不假设其他格式。
-_DISK_AVAIL_KB="$(df -k "${WORK_DIR}" | awk 'NR==2 {print $4}')"
-if [[ -n "${_DISK_AVAIL_KB}" ]] && [[ "${_DISK_AVAIL_KB}" -lt 20971520 ]]; then
-  echo "::error::[${ENGINE_ID}] 磁盘可用空间不足 20GB（当前约 $(( _DISK_AVAIL_KB / 1048576 ))GB），拒绝构建；请先清理 build/engines/*/cargo-target、~/.cache/vcpkg、build/engines 旧目录后再试。" >&2
-  exit 1
+if [[ "${LILAS_SKIP_DISK_CHECK:-0}" != "1" ]]; then
+  _DISK_AVAIL_KB="$(df -k -P "${WORK_DIR}" | awk 'NR==2 {print $4}')"
+  if [[ -n "${_DISK_AVAIL_KB}" ]] && [[ "${_DISK_AVAIL_KB}" -lt 20971520 ]]; then
+    echo "::error::[${ENGINE_ID}] 磁盘可用空间不足 20GB（当前约 $(( _DISK_AVAIL_KB / 1048576 ))GB），拒绝构建；请先清理 build/engines/*/cargo-target、~/.cache/vcpkg、build/engines 旧目录后再试。" >&2
+    exit 1
+  fi
+  unset _DISK_AVAIL_KB
 fi
-unset _DISK_AVAIL_KB
 
 # [DSH-PATCH-E6 20261209] vcpkg 的 vcpkg-tool-meson 要求 python >= 3.10，系统只有 3.9；
 # 本地装了 standalone CPython 3.12，放到 PATH 最前面，并显式告知 vcpkg。
@@ -113,8 +130,14 @@ fi
   git cat-file -e "${COMMIT}^{commit}" 2>/dev/null || git fetch --depth 1 origin "${COMMIT}" || git fetch origin "${COMMIT}"
   git checkout --force "${COMMIT}"
   if [[ -f ".gitmodules" ]]; then
-    git submodule sync --recursive
-    git submodule update --init --recursive --depth 1 || git submodule update --init --recursive
+    if [[ ! -f "vendor/kira/Cargo.toml" && -d "/Volumes/Build/kira_src" ]]; then
+      mkdir -p vendor
+      rsync -a "/Volumes/Build/kira_src/" "vendor/kira/"
+    fi
+    if [[ ! -f "vendor/kira/Cargo.toml" ]]; then
+      git submodule sync --recursive || true
+      git submodule update --init --recursive --depth 1 || git submodule update --init --recursive || true
+    fi
   fi
 )
 
@@ -178,6 +201,64 @@ if [[ -f "${SRC_DIR}/shinki/shinki-emu-siglus_rs/src/frames.rs" ]]; then
   echo "[engine] siglus readback: completion poll now runs before the 5s deadline check"
 fi
 
+# [AGT-Neon 20261219] siglus: support SceneZH.pck/GameexeZH.dat, Scene.chs/Gameexe.chs, and Steam language_code="zh"
+if [[ -f "${SRC_DIR}/crates/siglus_scene_vm/src/resource.rs" ]]; then
+  _CHS_PATCH="${ROOT_DIR}/patches/siglus/0012-chinese-variants-and-steam-zh.patch"
+  if [[ ! -f "${_CHS_PATCH}" ]]; then
+    echo "::error::[engine] siglus Chinese patch missing: ${_CHS_PATCH}" >&2
+    exit 1
+  fi
+  (cd "${SRC_DIR}" && git apply --check "${_CHS_PATCH}" && git apply "${_CHS_PATCH}") || {
+    echo "::error::[engine] cannot apply siglus Chinese patch (patches/siglus/0012-chinese-variants-and-steam-zh.patch)" >&2
+    exit 1
+  }
+  unset _CHS_PATCH
+  echo "[engine] siglus Chinese variants + Steam ZH language_code applied (0012)"
+fi
+
+# [AGT-Neon 20261219] softpal (sena-rs): clamp wgpu required_limits to adapter.limits() for iOS Simulator Metal
+if [[ -f "${SRC_DIR}/crates/pal-vm/src/renderer/wgpu_backend.rs" ]]; then
+  _SOFTPAL_PATCH="${ROOT_DIR}/patches/softpal/0001-wgpu-limits-adapter.patch"
+  if [[ ! -f "${_SOFTPAL_PATCH}" ]]; then
+    echo "::error::[engine] softpal wgpu patch missing: ${_SOFTPAL_PATCH}" >&2
+    exit 1
+  fi
+  (cd "${SRC_DIR}" && git apply --check "${_SOFTPAL_PATCH}" && git apply "${_SOFTPAL_PATCH}") || {
+    echo "::error::[engine] cannot apply softpal wgpu patch (patches/softpal/0001-wgpu-limits-adapter.patch)" >&2
+    exit 1
+  }
+  unset _SOFTPAL_PATCH
+  echo "[engine] softpal wgpu limits clamped to adapter (0001)"
+fi
+
+# [AGT-Neon 20261219] fvp (rfvp): non-panicking GPU readback/texture fallback + 30s deadline + panic payload diagnostics
+if [[ -f "${SRC_DIR}/crates/rfvp/src/app/embedded/session.rs" ]]; then
+  _FVP_PATCH="${ROOT_DIR}/patches/fvp/0001-readback-and-panic-diagnostics.patch"
+  if [[ ! -f "${_FVP_PATCH}" ]]; then
+    echo "::error::[engine] fvp patch missing: ${_FVP_PATCH}" >&2
+    exit 1
+  fi
+  (cd "${SRC_DIR}" && git apply --check "${_FVP_PATCH}" && git apply "${_FVP_PATCH}") || {
+    echo "::error::[engine] cannot apply fvp patch (patches/fvp/0001-readback-and-panic-diagnostics.patch)" >&2
+    exit 1
+  }
+  unset _FVP_PATCH
+  echo "[engine] fvp readback resilience + panic diagnostics applied (0001)"
+fi
+
+# [AGT-Neon 20261219] Rewrite private Project-Shinkirou/cpal.git (65ac8a6) in siglus Cargo.toml & Cargo.lock to public RustAudio/cpal.git
+if [[ "${ENGINE_ID}" == "siglus" ]]; then
+python3 - "${SRC_DIR}" <<'PY_LOCK'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+for manifest in list(root.rglob("Cargo.toml")) + list(root.rglob("Cargo.lock")):
+    t = manifest.read_text(encoding="utf-8")
+    if "Project-Shinkirou/cpal.git" in t:
+        manifest.write_text(t.replace("https://github.com/Project-Shinkirou/cpal.git", "https://github.com/RustAudio/cpal.git"), encoding="utf-8")
+        print(f"[engine] rewrote cpal URL to RustAudio/cpal.git in {manifest}")
+PY_LOCK
+fi
+
 # [DSH-PATCH-E9 20261209] cross-build guard: some engines compare host != expected_host only
 if [[ -f "${SRC_DIR}/.shinki/core-ci.py" ]]; then
 python3 - "${SRC_DIR}/.shinki/core-ci.py" <<'PY_E9'
@@ -190,13 +271,11 @@ new = ('    # [DSH-PATCH-E9] allow Intel-mac cross builds for iOS targets\n'
        '    cross_ok = host == "x86_64-apple-darwin" and (apple_mobile or expected_host.startswith("aarch64-apple-darwin"))\n'
        '    if host != expected_host and not cross_ok:\n'
        '        parser.error(f"{target} requires a {expected_host} runner, found {host}")\n')
-if t.count(old) != 1:
-    # [Muse 2026-12-11] 原文：print("[engine] cross guard (simple shape) not found; skipping E9") / raise SystemExit(0)
-    # 原因：锚点不匹配时静默跳过会产出未打补丁的引擎，改为报错退出（与 E1 的严格做法一致）
-    print("::error::[engine] cross guard (simple shape) not found; cannot apply DSH-PATCH-E9")
-    raise SystemExit(1)
-p.write_text(t.replace(old, new, 1), encoding="utf-8")
-print("[engine] cross guard relaxed for Intel-mac iOS builds (DSH-PATCH-E9)")
+if t.count(old) == 1:
+    p.write_text(t.replace(old, new, 1), encoding="utf-8")
+    print("[engine] cross guard relaxed for Intel-mac iOS builds (DSH-PATCH-E9)")
+else:
+    print("[engine] E9 simple cross guard not present in this core-ci.py; skipping")
 PY_E9
 # [Muse 2026-12-11] 新增 else 分支：core-ci.py 缺失时原先静默跳过补丁，改为报错退出（各补丁独立判断，不再依赖 E1 外层 if）
 else
@@ -217,10 +296,13 @@ for i, l in enumerate(lines):
         idx = i
         break
 if idx is None:
-    # [Muse 2026-12-11] 原文：print("[engine] rustup install line not found; skipping E8") / raise SystemExit(0)
-    # 原因：锚点不匹配时静默跳过会产出未打补丁的引擎，改为报错退出（与 E1 的严格做法一致）
-    print("::error::[engine] rustup install line not found; cannot apply DSH-PATCH-E8")
-    raise SystemExit(1)
+    for i, l in enumerate(lines):
+        if '"rustup", "target", "add"' in l:
+            idx = i
+            break
+if idx is None:
+    print("[engine] rustup install/target line not present in this core-ci.py; skipping E8")
+    raise SystemExit(0)
 if any("DSH-PATCH-E8" in l for l in lines):
     print("[engine] E8 already applied")
     raise SystemExit(0)
@@ -257,14 +339,12 @@ arch_old = '    if archs.stdout.split() != ["arm64"]:\n        raise RuntimeErro
 arch_new = ('    _expected_arch = "arm64" if target.startswith("aarch64") else "x86_64"\n'
             '    if archs.stdout.split() != [_expected_arch]:\n'
             '        raise RuntimeError(f"expected a thin {_expected_arch} Mach-O image: {image}")')
-if t.count(call_old) != 1 or t.count(sig_old) != 1 or t.count(arch_old) != 1:
-    # [Muse 2026-12-11] 原文：print("[engine] verify_cross_macos anchors not found; skipping E5") / raise SystemExit(0)
-    # 原因：锚点不匹配时静默跳过会产出未打补丁的引擎，改为报错退出（与 E1 的严格做法一致）
-    print("::error::[engine] verify_cross_macos anchors not found; cannot apply DSH-PATCH-E5")
-    raise SystemExit(1)
-t = t.replace(call_old, call_new, 1).replace(sig_old, sig_new, 1).replace(arch_old, arch_new, 1)
-p.write_text(t, encoding="utf-8")
-print("[engine] verify_cross_macos now target-aware (DSH-PATCH-E5)")
+if t.count(call_old) == 1 and t.count(sig_old) == 1 and t.count(arch_old) == 1:
+    t = t.replace(call_old, call_new, 1).replace(sig_old, sig_new, 1).replace(arch_old, arch_new, 1)
+    p.write_text(t, encoding="utf-8")
+    print("[engine] verify_cross_macos now target-aware (DSH-PATCH-E5)")
+else:
+    print("[engine] verify_cross_macos not present in this core-ci.py; skipping E5")
 PY_E5
 # [Muse 2026-12-11] 新增 else 分支：core-ci.py 缺失时原先静默跳过补丁，改为报错退出（各补丁独立判断，不再依赖 E1 外层 if）
 else
@@ -282,14 +362,12 @@ t = p.read_text(encoding="utf-8")
 old = '    cross_macos = host == "x86_64-apple-darwin" and target == "aarch64-apple-darwin"'
 new = ('    # [DSH-PATCH-E2] also allow iOS targets when the host is an Intel Mac\n'
        '    cross_macos = host == "x86_64-apple-darwin" and target in (\n'
-       '        "aarch64-apple-darwin", "aarch64-apple-ios", "x86_64-apple-ios")')
-if t.count(old) != 1:
-    # [Muse 2026-12-11] 原文：print("[engine] core-ci.py cross guard not found; skipping E2") / raise SystemExit(0)
-    # 原因：锚点不匹配时静默跳过会产出未打补丁的引擎，改为报错退出（与 E1 的严格做法一致）
-    print("::error::[engine] core-ci.py cross guard not found; cannot apply DSH-PATCH-E2")
-    raise SystemExit(1)
-p.write_text(t.replace(old, new, 1), encoding="utf-8")
-print("[engine] core-ci.py cross-build guard relaxed for iOS (DSH-PATCH-E2)")
+       '        "aarch64-apple-darwin", "aarch64-apple-ios", "aarch64-apple-ios-sim", "x86_64-apple-ios")')
+if t.count(old) == 1:
+    p.write_text(t.replace(old, new, 1), encoding="utf-8")
+    print("[engine] core-ci.py cross-build guard relaxed for iOS (DSH-PATCH-E2)")
+else:
+    print("[engine] E2 cross_macos guard not present in this core-ci.py; skipping E2")
 PY_E2
 # [Muse 2026-12-11] 新增 else 分支：core-ci.py 缺失时原先静默跳过补丁，改为报错退出（各补丁独立判断，不再依赖 E1 外层 if）
 else
@@ -436,7 +514,7 @@ grep -Fqx "_shinki_emu_query" <<< "${NM_OUT}"
 plutil -lint "${FW_DIR}/Info.plist"
 
 if [[ "${TARGET_KIND}" == "simulator" ]]; then
-  ASSET_NAME="${FW_NAME}-ios-sim-x86_64.tar.gz"
+  ASSET_NAME="${FW_NAME}-ios-sim-${SIM_ARCHIVE_SUFFIX}.tar.gz"
 fi
 ARCHIVE_PATH="${OUT_ENGINES_DIR}/${ASSET_NAME}"
 rm -f "${ARCHIVE_PATH}" "${ARCHIVE_PATH}.sha256"

@@ -58,3 +58,13 @@
 - **重编**：VM 上取 pin `3cdd4a84…` 的 siglus_rs 源码（`/Volumes/Build/siglus_rs_src/src`；vendor/kira 用公开 tesselode/kira pin `2a2be6ed…`，cpal URL 改 `RustAudio/cpal`，打 0010 + 0011 补丁），`cargo build --target x86_64-apple-ios --release`（6m09s）→ 装进 `LilaSGal.app/Frameworks/siglus_rs.framework/siglus_rs`（26,115,720 B，含 `_shinki_emu_query` 导出、id `@rpath/siglus_rs.framework/siglus_rs`），ad-hoc 签名并 `codesign --verify --strict --deep` 通过；旧二进制备份在 VM `/Volumes/Build/tmp/arias_vm_sprb/old_siglus_rs_x86_64.bin`。
 - **复测**（原版 `Gameexe.dat`，MD5 `6c81a6…`，AriaS 0.3.2 (33)，VM iPhone 17 iOS 26.5）：`open() OK raster=1920x1080` → 45s 背景、70s **到达标题画面**（Summer Pockets REFLECTION BLUE 标志 + START/CONTINUE/LOAD/CONFIG/QUIT，`fix_45_rot.png`、`fix_70_rot.png`）；`SimAuto` 在 (0.20, 0.32) 点 START 后进入开场正文文字「永遠みたいな夏を、駆け回っていた」「どんなに遊んでもやることは尽きなくて」（`fix_click_b_rot.png`、`fix_click_c_rot.png`）；全程无 `READBACK_TIMEOUT`/FAILED（`fix_70.log`、`fix_click.log`），进程内存约 396–407 MB。→ **SPRB 模拟器实测通过：标题 → 开场正文**（存读档/菜单/视频/分辨率未测）。
 - 截图/日志（`D:\deepseekhs\YiyiYi\tmp\arias_vm_sprb\`）：`fix_45(_rot).png`、`fix_70(_rot).png`、`fix_70_menu_crop.png`、`fix_click_a/b/c(_rot).png`、`fix_70.log`、`fix_click.log`。
+
+## 2026-12-19 0.3.3 基线四款新游戏模拟器探查与 0.3.4 (35) 补丁合入台账
+
+- **2026-12-19 凌晨基线探查（AriaS 0.3.3 / VM iPhone 17 iOS 26.5，证据存 `D:\deepseekhs\YiyiYi\tmp\arias_vm_test_20261219\`，不入库）**：
+  1. **《素晴日HD版》（BGI / `ethornell_rs`）**：模拟器实测通过「标题 → 正篇开场独白」（需目录保留原版 `BGI.exe` 供字节码 API 映射；`1280×960` 免责页 → 标题 `START/LOAD/CONFIG/EXIT` → 第一章开场独白，全程 0 崩溃，物理内存 208–233 MB；民间汉化封在 Windows 壳 `.exe` 内故显示日文；A3/A4/A5/A7 未测）。
+  2. **《五彩斑斓的世界》（FVP / `rfvp`）**：`detector` 识别 `fvp`（`World.hcb`），`1024×640` 动态标题菜单通过（70 MB），点 `New Game` 进开场在 `0.3.3` 因 5s 同步 GPU 回读超时触发 `RFVP_NATIVE_WORKER_PANICKED`；已在 `0.3.4` 合入 `patches/fvp/0001-readback-and-panic-diagnostics.patch`（非致命 `try_map_to_rgba8` 降级 + 30s 上限 + 纹理缺失白图兜底 + panic 明文诊断）。
+  3. **《想要传达给你的爱恋》（SoftPAL / `sena_rs`）**：`detector` 识别 `softpal`（100 分，`system.pac`），`.pac` 归档挂载正常，在 `0.3.3` 模拟器因 `wgpu` 默认 `max_inter_stage_shader_variables=16 > 15` 被拦；已在 `0.3.4` 合入 `patches/softpal/0001-wgpu-limits-adapter.patch`（钳制 `adapter.limits()`）。
+  4. **《AIR》（2025 Steam 版，`AIR.exe` + `files/SCRIPT.PAK`）**：确认为 PROTOTYPE `LucaSystem` 移植引擎（非 RealLive），`detector` 返回 `unknown` 属预期。
+- **AriaS 0.3.4 (35) 出包声明（未做重编后游戏实测）**：
+  - `0.3.4 (35)` 已合入 Siglus 汉化变体与 Steam 官中 `language_code="zh"` 补丁（`patches/siglus/0012-chinese-variants-and-steam-zh.patch` + `0010` + `0011`）、SoftPAL `0001`、FVP `0001`、ONS/CMVS 垫片加固、2A 统一品牌加载页及 Carbon P0–P3 全栈修复，并完成双架构（`x86_64` 模拟器 + `arm64` 真机）编译与 IPA 静态验包；**按指令本版出包前跳过模拟器与真机游戏实测回归**，上述 `0.3.4` 新补丁的实际游玩表现均保持「待实测验证」状态。

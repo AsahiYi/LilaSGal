@@ -90,7 +90,7 @@ enum ZipExtractor {
             let locatorData = try readExact(from: reader, offset: eocdFileOffset - 20, length: 20)
             if readUInt32(locatorData, at: 0) == zip64EocdLocatorSignature {
                 let zip64EocdOffset = readUInt64(locatorData, at: 8)
-                if zip64EocdOffset + 56 <= fileSize {
+                if fitsInRange(offset: zip64EocdOffset, length: 56, limit: fileSize) {
                     let z64Data = try readExact(from: reader, offset: zip64EocdOffset, length: 56)
                     if readUInt32(z64Data, at: 0) == zip64EocdSignature {
                         let z64Entries = readUInt64(z64Data, at: 32)
@@ -104,7 +104,7 @@ enum ZipExtractor {
             }
         }
 
-        guard cdOffset < fileSize, cdOffset + cdSize <= fileSize else {
+        guard cdOffset <= fileSize, fitsInRange(offset: cdOffset, length: cdSize, limit: fileSize) else {
             throw ZipExtractorError.invalidEndOfCentralDirectory
         }
         guard totalEntries <= UInt64(maxFileCount) else {
@@ -126,7 +126,7 @@ enum ZipExtractor {
 
         for _ in 0..<totalEntries {
             guard pos + 46 <= cdData.count, readUInt32(cdData, at: pos) == cdSignature else {
-                break
+                throw ZipExtractorError.unreadableArchive
             }
 
             let flags = readUInt16(cdData, at: pos + 8)
@@ -142,7 +142,9 @@ enum ZipExtractor {
             let nameStart = pos + 46
             let nameEnd = nameStart + nameLen
             let extraEnd = nameEnd + extraLen
-            guard extraEnd + commentLen <= cdData.count else { break }
+            guard extraEnd + commentLen <= cdData.count else {
+                throw ZipExtractorError.unreadableArchive
+            }
 
             // Parse ZIP64 Extended Information Extra Field (ID 0x0001) when any 32-bit sentinel is 0xFFFFFFFF
             if uncompressedSize == 0xFFFFFFFF || compressedSize == 0xFFFFFFFF || localHeaderOffset == 0xFFFFFFFF {
@@ -161,12 +163,16 @@ enum ZipExtractor {
             let normalizedName = rawName.replacingOccurrences(of: "\\", with: "/")
             pos = extraEnd + commentLen
 
-            if normalizedName.isEmpty || normalizedName.hasPrefix("__MACOSX/") {
+            if normalizedName.isEmpty || normalizedName == "." || normalizedName == "./" || normalizedName.hasPrefix("__MACOSX/") {
                 continue
             }
 
             let targetURL = destinationDir.appendingPathComponent(normalizedName).standardizedFileURL
-            guard targetURL.path.hasPrefix(canonicalRoot + "/") || targetURL.path == canonicalRoot else {
+            if targetURL.path == canonicalRoot {
+                if normalizedName.hasSuffix("/") { continue }
+                throw ZipExtractorError.unsafeEntryPath(normalizedName)
+            }
+            guard targetURL.path.hasPrefix(canonicalRoot + "/") else {
                 throw ZipExtractorError.unsafeEntryPath(normalizedName)
             }
 
@@ -188,7 +194,7 @@ enum ZipExtractor {
 
             try fm.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
 
-            guard localHeaderOffset + 30 <= fileSize else {
+            guard fitsInRange(offset: localHeaderOffset, length: 30, limit: fileSize) else {
                 throw ZipExtractorError.unreadableArchive
             }
             let localHdr = try readExact(from: reader, offset: localHeaderOffset, length: 30)
@@ -197,8 +203,11 @@ enum ZipExtractor {
             }
             let localNameLen = UInt64(readUInt16(localHdr, at: 26))
             let localExtraLen = UInt64(readUInt16(localHdr, at: 28))
-            let payloadOffset = localHeaderOffset + 30 + localNameLen + localExtraLen
-            guard payloadOffset + compressedSize <= fileSize else {
+            let (hdrEnd, ov1) = localHeaderOffset.addingReportingOverflow(30)
+            let (nameEndOff, ov2) = hdrEnd.addingReportingOverflow(localNameLen)
+            let (payloadOffset, ov3) = nameEndOff.addingReportingOverflow(localExtraLen)
+            guard !ov1, !ov2, !ov3,
+                  fitsInRange(offset: payloadOffset, length: compressedSize, limit: fileSize) else {
                 throw ZipExtractorError.unreadableArchive
             }
 
@@ -253,7 +262,11 @@ enum ZipExtractor {
                 throw ZipExtractorError.exceedsTotalSizeLimit(maxTotalUncompressedBytes)
             }
 
-            if fm.fileExists(atPath: targetURL.path) {
+            var existingIsDir: ObjCBool = false
+            if fm.fileExists(atPath: targetURL.path, isDirectory: &existingIsDir) {
+                guard !existingIsDir.boolValue else {
+                    throw ZipExtractorError.unsafeEntryPath(normalizedName)
+                }
                 try fm.removeItem(at: targetURL)
             }
             try fm.moveItem(at: tempURL, to: targetURL)
@@ -291,6 +304,10 @@ enum ZipExtractor {
         }
         fileEntries.sort { $0.relPath < $1.relPath }
 
+        guard fileEntries.count <= Int(UInt16.max) else {
+            throw ZipExtractorError.exceedsFileCountLimit(Int(UInt16.max))
+        }
+
         if fm.fileExists(atPath: destinationZipURL.path) {
             try fm.removeItem(at: destinationZipURL)
         }
@@ -311,10 +328,17 @@ enum ZipExtractor {
 
         for entry in fileEntries {
             let nameData = Data(entry.relPath.utf8)
+            guard nameData.count <= Int(UInt16.max) else {
+                throw ZipExtractorError.unsafeEntryPath(entry.relPath)
+            }
             let fileData = try Data(contentsOf: entry.url, options: .mappedIfSafe)
+            guard UInt64(fileData.count) <= UInt64(UInt32.max),
+                  currentOffset <= UInt64(UInt32.max) else {
+                throw ZipExtractorError.exceedsEntrySizeLimit(entry.relPath, Int64(UInt32.max))
+            }
             let crc = crc32Update(0xFFFFFFFF, data: fileData) ^ 0xFFFFFFFF
-            let size32 = UInt32(clamping: fileData.count)
-            let localOffset32 = UInt32(clamping: currentOffset)
+            let size32 = UInt32(fileData.count)
+            let localOffset32 = UInt32(currentOffset)
 
             var localHdr = Data()
             appendUInt32(&localHdr, localSignature)
@@ -359,6 +383,10 @@ enum ZipExtractor {
             appendUInt32(&cdData, 0)
             appendUInt32(&cdData, c.localOffset)
             cdData.append(c.nameData)
+        }
+        guard cdStartOffset <= UInt64(UInt32.max),
+              UInt64(cdData.count) <= UInt64(UInt32.max) else {
+            throw ZipExtractorError.exceedsTotalSizeLimit(Int64(UInt32.max))
         }
         if !cdData.isEmpty {
             try writer.write(contentsOf: cdData)
@@ -495,6 +523,10 @@ enum ZipExtractor {
 
     // MARK: - Binary Helpers
 
+    private static func fitsInRange(offset: UInt64, length: UInt64, limit: UInt64) -> Bool {
+        offset <= limit && length <= limit - offset
+    }
+
     private static func readExact(from handle: FileHandle, offset: UInt64, length: Int) throws -> Data {
         guard length > 0 else { return Data() }
         try handle.seek(toOffset: offset)
@@ -538,11 +570,11 @@ enum ZipExtractor {
     }
 
     private static func decodeEntryName(_ bytes: Data, isUTF8: Bool) -> String {
-        if isUTF8, let utf8 = String(data: bytes, encoding: .utf8) {
-            return utf8
-        }
         if let utf8 = String(data: bytes, encoding: .utf8) {
             return utf8
+        }
+        if isUTF8 {
+            return String(decoding: bytes, as: UTF8.self)
         }
         let gb18030 = CFStringConvertEncodingToNSStringEncoding(
             CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
