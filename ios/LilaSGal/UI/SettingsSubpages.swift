@@ -768,3 +768,141 @@ struct GesturesGuideView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 }
+
+#if !APP_STORE
+// MARK: - 8. Support & Sponsor Subpage (Excluded from App Store Builds)
+
+enum AfdianSponsorConfig {
+    /// Update this single constant when your official Afdian creator link is ready.
+    static let pageURLString = "https://afdian.com/a/arias"
+}
+
+struct SupportSponsorView: View {
+    @Environment(\.openURL) private var openURL
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appLanguage) private var lang
+    @State private var copiedLink = false
+
+    var body: some View {
+        ZStack {
+            AmbientBackdropView(accentColor: LilaSTheme.lilac)
+
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 16) {
+                    VStack(spacing: 14) {
+                        ZStack {
+                            Circle()
+                                .fill(
+                                    LinearGradient(
+                                        colors: [LilaSTheme.lilac.opacity(0.28), LilaSTheme.roseMist.opacity(0.22)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                                .frame(width: 64, height: 64)
+
+                            Image(systemName: "heart.fill")
+                                .font(.system(size: 26, weight: .semibold))
+                                .foregroundStyle(LilaSTheme.lilac)
+                        }
+
+                        Text(lang.t("支持 AriaS 持续维护"))
+                            .font(.system(size: 20, weight: .bold, design: .rounded))
+                            .multilineTextAlignment(.center)
+
+                        Text(lang.t("AriaS 由独立开发者利用业余时间持续维护，致力于在 iOS 上提供原生、优雅的多引擎视觉小说体验。全部核心游玩、本地导入与存档功能均完全免费开放；如果 AriaS 陪伴你度过了愉快的推剧时光，欢迎通过爱发电自愿赞助，助力更多引擎适配与体验打磨。"))
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .lineSpacing(4.5)
+                            .multilineTextAlignment(.leading)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(20)
+                    .lilasGlassCard(cornerRadius: 24)
+
+                    VStack(spacing: 12) {
+                        Button {
+                            LilaSHaptics.medium()
+                            if let url = URL(string: AfdianSponsorConfig.pageURLString) {
+                                openURL(url)
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "bolt.heart.fill")
+                                Text(lang.t("前往爱发电支持"))
+                                    .font(.subheadline.weight(.semibold))
+                                Spacer()
+                                Image(systemName: "arrow.up.right")
+                                    .font(.caption.weight(.bold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 14)
+                            .background(
+                                LinearGradient(
+                                    colors: [LilaSTheme.lilac, Color(red: 0.56, green: 0.36, blue: 0.88)],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                ),
+                                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            )
+                        }
+                        .buttonStyle(ScalePressButtonStyle(pressedScale: 0.97))
+
+                        Button {
+                            LilaSHaptics.light()
+                            UIPasteboard.general.string = AfdianSponsorConfig.pageURLString
+                            copiedLink = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                                copiedLink = false
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: copiedLink ? "checkmark.circle.fill" : "doc.on.doc")
+                                    .foregroundStyle(LilaSTheme.lilac)
+                                Text(copiedLink ? lang.t("已复制爱发电链接") : lang.t("复制爱发电链接"))
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                Text(AfdianSponsorConfig.pageURLString)
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 11)
+                            .background(
+                                Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05),
+                                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(16)
+                    .lilasGlassCard(cornerRadius: 24)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label(lang.t("关于赞助与致谢"), systemImage: "sparkles")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(LilaSTheme.lilac)
+                        Text(lang.t("所有赞助均为纯自愿支持，用于覆盖开发与测试设备开销；赞助不会对未赞助用户的任何基础游玩功能设限。衷心感谢每一位让早春丁香继续绽放的支持者。"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineSpacing(4)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+                    .lilasGlassCard(cornerRadius: 22)
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 12)
+                .padding(.bottom, 32)
+            }
+            .lilasSoftScrollEdges()
+        }
+        .navigationTitle(lang.t("支持与赞助"))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+#endif

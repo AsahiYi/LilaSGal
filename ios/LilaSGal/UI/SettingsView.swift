@@ -438,6 +438,16 @@ struct SettingsView: View {
             VStack(spacing: 12) {
                 LabeledContent("AriaS by LilaS", value: "\(version) (\(build))")
                     .font(.subheadline)
+                #if !APP_STORE
+                Divider().opacity(0.24)
+                NavigationLink {
+                    SupportSponsorView()
+                } label: {
+                    navRow(icon: "heart.fill", title: lang.t("支持与赞助"), trailing: lang.t("爱发电"))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("settings.sponsor")
+                #endif
                 Divider().opacity(0.24)
                 NavigationLink {
                     PrivacyComplianceView()

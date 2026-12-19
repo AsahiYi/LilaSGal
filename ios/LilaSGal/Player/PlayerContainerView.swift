@@ -809,7 +809,7 @@ struct PlayerContainerView: View {
     }
 }
 
-// MARK: - Unified Option 2A LilaS Brand Game Loading Stage
+// MARK: - Unified LilaS Artwork Game Loading Stage (03 Light Five-Petal Seal + 01 Dark Lilac Wreath)
 
 private struct LilaSGameLoadingStage: View {
     let gameTitle: String
@@ -825,8 +825,8 @@ private struct LilaSGameLoadingStage: View {
 
     private var whisperForeground: Color {
         isLight
-            ? Color(red: 0.44, green: 0.33, blue: 0.68).opacity(0.72)
-            : Color(red: 0.80, green: 0.70, blue: 0.98).opacity(0.68)
+            ? Color(red: 0.44, green: 0.33, blue: 0.68).opacity(0.76)
+            : Color(red: 0.80, green: 0.70, blue: 0.98).opacity(0.72)
     }
 
     var body: some View {
@@ -837,15 +837,55 @@ private struct LilaSGameLoadingStage: View {
             VStack(spacing: 14) {
                 TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
                     let t = timeline.date.timeIntervalSinceReferenceDate
-                    LilaSBreathingBlossomCanvas(time: t, isLight: isLight)
-                        .frame(width: 118, height: 118)
+                    let breath = 0.5 + 0.5 * sin(t * 1.45)
+                    ZStack {
+                        // Soft ambient lilac halo behind the transparent hand-drawn emblem
+                        Circle()
+                            .fill(
+                                RadialGradient(
+                                    colors: [
+                                        Color(red: 0.64, green: 0.48, blue: 0.95)
+                                            .opacity(isLight ? (0.10 + 0.06 * breath) : (0.18 + 0.10 * breath)),
+                                        Color(red: 0.64, green: 0.48, blue: 0.95).opacity(0),
+                                    ],
+                                    center: .center,
+                                    startRadius: 6,
+                                    endRadius: 82
+                                )
+                            )
+                            .frame(width: 164, height: 164)
+                            .scaleEffect(0.94 + 0.08 * breath)
+
+                        if isLight {
+                            // Light stage: 03 Minimal five-petal lilac star-arc emblem (gentle breathing & sway)
+                            Image("GameLoadingLight")
+                                .resizable()
+                                .interpolation(.high)
+                                .scaledToFit()
+                                .frame(width: 148, height: 148)
+                                .scaleEffect(0.965 + 0.05 * breath)
+                                .rotationEffect(.degrees(sin(t * 0.75) * 3.2))
+                                .opacity(0.92 + 0.08 * breath)
+                        } else {
+                            // Dark stage: 01 Night hand-drawn watercolor lilac wreath (graceful slow rotation & glow)
+                            Image("GameLoadingDark")
+                                .resizable()
+                                .interpolation(.high)
+                                .scaledToFit()
+                                .frame(width: 156, height: 156)
+                                .rotationEffect(.degrees((t * 12.0).truncatingRemainder(dividingBy: 360.0)))
+                                .scaleEffect(0.97 + 0.04 * breath)
+                                .opacity(0.90 + 0.10 * breath)
+                        }
+                    }
+                    .frame(width: 164, height: 164)
                 }
 
                 VStack(spacing: 6) {
                     Text("LilaS")
                         .font(.system(size: 12, weight: .medium, design: .serif))
                         .italic()
-                        .tracking(1.4)
+                        .tracking(1.6)
                         .foregroundStyle(whisperForeground)
 
                     Text(gameTitle)
@@ -881,104 +921,5 @@ private struct LilaSGameLoadingStage: View {
             .padding(.top, 14)
             .padding(.leading, 18)
         }
-    }
-}
-
-private struct LilaSBreathingBlossomCanvas: View {
-    let time: TimeInterval
-    let isLight: Bool
-
-    var body: some View {
-        Canvas { context, size in
-            let cx = size.width * 0.5
-            let cy = size.height * 0.5
-            let center = CGPoint(x: cx, y: cy)
-            let phase = time * 1.55
-            let breath = 0.5 + 0.5 * sin(phase)
-
-            // 1. Soft radial lilac aura
-            let glowR = size.width * (0.42 + 0.08 * breath)
-            let glowAlpha = isLight ? (0.14 + 0.08 * breath) : (0.20 + 0.12 * breath)
-            let glowGrad = Gradient(colors: [
-                Color(red: 0.62, green: 0.45, blue: 0.98, opacity: glowAlpha),
-                Color(red: 0.62, green: 0.45, blue: 0.98, opacity: 0),
-            ])
-            let glowRect = CGRect(x: cx - glowR, y: cy - glowR, width: glowR * 2, height: glowR * 2)
-            context.fill(
-                Path(ellipseIn: glowRect),
-                with: .radialGradient(glowGrad, center: center, startRadius: 2, endRadius: glowR)
-            )
-
-            // 2. Gentle expanding ripple ring
-            let rippleProgress = (time * 0.42).truncatingRemainder(dividingBy: 1.0)
-            let rippleR = 16.0 + rippleProgress * 36.0
-            let rippleAlpha = pow(1.0 - rippleProgress, 1.7) * (isLight ? 0.34 : 0.42)
-            let rippleColor = isLight
-                ? Color(red: 0.54, green: 0.36, blue: 0.92, opacity: rippleAlpha)
-                : Color(red: 0.88, green: 0.80, blue: 1.00, opacity: rippleAlpha)
-            let rippleRect = CGRect(x: cx - rippleR, y: cy - rippleR, width: rippleR * 2, height: rippleR * 2)
-            context.stroke(Path(ellipseIn: rippleRect), with: .color(rippleColor), lineWidth: 1.1)
-
-            // 3. Five-petal early-spring lilac blossom
-            let blossomScale = CGFloat(0.94 + 0.08 * breath)
-            let blossomRotation = sin(phase * 0.5) * 0.10
-            let petalTopColor = isLight
-                ? Color(red: 0.55, green: 0.38, blue: 0.94, opacity: 0.84)
-                : Color(red: 0.96, green: 0.92, blue: 1.00, opacity: 0.92)
-            let petalBaseColor = isLight
-                ? Color(red: 0.76, green: 0.63, blue: 0.99, opacity: 0.42)
-                : Color(red: 0.64, green: 0.46, blue: 0.98, opacity: 0.46)
-            let rimColor = isLight
-                ? Color(red: 0.46, green: 0.29, blue: 0.86, opacity: 0.72)
-                : Color.white.opacity(0.76)
-
-            for idx in 0..<5 {
-                let angle = Double(idx) * (.pi * 2.0 / 5.0) - .pi * 0.5 + blossomRotation
-                let localPulse = 0.97 + 0.05 * sin(phase + Double(idx) * 0.7)
-                var c = context
-                c.translateBy(x: cx, y: cy)
-                c.rotate(by: .radians(angle))
-                c.scaleBy(x: blossomScale * CGFloat(localPulse), y: blossomScale * CGFloat(localPulse))
-
-                var petal = Path()
-                petal.move(to: CGPoint(x: 0, y: -3.0))
-                petal.addQuadCurve(to: CGPoint(x: 0, y: -30.0), control: CGPoint(x: -13.0, y: -16.5))
-                petal.addQuadCurve(to: CGPoint(x: 0, y: -3.0), control: CGPoint(x: 13.0, y: -16.5))
-                petal.closeSubpath()
-
-                c.fill(
-                    petal,
-                    with: .linearGradient(
-                        Gradient(colors: [petalTopColor, petalBaseColor]),
-                        startPoint: CGPoint(x: 0, y: -30),
-                        endPoint: CGPoint(x: 0, y: -3)
-                    )
-                )
-                c.stroke(petal, with: .color(rimColor), lineWidth: 0.85)
-            }
-
-            // 4. Luminous blossom heart + floating dew sparks
-            let coreR: CGFloat = 3.2
-            let coreColor = isLight
-                ? Color(red: 0.48, green: 0.30, blue: 0.88, opacity: 0.92)
-                : Color.white.opacity(0.96)
-            context.fill(
-                Path(ellipseIn: CGRect(x: cx - coreR, y: cy - coreR, width: coreR * 2, height: coreR * 2)),
-                with: .color(coreColor)
-            )
-
-            for sparkIdx in 0..<2 {
-                let sp = ((time * 0.36) + Double(sparkIdx) * 0.5).truncatingRemainder(dividingBy: 1.0)
-                let sx = cx + CGFloat(sparkIdx == 0 ? 22.0 : -20.0) + CGFloat(sin(sp * .pi * 2) * 5.0)
-                let sy = cy + 10.0 - CGFloat(sp * 36.0)
-                let sa = sin(sp * .pi) * (isLight ? 0.55 : 0.72)
-                let sr: CGFloat = sparkIdx == 0 ? 2.1 : 1.6
-                context.fill(
-                    Path(ellipseIn: CGRect(x: sx - sr, y: sy - sr, width: sr * 2, height: sr * 2)),
-                    with: .color(coreColor.opacity(sa))
-                )
-            }
-        }
-        .allowsHitTesting(false)
     }
 }

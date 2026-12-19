@@ -95,13 +95,27 @@ if [[ "${MODE}" == "device" ]]; then
     shopt -u nullglob
     if [[ "${#FW_LIST[@]}" -gt 0 ]]; then
       mkdir -p "${STAGE_DIR}/Payload/LilaSGal.app/Frameworks"
-      for fw in "${FW_LIST[@]}"; do
-        fw_name="$(basename "${fw}")"
-        echo "  Embedding ${fw_name} into LilaSGal.app/Frameworks/"
-        cp -R "${fw}" "${STAGE_DIR}/Payload/LilaSGal.app/Frameworks/"
-        echo "  Ad-hoc signing ${fw_name} (iOS sideload / LiveContainer compatibility)..."
-        codesign --force --timestamp=none --sign - "${STAGE_DIR}/Payload/LilaSGal.app/Frameworks/${fw_name}"
-      done
+      if [[ "${ARIAS_REPACKAGE_FRAMEWORKS:-1}" == "1" ]] && [[ -f "${ROOT_DIR}/scripts/repackage_arias_frameworks.sh" ]]; then
+        echo "  Lossless repackaging + stripping engine frameworks as AriaS*.framework..."
+        if [[ "${ARIAS_STRIP_FRAMEWORKS:-1}" == "0" ]]; then
+          bash "${ROOT_DIR}/scripts/repackage_arias_frameworks.sh" \
+            "${FW_SRC_DIR}" \
+            "${STAGE_DIR}/Payload/LilaSGal.app/Frameworks" \
+            --no-strip
+        else
+          bash "${ROOT_DIR}/scripts/repackage_arias_frameworks.sh" \
+            "${FW_SRC_DIR}" \
+            "${STAGE_DIR}/Payload/LilaSGal.app/Frameworks"
+        fi
+      else
+        for fw in "${FW_LIST[@]}"; do
+          fw_name="$(basename "${fw}")"
+          echo "  Embedding ${fw_name} into LilaSGal.app/Frameworks/"
+          cp -R "${fw}" "${STAGE_DIR}/Payload/LilaSGal.app/Frameworks/"
+          echo "  Ad-hoc signing ${fw_name} (iOS sideload / LiveContainer compatibility)..."
+          codesign --force --timestamp=none --sign - "${STAGE_DIR}/Payload/LilaSGal.app/Frameworks/${fw_name}"
+        done
+      fi
     fi
   fi
 

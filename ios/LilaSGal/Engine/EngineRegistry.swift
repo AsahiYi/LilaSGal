@@ -12,10 +12,13 @@ struct BundledEngineDescriptor: Identifiable, Hashable {
 }
 
 /// Discovers compliant embedded dynamic engine frameworks inside `LilaSGal.app/Frameworks/`.
+/// Prefers repackaged `AriaS*.framework` names while seamlessly falling back to legacy
+/// framework names so local simulator builds stay compatible without forced rebuilds.
 enum EngineRegistry {
     private struct KnownEngine {
         let engineId: String
         let frameworkName: String
+        let legacyFrameworkName: String
         let displayName: String
         let licenseSummary: String
     }
@@ -23,67 +26,70 @@ enum EngineRegistry {
     private static let knownEngines: [KnownEngine] = [
         KnownEngine(
             engineId: "krkr",
-            frameworkName: "krkr2",
+            frameworkName: "AriaSKrKr",
+            legacyFrameworkName: "krkr2",
             displayName: "KiriKiri2 (吉里吉里)",
             licenseSummary: "BSD / MIT / Apache-2.0"
         ),
         KnownEngine(
             engineId: "artemis",
-            frameworkName: "artemis",
+            frameworkName: "AriaSArtemis",
+            legacyFrameworkName: "artemis",
             displayName: "Artemis Engine",
             licenseSummary: "MPL-2.0"
         ),
         KnownEngine(
             engineId: "siglus",
-            frameworkName: "siglus_rs",
+            frameworkName: "AriaSSiglus",
+            legacyFrameworkName: "siglus_rs",
             displayName: "Siglus / RealLive / AVG32",
             licenseSummary: "MPL-2.0"
         ),
         KnownEngine(
             engineId: "ethornell",
-            frameworkName: "ethornell_rs",
+            frameworkName: "AriaSEthornell",
+            legacyFrameworkName: "ethornell_rs",
             displayName: "BGI / Ethornell",
             licenseSummary: "MPL-2.0"
         ),
         KnownEngine(
             engineId: "fvp",
-            frameworkName: "rfvp",
+            frameworkName: "AriaSFVP",
+            legacyFrameworkName: "rfvp",
             displayName: "FVP / Favorite",
             licenseSummary: "MPL-2.0"
         ),
         KnownEngine(
             engineId: "softpal",
-            frameworkName: "sena_rs",
+            frameworkName: "AriaSSoftPAL",
+            legacyFrameworkName: "sena_rs",
             displayName: "SoftPAL (Sena)",
             licenseSummary: "MPL-2.0"
         ),
-        // [Codex 2026-12-14] 独立 CPU 框架，由加载器检查是否已内置。
         KnownEngine(
             engineId: "cmvs",
-            frameworkName: "LilaCMVS",
+            frameworkName: "AriaSCMVS",
+            legacyFrameworkName: "LilaCMVS",
             displayName: "CMVS / CVNS",
             licenseSummary: "MIT OR Apache-2.0"
         ),
-        // [Muse 2026-12-11] ONS 进引擎列表（Yi 要求）：框架未编成/未内置前
-        // isInstalled=false，设置页如实显示「开发中」，不假装就绪；
-        // LilaONS.framework 一旦随包内置，状态自动变「已内置就绪」。
-        // detector 的 engine_id 是 "onscripter"（rust detector.rs），
-        // manifest 里 id 是 "ons"，两个都映射到 LilaONS。
         KnownEngine(
             engineId: "onscripter",
-            frameworkName: "LilaONS",
+            frameworkName: "AriaSONS",
+            legacyFrameworkName: "LilaONS",
             displayName: "NScripter / ONScripter",
             licenseSummary: "商业授权许可 (Author Granted)"
         ),
         KnownEngine(
             engineId: "crysirror",
-            frameworkName: "crysirror",
-            displayName: "CrySirror 2D 多引擎核心",
+            frameworkName: "AriaSUnified",
+            legacyFrameworkName: "crysirror",
+            displayName: "AriaS 2D 多引擎核心",
             licenseSummary: "商业授权许可 (Author Granted)"
         ),
     ]
 
-    static func frameworkBinaryURL(named frameworkName: String) -> URL? {
+    static func frameworkBinaryURL(named frameworkName: String, fallback legacyName: String? = nil) -> URL? {
         var searchRoots: [URL] = []
         if let fwRoot = Bundle.main.privateFrameworksURL {
             searchRoots.append(fwRoot)
@@ -93,12 +99,21 @@ enum EngineRegistry {
             searchRoots.append(fallbackRoot)
         }
 
-        for root in searchRoots {
-            let candidate = root
-                .appendingPathComponent("\(frameworkName).framework", isDirectory: true)
-                .appendingPathComponent(frameworkName, isDirectory: false)
-            if FileManager.default.fileExists(atPath: candidate.path) {
-                return candidate
+        let candidates: [String] = {
+            if let legacyName, !legacyName.isEmpty, legacyName != frameworkName {
+                return [frameworkName, legacyName]
+            }
+            return [frameworkName]
+        }()
+
+        for name in candidates {
+            for root in searchRoots {
+                let candidate = root
+                    .appendingPathComponent("\(name).framework", isDirectory: true)
+                    .appendingPathComponent(name, isDirectory: false)
+                if FileManager.default.fileExists(atPath: candidate.path) {
+                    return candidate
+                }
             }
         }
         return nil
@@ -107,27 +122,26 @@ enum EngineRegistry {
     static func frameworkName(for engineId: String) -> String? {
         switch engineId {
         case "krkr":
-            return "krkr2"
+            return "AriaSKrKr"
         case "artemis":
-            return "artemis"
+            return "AriaSArtemis"
         case "siglus", "reallive", "avg32", "uk2":
-            return "siglus_rs"
+            return "AriaSSiglus"
         case "ethornell":
-            return "ethornell_rs"
+            return "AriaSEthornell"
         case "fvp":
-            return "rfvp"
-        case "cmvs": return "LilaCMVS"
+            return "AriaSFVP"
+        case "cmvs":
+            return "AriaSCMVS"
         case "softpal":
-            return "sena_rs"
-        // [Muse 2026-12-11] ONS：detector 给 "onscripter"，manifest 给 "ons"。
+            return "AriaSSoftPAL"
         case "onscripter", "ons":
-            return "LilaONS"
-        // [AGT-Neon 2026-12-15] CrySirror 2D unified core (18+ VN & RPG engines, author-granted)
+            return "AriaSONS"
         case "crysirror", "renpy", "catsystem2", "qlie", "advhd", "willplus",
              "system4", "system-nnn", "adv32", "circus", "livemaker", "majiro",
              "musica", "n2system", "malie", "exhibit", "rgss", "rpg2k", "wolf",
              "flash", "sugarpot", "rscript", "n-system":
-            return "crysirror"
+            return "AriaSUnified"
         default:
             return nil
         }
@@ -138,7 +152,7 @@ enum EngineRegistry {
               let entry = knownEngines.first(where: { $0.frameworkName == fwName }) else {
             return nil
         }
-        let url = frameworkBinaryURL(named: entry.frameworkName)
+        let url = frameworkBinaryURL(named: entry.frameworkName, fallback: entry.legacyFrameworkName)
         return BundledEngineDescriptor(
             engineId: entry.engineId,
             frameworkName: entry.frameworkName,
@@ -151,7 +165,7 @@ enum EngineRegistry {
 
     static var allDescriptors: [BundledEngineDescriptor] {
         knownEngines.map { entry in
-            let url = frameworkBinaryURL(named: entry.frameworkName)
+            let url = frameworkBinaryURL(named: entry.frameworkName, fallback: entry.legacyFrameworkName)
             return BundledEngineDescriptor(
                 engineId: entry.engineId,
                 frameworkName: entry.frameworkName,

@@ -164,6 +164,15 @@ final class GameLibraryStore: ObservableObject {
     }
 
     @discardableResult
+    func applyOnlineCover(_ match: OnlineCoverMatch, for game: GameItem) -> Bool {
+        let ok = persistNormalizedCoverJPEG(match.imageData, for: game.id)
+        if ok {
+            showToast("已从 \(match.sourceName) 更新封面：\(match.matchedTitle)")
+        }
+        return ok
+    }
+
+    @discardableResult
     func saveCustomCoverImageData(_ rawData: Data, for game: GameItem) -> Bool {
         guard let jpeg = CoverMetadataService.normalizeCoverJPEG(from: rawData) else {
             showToast("所选图片无法解码，请换一张图片重试")

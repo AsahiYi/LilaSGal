@@ -33,7 +33,7 @@ struct GameDetailSheet: View {
     @State private var snapshots: [SaveSnapshotInfo] = []
     @State private var pendingRestoreSnapshot: SaveSnapshotInfo?
     @State private var showDeleteAlert = false
-    @State private var isFetchingCover = false
+    @State private var showCoverSearchSheet = false
     @State private var pickedPhotoItem: PhotosPickerItem? = nil
     @State private var exportSaveDoc: SaveArchiveDocument?
     @State private var exportSaveFilename = "AriaS-save.zip"
@@ -83,35 +83,22 @@ struct GameDetailSheet: View {
                         detailSectionCard(title: lang.t("封面与元数据")) {
                             VStack(spacing: 12) {
                                 Button {
-                                    guard !isFetchingCover else { return }
                                     LilaSHaptics.light()
-                                    isFetchingCover = true
-                                    Task {
-                                        let ok = await store.fetchOnlineCover(for: game, queryOverride: game.title)
-                                        if ok, let latest = store.games.first(where: { $0.id == game.id }) {
-                                            game.customCoverFileName = latest.customCoverFileName
-                                            artwork = await CoverArtworkCache.shared.load(for: game, store: store)
-                                        }
-                                        isFetchingCover = false
-                                    }
+                                    showCoverSearchSheet = true
                                 } label: {
                                     HStack {
                                         Image(systemName: "sparkles.rectangle.stack.fill")
                                             .foregroundStyle(LilaSTheme.lilac)
-                                        Text(isFetchingCover ? lang.t("正在从 Bangumi / VNDB 匹配封面…") : lang.t("在线自动匹配封面（Bangumi / VNDB）"))
+                                        Text(lang.t("在线搜索并选择封面（Bangumi / VNDB）"))
                                             .font(.subheadline.weight(.medium))
                                         Spacer()
-                                        if isFetchingCover {
-                                            ProgressView().controlSize(.small)
-                                        } else {
-                                            Image(systemName: "chevron.right")
-                                                .font(.caption.weight(.semibold))
-                                                .foregroundStyle(.tertiary)
-                                        }
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.tertiary)
                                     }
                                 }
                                 .foregroundStyle(.primary)
-                                .disabled(isFetchingCover)
+                                .accessibilityIdentifier("detail.coverSearch")
 
                                 Divider().opacity(0.35)
 
@@ -488,6 +475,17 @@ struct GameDetailSheet: View {
                 store.refreshInstalledFonts()
                 snapshots = store.backupSnapshots(for: game)
             }
+            .sheet(isPresented: $showCoverSearchSheet) {
+                CoverSearchPickerSheet(initialQuery: game.title) { match in
+                    if store.applyOnlineCover(match, for: game),
+                       let latest = store.games.first(where: { $0.id == game.id }) {
+                        game.customCoverFileName = latest.customCoverFileName
+                        Task {
+                            artwork = await CoverArtworkCache.shared.load(for: game, store: store)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -583,5 +581,260 @@ struct GameDetailSheet: View {
             return "\(hours) 小时 \(minutes) 分钟"
         }
         return "\(max(1, minutes)) 分钟"
+    }
+}
+
+// MARK: - Online Cover Search & Visual Candidate Picker Sheet
+
+private struct CoverSearchPickerSheet: View {
+    let initialQuery: String
+    let onPicked: (OnlineCoverMatch) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appLanguage) private var lang
+
+    @State private var queryText: String
+    @State private var candidates: [OnlineCoverCandidate] = []
+    @State private var isSearching = false
+    @State private var hasSearched = false
+    @State private var downloadingCandidateID: String? = nil
+    @State private var errorHint: String? = nil
+    @State private var activeSearchTask: Task<Void, Never>? = nil
+
+    private let gridColumns = [
+        GridItem(.flexible(), spacing: 14),
+        GridItem(.flexible(), spacing: 14),
+    ]
+
+    init(initialQuery: String, onPicked: @escaping (OnlineCoverMatch) -> Void) {
+        self.initialQuery = initialQuery
+        self.onPicked = onPicked
+        self._queryText = State(initialValue: CoverMetadataService.sanitizeSearchQuery(initialQuery))
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                AmbientBackdropView(accentColor: LilaSTheme.lilac)
+
+                VStack(spacing: 14) {
+                    searchBar
+                        .padding(.horizontal, 18)
+                        .padding(.top, 6)
+
+                    if let errorHint {
+                        Text(errorHint)
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 20)
+                    }
+
+                    if isSearching && candidates.isEmpty {
+                        VStack(spacing: 12) {
+                            ProgressView()
+                                .controlSize(.regular)
+                                .tint(LilaSTheme.lilac)
+                            Text(lang.t("正在从 Bangumi / VNDB 搜索候选封面…"))
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if hasSearched && candidates.isEmpty {
+                        VStack(spacing: 10) {
+                            Image(systemName: "photo.badge.exclamationmark")
+                                .font(.system(size: 36))
+                                .foregroundStyle(.secondary.opacity(0.75))
+                            Text(lang.t("未找到匹配的封面"))
+                                .font(.headline)
+                            Text(lang.t("可以尝试改用日文原名、英文名或简短关键词重新搜索。"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 36)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        ScrollView(.vertical, showsIndicators: false) {
+                            LazyVGrid(columns: gridColumns, spacing: 14) {
+                                ForEach(candidates) { candidate in
+                                    candidateCard(candidate)
+                                }
+                            }
+                            .padding(.horizontal, 18)
+                            .padding(.top, 2)
+                            .padding(.bottom, 28)
+                        }
+                        .lilasSoftScrollEdges()
+                    }
+                }
+            }
+            .navigationTitle(lang.t("选择在线封面"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(lang.t("关闭")) { dismiss() }
+                }
+            }
+            .onAppear {
+                if !hasSearched {
+                    triggerSearch()
+                }
+            }
+            .onDisappear {
+                activeSearchTask?.cancel()
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                TextField(lang.t("输入日文 / 英文 / 中文作品名"), text: $queryText)
+                    .font(.subheadline)
+                    .textInputAutocapitalization(.never)
+                    .disableAutocorrection(true)
+                    .submitLabel(.search)
+                    .onSubmit { triggerSearch() }
+                if !queryText.isEmpty {
+                    Button {
+                        queryText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .lilasGlassCard(cornerRadius: 16)
+
+            Button {
+                LilaSHaptics.light()
+                triggerSearch()
+            } label: {
+                Text(lang.t("搜索"))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(LilaSTheme.lilac, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+            .buttonStyle(ScalePressButtonStyle(pressedScale: 0.95))
+            .disabled(isSearching || queryText.trimmingCharacters(in: .whitespacesAndNewlines).count < 2)
+        }
+    }
+
+    private func candidateCard(_ candidate: OnlineCoverCandidate) -> some View {
+        let isDownloading = (downloadingCandidateID == candidate.id)
+        let cardShape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        return Button {
+            guard downloadingCandidateID == nil else { return }
+            LilaSHaptics.light()
+            downloadingCandidateID = candidate.id
+            errorHint = nil
+            Task {
+                if let match = await CoverMetadataService.downloadCover(for: candidate) {
+                    LilaSHaptics.medium()
+                    onPicked(match)
+                    dismiss()
+                } else {
+                    errorHint = lang.t("该封面下载失败，请尝试选择其他候选。")
+                }
+                downloadingCandidateID = nil
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                ZStack(alignment: .topLeading) {
+                    Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.06)
+                        .aspectRatio(0.75, contentMode: .fit)
+                        .overlay {
+                            if let url = URL(string: candidate.thumbnailURL) {
+                                AsyncImage(url: url, transaction: Transaction(animation: .easeInOut(duration: 0.2))) { phase in
+                                    switch phase {
+                                    case .success(let img):
+                                        img.resizable().scaledToFill()
+                                    case .failure:
+                                        Image(systemName: "photo")
+                                            .font(.title3)
+                                            .foregroundStyle(.tertiary)
+                                    case .empty:
+                                        ProgressView().controlSize(.small)
+                                    @unknown default:
+                                        EmptyView()
+                                    }
+                                }
+                            }
+                        }
+                        .clipped()
+
+                    Text(candidate.sourceName)
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            candidate.sourceName == "VNDB"
+                                ? Color(red: 0.44, green: 0.30, blue: 0.78).opacity(0.86)
+                                : Color(red: 0.86, green: 0.34, blue: 0.56).opacity(0.86),
+                            in: Capsule()
+                        )
+                        .padding(8)
+
+                    if isDownloading {
+                        Color.black.opacity(0.45)
+                            .overlay {
+                                ProgressView()
+                                    .tint(.white)
+                                    .controlSize(.regular)
+                            }
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(candidate.title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+
+                    if let sub = candidate.subtitle {
+                        Text(sub)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, 4)
+                .padding(.bottom, 4)
+            }
+            .padding(8)
+            .lilasGlassCard(cornerRadius: 18, interactive: true)
+            .clipShape(cardShape)
+        }
+        .buttonStyle(ScalePressButtonStyle(pressedScale: 0.96))
+        .disabled(downloadingCandidateID != nil)
+    }
+
+    private func triggerSearch() {
+        let trimmed = queryText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else { return }
+        activeSearchTask?.cancel()
+        isSearching = true
+        errorHint = nil
+        activeSearchTask = Task {
+            let results = await CoverMetadataService.searchCandidates(for: trimmed, limit: 12)
+            guard !Task.isCancelled else { return }
+            candidates = results
+            hasSearched = true
+            isSearching = false
+        }
     }
 }

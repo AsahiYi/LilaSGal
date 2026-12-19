@@ -51,7 +51,8 @@ enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    private static let jaTable: [String: String] = [
+    private static let jaTable: [String: String] = {
+        var table: [String: String] = [
         // Common & Appearance
         "设置": "設定",
         "返回": "戻る",
@@ -196,7 +197,15 @@ enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
         "入口文件": "起動ファイル",
         "封面与元数据": "ジャケットと情報",
         "在线自动匹配封面（Bangumi / VNDB）": "オンラインでジャケット取得（Bangumi / VNDB）",
+        "在线搜索并选择封面（Bangumi / VNDB）": "オンラインでジャケットを検索・選択（Bangumi / VNDB）",
         "正在从 Bangumi / VNDB 匹配封面…": "Bangumi / VNDB からジャケットを検索中…",
+        "正在从 Bangumi / VNDB 搜索候选封面…": "Bangumi / VNDB から候補を検索中…",
+        "选择在线封面": "オンラインジャケットを選択",
+        "输入日文 / 英文 / 中文作品名": "日本語・英語・中国語のタイトルを入力",
+        "搜索": "検索",
+        "未找到匹配的封面": "一致するジャケットが見つかりません",
+        "可以尝试改用日文原名、英文名或简短关键词重新搜索。": "原題や英語タイトル、短いキーワードで再検索してみてください。",
+        "该封面下载失败，请尝试选择其他候选。": "画像の取得に失敗しました。別の候補をお選びください。",
         "从系统相册自选封面": "写真ライブラリから選択",
         "清除自选封面（恢复本地或默认艺术封面）": "カスタムジャケットをリセット",
         "文本与字体": "文字コードとフォント",
@@ -233,9 +242,24 @@ enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
         "采用业界通用的开源多媒体与压缩解码组件（包括 OpenAL Soft、Ogg / Vorbis / Opus、libpng、libjpeg-turbo、zlib、FreeType 等）提供本地音频与素材渲染支持。": "OpenAL Soft・Ogg / Vorbis / Opus・libpng・libjpeg-turbo・zlib・FreeType 等の標準的なオープンソースライブラリを使用しています。",
         "内置回退字体 · Noto Sans CJK": "内蔵フォールバックフォント・Noto Sans CJK",
         "用于未指定自定义字体时的清晰中日文显示，遵循 SIL Open Font License 1.1。": "カスタムフォント未指定時の日本語・中国語表示に使用しています（SIL Open Font License 1.1）。",
-    ]
+        ]
+        #if !APP_STORE
+        // Support & Sponsor (#if !APP_STORE)
+        table["支持与赞助"] = "支援・スポンサー"
+        table["爱发电"] = "Afdian"
+        table["支持 AriaS 持续维护"] = "AriaS の開発を応援する"
+        table["AriaS 由独立开发者利用业余时间持续维护，致力于在 iOS 上提供原生、优雅的多引擎视觉小说体验。全部核心游玩、本地导入与存档功能均完全免费开放；如果 AriaS 陪伴你度过了愉快的推剧时光，欢迎通过爱发电自愿赞助，助力更多引擎适配与体验打磨。"] = "AriaS は個人開発者により継続的に開発されています。すべての基本プレイ・ローカル読み込み・セーブ機能は完全無料です。もし AriaS を気に入っていただけたら、Afdian を通じて任意でご支援いただけると今後のエンジン対応や品質向上の励みになります。"
+        table["前往爱发电支持"] = "Afdian で支援する"
+        table["复制爱发电链接"] = "Afdian リンクをコピー"
+        table["已复制爱发电链接"] = "リンクをコピーしました"
+        table["关于赞助与致谢"] = "ご支援と謝辞"
+        table["所有赞助均为纯自愿支持，用于覆盖开发与测试设备开销；赞助不会对未赞助用户的任何基础游玩功能设限。衷心感谢每一位让早春丁香继续绽放的支持者。"] = "ご支援はすべて任意であり、開発・検証環境の維持に充てられます。未支援ユーザーの基本プレイ機能が制限されることはありません。温かい応援に心より感謝申し上げます。"
+        #endif
+        return table
+    }()
 
-    private static let enTable: [String: String] = [
+    private static let enTable: [String: String] = {
+        var table: [String: String] = [
         // Common & Appearance
         "设置": "Settings",
         "返回": "Back",
@@ -380,7 +404,15 @@ enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
         "入口文件": "Entry File",
         "封面与元数据": "Cover & Metadata",
         "在线自动匹配封面（Bangumi / VNDB）": "Match Cover Online (Bangumi / VNDB)",
+        "在线搜索并选择封面（Bangumi / VNDB）": "Search & Pick Cover Online (Bangumi / VNDB)",
         "正在从 Bangumi / VNDB 匹配封面…": "Matching cover from Bangumi / VNDB…",
+        "正在从 Bangumi / VNDB 搜索候选封面…": "Searching Bangumi / VNDB covers…",
+        "选择在线封面": "Pick Online Cover",
+        "输入日文 / 英文 / 中文作品名": "Enter Japanese, English, or Chinese title",
+        "搜索": "Search",
+        "未找到匹配的封面": "No Matching Covers",
+        "可以尝试改用日文原名、英文名或简短关键词重新搜索。": "Try the original Japanese title, English title, or a shorter keyword.",
+        "该封面下载失败，请尝试选择其他候选。": "Failed to download this cover. Please try another candidate.",
         "从系统相册自选封面": "Choose Cover from Photos",
         "清除自选封面（恢复本地或默认艺术封面）": "Reset Custom Cover",
         "文本与字体": "Encoding & Font",
@@ -417,7 +449,21 @@ enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
         "采用业界通用的开源多媒体与压缩解码组件（包括 OpenAL Soft、Ogg / Vorbis / Opus、libpng、libjpeg-turbo、zlib、FreeType 等）提供本地音频与素材渲染支持。": "Built upon widely adopted open-source media and compression libraries including OpenAL Soft, Ogg / Vorbis / Opus, libpng, libjpeg-turbo, zlib, and FreeType.",
         "内置回退字体 · Noto Sans CJK": "Embedded Fallback Font · Noto Sans CJK",
         "用于未指定自定义字体时的清晰中日文显示，遵循 SIL Open Font License 1.1。": "Provides crisp CJK typography when no custom font is configured, licensed under the SIL Open Font License 1.1.",
-    ]
+        ]
+        #if !APP_STORE
+        // Support & Sponsor (#if !APP_STORE)
+        table["支持与赞助"] = "Support & Sponsor"
+        table["爱发电"] = "Afdian"
+        table["支持 AriaS 持续维护"] = "Support AriaS Development"
+        table["AriaS 由独立开发者利用业余时间持续维护，致力于在 iOS 上提供原生、优雅的多引擎视觉小说体验。全部核心游玩、本地导入与存档功能均完全免费开放；如果 AriaS 陪伴你度过了愉快的推剧时光，欢迎通过爱发电自愿赞助，助力更多引擎适配与体验打磨。"] = "AriaS is maintained independently to bring a refined native multi-engine visual novel experience to iOS. All core gameplay, local import, and save features remain free forever. If AriaS has made your reading time better, optional support on Afdian helps fund future engine compatibility and polish."
+        table["前往爱发电支持"] = "Support on Afdian"
+        table["复制爱发电链接"] = "Copy Afdian Link"
+        table["已复制爱发电链接"] = "Afdian Link Copied"
+        table["关于赞助与致谢"] = "About Sponsorship"
+        table["所有赞助均为纯自愿支持，用于覆盖开发与测试设备开销；赞助不会对未赞助用户的任何基础游玩功能设限。衷心感谢每一位让早春丁香继续绽放的支持者。"] = "All sponsorships are purely voluntary and help cover development and testing hardware. No core playback features are ever locked behind donations. Thank you to everyone helping AriaS bloom."
+        #endif
+        return table
+    }()
 }
 
 private struct AppLanguageEnvironmentKey: EnvironmentKey {
