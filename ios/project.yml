@@ -8,6 +8,10 @@ options:
 
 settings:
   base:
+    # [Neon 20261223] 0.3.7 (40): native AriaSCMVS optional Pk/Mosic.pk decensored patch unpacking
+    # (separate nomosaic cache), full 10-engine + Mode C WKWebView diagnostics pipeline (CMVS shim
+    # logging, always-on 120-line ring buffer, 15s RAM sampling, immediate crash/error flush, full
+    # engine prefix allowlist), and on-device Compatibility Doctor with sanitized AI repair prompt.
     # [Neon 20261220] 0.3.6 (39): add 10th zero-GPL MIT engine AriaSLeaf (WHITE ALBUM 2, iOS SDL_SetMainReady
     # audio fix), 3-tier Metal enhancement (Native Catmull-Rom / FidelityFX CAS / Apple MetalFX), real Afdian
     # creator link (#if !APP_STORE), and single-arc compact 5-orb floating menu with localized action labels.
@@ -32,8 +36,8 @@ settings:
     # [Neon 20261216] 0.3.0 (31): real-device flash fix #2 — static final-logo snapshot during the
     # fade (no CAMetalLayer in the fade) + keep the intro overlay mounted (no root ZStack change).
     # Three-state AppIcon (Light/Dark/Tinted).
-    MARKETING_VERSION: "0.3.6"
-    CURRENT_PROJECT_VERSION: "39"
+    MARKETING_VERSION: "0.3.7"
+    CURRENT_PROJECT_VERSION: "40"
     # [Codex 2026-12-14] 原 0.2.11 (22)，新增 CMVS。
     # [Codex 2026-12-13] 原 0.2.10 (21)，修复退出与启动显示，更新盘面。
     # [Codex 2026-12-13] 新版 CD 首页。原 MARKETING_VERSION 为 "0.2.9"，CURRENT_PROJECT_VERSION 为 "20"。

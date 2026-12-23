@@ -269,6 +269,25 @@ enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
         "隐藏": "非表示",
         "空格": "スペース",
         "输入": "入力",
+
+        // Compatibility Doctor & AI Repair Prompt
+        "兼容与排查": "互換診断と修復",
+        "运行兼容体检并生成 AI 修复提示词": "互換チェックを実行し AI 修復プロンプトを生成",
+        "自动检测 PC 目录嵌套、补丁冲突、乱码编码与报错，并生成已脱敏的 AI 改包提示词。": "PC 版フォルダ構造・パッチ競合・文字コードやエラーを自動診断し、匿名化済みの AI 修復プロンプトを作成します。",
+        "兼容体检与 AI 修复": "互換診断・AI 修復",
+        "兼容体检 / AI 提示词": "互換診断 / AI プロンプト",
+        "自动体检结果": "自動診断結果",
+        "AI 适配修复提示词（已自动脱敏）": "AI 修復プロンプト（パス匿名化済み）",
+        "复制后直接发给任意 AI 助手（ChatGPT / Claude / DeepSeek 等），AI 会根据 AriaS 引擎规范、目录清单与日志为你生成安全的 PC 包整理方案。": "コピーしてお好みの AI（ChatGPT / Claude / DeepSeek 等）に貼り付けると、AriaS エンジン仕様・ディレクトリ一覧・ログに基づいた安全な PC 版整理手順を提案します。",
+        "一键复制给 AI": "AI 用プロンプトをコピー",
+        "已复制 AI 提示词": "プロンプトをコピーしました",
+        "预览完整提示词内容": "プロンプト全文をプレビュー",
+        "正在体检游戏目录与诊断日志…": "ゲームフォルダと診断ログを検査中…",
+        "提示：检测到可能属于 Windows 加密壳或引擎底层限制，AI 改包不一定能直接解决，建议同时查看下方原因说明。": "注意：Windows 専用暗号化ローダーまたはエンジン側の制限の可能性があります。AI でのファイル整理だけでは解決できない場合があるため、下の診断内容もご確認ください。",
+        "已扫描": "スキャン済み",
+        "项": "件",
+        "查看日志": "ログを表示",
+        "返回游戏库": "ライブラリへ戻る",
         ]
         #if !APP_STORE
         // Support & Sponsor (#if !APP_STORE)
@@ -503,6 +522,25 @@ enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
         "隐藏": "Hide",
         "空格": "Space",
         "输入": "Text",
+
+        // Compatibility Doctor & AI Repair Prompt
+        "兼容与排查": "Compatibility & Repair",
+        "运行兼容体检并生成 AI 修复提示词": "Run Compatibility Doctor & AI Prompt",
+        "自动检测 PC 目录嵌套、补丁冲突、乱码编码与报错，并生成已脱敏的 AI 改包提示词。": "Inspect nested folders, patch conflicts, text encoding, and runtime errors, then generate a sanitized AI repair prompt.",
+        "兼容体检与 AI 修复": "Compatibility Doctor",
+        "兼容体检 / AI 提示词": "Doctor / AI Prompt",
+        "自动体检结果": "Inspection Findings",
+        "AI 适配修复提示词（已自动脱敏）": "AI Repair Prompt (Sanitized)",
+        "复制后直接发给任意 AI 助手（ChatGPT / Claude / DeepSeek 等），AI 会根据 AriaS 引擎规范、目录清单与日志为你生成安全的 PC 包整理方案。": "Paste into any AI assistant (ChatGPT, Claude, DeepSeek, etc.) to get a safe PC-package preparation guide tailored to AriaS engine rules and your logs.",
+        "一键复制给 AI": "Copy Prompt for AI",
+        "已复制 AI 提示词": "AI Prompt Copied",
+        "预览完整提示词内容": "Preview Full Prompt",
+        "正在体检游戏目录与诊断日志…": "Inspecting game folder and logs…",
+        "提示：检测到可能属于 Windows 加密壳或引擎底层限制，AI 改包不一定能直接解决，建议同时查看下方原因说明。": "Note: A Windows-only encrypted launcher or engine runtime limitation was detected. Repackaging via AI may not resolve it alone—check the findings below.",
+        "已扫描": "Scanned",
+        "项": "items",
+        "查看日志": "View Log",
+        "返回游戏库": "Back to Library",
         ]
         #if !APP_STORE
         // Support & Sponsor (#if !APP_STORE)

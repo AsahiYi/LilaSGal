@@ -6,9 +6,12 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdarg>
+#include <cstdio>
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -21,6 +24,39 @@ using Bytes = ShinkiEmuBytes;
 using Error = ShinkiEmuError;
 using Frame = std::shared_ptr<std::vector<uint8_t>>;
 Bytes bytes(const char *s) { return {(const uint8_t *)s, s ? strlen(s) : 0}; }
+
+std::atomic<const ShinkiEmuDiagnostics *> g_diagnostics{nullptr};
+
+void emit_cmvs_log(uint32_t level, const char *event, const std::string &msg) {
+    const ShinkiEmuDiagnostics *diag = g_diagnostics.load(std::memory_order_acquire);
+    if (!diag || !diag->emit) return;
+    ShinkiEmuLogRecord rec{};
+    rec.level = level;
+    rec.dropped_fields = 0;
+    rec.target = bytes("cmvs");
+    rec.event = bytes(event ? event : "runtime");
+    rec.message = bytes(msg.c_str());
+    rec.fields = nullptr;
+    rec.field_count = 0;
+    diag->emit(diag->context, &rec);
+}
+
+__attribute__((format(printf, 3, 4)))
+void cmvs_logf(uint32_t level, const char *event, const char *fmt, ...) {
+    if (!g_diagnostics.load(std::memory_order_acquire)) return;
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    emit_cmvs_log(level, event, buf);
+}
+
+int initialize_core(const ShinkiEmuDiagnostics *diag, Error *) {
+    g_diagnostics.store(diag, std::memory_order_release);
+    cmvs_logf(ShinkiEmuLOG_INFO, "initialize", "SHINKI_EMU_CMVS_INIT diagnostics sink attached");
+    return ShinkiEmuOK;
+}
 NSString *stringOf(Bytes b) {
     if (!b.data || !b.len) return @"";
     NSString *s = [[NSString alloc] initWithBytes:b.data length:b.len encoding:NSUTF8StringEncoding];
@@ -72,6 +108,7 @@ NSString *resolveSubpathCI(NSString *base, NSArray<NSString *> *parts, BOOL want
 }
 int fail(Error *e, const char *s) {
     const char *msg = s ? s : "unknown CMVS error";
+    emit_cmvs_log(ShinkiEmuLOG_ERROR, "error", std::string("SHINKI_EMU_CMVS_ERROR ") + msg);
     if (e) {
         *e = {};
         e->code_len = 4;
@@ -137,6 +174,7 @@ struct Session {
                 NSString *text = strField(ev, @"text");
                 cmvs_apple_comment(h, cid, text.UTF8String);
             } else if ([kind isEqualToString:@"audioPaused"]) {
+                cmvs_logf(ShinkiEmuLOG_WARN, "audio", "SHINKI_EMU_CMVS_AUDIO_PAUSED restarting audio");
                 if (cmvs_apple_restart_audio(h) == 0) cmvs_apple_pause(h, false);
             }
         }
@@ -294,14 +332,25 @@ int start(const ShinkiEmuOpenRequest *r, ShinkiEmuOpenResult *out, Error *e) {
         NSString *cache = directory(NSCachesDirectory);
         NSString *user = directory(NSApplicationSupportDirectory);
         auto h = s->h;
+        BOOL hasMosaic = (resolveSubpathCI(root, @[@"Pk", @"Mosic.pk"], NO) != nil);
+        cmvs_logf(ShinkiEmuLOG_INFO, "prepare", "SHINKI_EMU_CMVS_PREPARE start hasMosicPk=%d cache=%s",
+                  hasMosaic ? 1 : 0, cache.UTF8String);
+        auto prepT0 = Clock::now();
         if (aria_prepare(h,root.fileSystemRepresentation,cache.fileSystemRepresentation,(void *)r,cancelled) < 0)
             return cancelled((void *)r) ? ShinkiEmuCANCELLED : fail(e,cmvs_apple_text(h));
+        auto prepMs = duration_cast<milliseconds>(Clock::now() - prepT0).count();
         NSDictionary *prepInfo = dictJson(h);
         id rawOverlay = prepInfo[@"cache"];
         NSString *overlay = [rawOverlay isKindOfClass:[NSString class]] ? (NSString *)rawOverlay : @"";
+        cmvs_logf(ShinkiEmuLOG_INFO, "prepare", "SHINKI_EMU_CMVS_PREPARE ok elapsedMs=%lld overlay=%s",
+                  (long long)prepMs, overlay.length ? overlay.lastPathComponent.UTF8String : "(none)");
         NSMutableDictionary *cfg = [fontChoice(h,args[@"font"]) mutableCopy];
         if (!cfg) return fail(e,"未找到可读的中日文字体，请在游戏设置中指定 CJK 字体");
         NSString *encArg = [args[@"encoding"] isKindOfClass:[NSString class]] && [args[@"encoding"] length] ? args[@"encoding"] : @"auto";
+        int faceIndex = [cfg[@"face"] respondsToSelector:@selector(intValue)] ? [cfg[@"face"] intValue] : 0;
+        cmvs_logf(ShinkiEmuLOG_INFO, "open", "SHINKI_EMU_CMVS_OPEN font=%s face=%d encoding=%s",
+                  [cfg[@"font"] isKindOfClass:[NSString class]] ? [(NSString *)cfg[@"font"] lastPathComponent].UTF8String : "(nil)",
+                  faceIndex, encArg.UTF8String);
         [cfg addEntriesFromDictionary:@{@"root":root,@"user":user,@"cache":overlay,@"encoding":encArg,
           @"game_savedata":@NO,@"native_audio":@YES,@"metal":@NO,@"skip_auto_resume":@NO,
           @"continue_without_snapshot":@NO,@"block_presumed":@NO,@"block_unreviewed":@NO}];
@@ -321,6 +370,7 @@ int start(const ShinkiEmuOpenRequest *r, ShinkiEmuOpenResult *out, Error *e) {
         uint32_t height = [size[1] respondsToSelector:@selector(unsignedIntValue)] ? [size[1] unsignedIntValue] : 0;
         if (!w || !height || w > 16384 || height > 16384 || (uint64_t)w*height*4 > ShinkiEmuMAX_FRAME_BYTES)
             return fail(e,"invalid CMVS surface");
+        cmvs_logf(ShinkiEmuLOG_INFO, "open", "SHINKI_EMU_CMVS_READY surface=%ux%u", w, height);
         s->surface = {ShinkiEmuSURFACE_CPU,ShinkiEmuPIXEL_RGBA8,ShinkiEmuCOLOR_SRGB,ShinkiEmuALPHA_OPAQUE,
                       ShinkiEmuROWS_TOP_DOWN,{w,height},{w,height},4ull*w};
         try { s->worker = std::thread(&Session::run,s.get()); }
@@ -421,7 +471,7 @@ int finish(void *ptr, Error *e) {
     return 0;
 }
 const ShinkiEmuCoreApi api = {
-    {sizeof(ShinkiEmuCoreApi),3}, [](const ShinkiEmuDiagnostics *, Error *){return 0;},
+    {sizeof(ShinkiEmuCoreApi),3}, initialize_core,
     describe,probe,start,input,control,state,frame,cancel,finish,
     [](Bytes name, uint32_t version, const void **out) {
         static const ShinkiEmuHeader cancelAPI{sizeof(ShinkiEmuHeader),ShinkiEmuINPUT_POINTER_CANCEL_VERSION};

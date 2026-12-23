@@ -27,6 +27,8 @@ enum LaunchDiagnostics {
                 previousActions.removeAll()
                 logFlushTimer?.cancel()
                 logFlushTimer = nil
+                memorySampleTimer?.cancel()
+                memorySampleTimer = nil
             }
         }
         if !pendingToWrite.isEmpty {
@@ -62,6 +64,11 @@ enum LaunchDiagnostics {
     private static let logBufferMaxLines = 32
     private static let logBufferMaxDelay: TimeInterval = 2.0
     private static var logFlushTimer: DispatchSourceTimer? = nil
+    /// Always-on lightweight ring buffer (last 120 lines) so fatal errors or Compatibility Doctor
+    /// can still capture recent launch context even if the user had Debug mode turned off.
+    private static var recentRing: [String] = []
+    private static let recentRingCapacity = 120
+    private static var memorySampleTimer: DispatchSourceTimer? = nil
 
     static var logsDirectory: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -164,6 +171,19 @@ enum LaunchDiagnostics {
             timer.resume()
             logFlushTimer = timer
         }
+        if memorySampleTimer == nil {
+            let memTimer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+            memTimer.schedule(deadline: .now() + 15.0, repeating: 15.0)
+            memTimer.setEventHandler {
+                guard LaunchDiagnostics.isEnabled else { return }
+                let mb = LaunchDiagnostics.currentMemoryFootprintMB()
+                if mb > 0 {
+                    LaunchDiagnostics.log(String(format: "[MEM] physFootprint=%.1f MB", mb))
+                }
+            }
+            memTimer.resume()
+            memorySampleTimer = memTimer
+        }
     }
 
     static func currentMemoryFootprintMB() -> Double {
@@ -179,21 +199,15 @@ enum LaunchDiagnostics {
     }
 
     static func beginLaunchSession(gameTitle: String, engineId: String, frameworkName: String, gamePath: String) {
-        guard isEnabled else { return }
-        installCrashHandlersIfNeeded()
-        clearCrashMarker()
-        // [Muse 2026-12-11] 新增：新会话写头之前先刷掉缓冲（缓冲模式下旧行的去向：先落盘，
-        // 再由下面的 readPreviousTailLocked 读进新文件头部的 Previous Session Tail；未缓冲模式（LILAS_LOG_BUFFERED=0）是空操作）。
-        flushLog()
-
         let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         let appBuild = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
         let entriesSummary = summarizeGameDirectory(atPath: gamePath)
+        let memMB = String(format: "%.1f MB", max(0, currentMemoryFootprintMB()))
         let header = """
         === AriaS Engine Launch Diagnostics ===
         AppVersion: \(appVersion) (\(appBuild))
         Time: \(ISO8601DateFormatter().string(from: Date()))
-        Device: \(UIDevice.current.model) | iOS \(UIDevice.current.systemVersion)
+        Device: \(UIDevice.current.model) | iOS \(UIDevice.current.systemVersion) | RAM=\(memMB)
         AppBundle: \(Bundle.main.bundlePath)
         FrameworksDir: \(Bundle.main.privateFrameworksURL?.path ?? "(nil)")
         GameTitle: \(gameTitle)
@@ -202,6 +216,18 @@ enum LaunchDiagnostics {
         GameEntries: \(entriesSummary)
         ------------------------------------------
         """
+
+        lock.lock()
+        recentRing.removeAll(keepingCapacity: true)
+        recentRing.append("[SESSION] \(gameTitle) | engine=\(engineId) | fw=\(frameworkName) | iOS \(UIDevice.current.systemVersion) | RAM=\(memMB)")
+        recentRing.append("[ENTRIES] \(entriesSummary)")
+        let debugOn = enabled
+        lock.unlock()
+
+        guard debugOn else { return }
+        installCrashHandlersIfNeeded()
+        clearCrashMarker()
+        flushLog()
 
         lock.lock()
         guard enabled else { lock.unlock(); return }
@@ -217,16 +243,26 @@ enum LaunchDiagnostics {
     }
 
     static func log(_ makeMessage: @autoclosure () -> String) {
-        guard isEnabled else { return }
+        let debugOn = isEnabled
         let message = makeMessage()
         let ts = String(format: "%.3f", ProcessInfo.processInfo.systemUptime)
-        let line = "[\(ts)] \(message)\n"
+        let trimmedLine = "[\(ts)] \(message)"
+        let line = trimmedLine + "\n"
 
         var toWrite: [String] = []
         lock.lock()
-        guard enabled else { lock.unlock(); return }
+        // Keep lightweight in-memory ring even when Debug disk logging is disabled.
+        if recentRing.count >= recentRingCapacity {
+            recentRing.removeFirst(recentRing.count - recentRingCapacity + 1)
+        }
+        recentRing.append(trimmedLine)
+
+        guard debugOn && enabled else {
+            lock.unlock()
+            return
+        }
         if logBufferedMode {
-            if message.contains("[CRASH]") {
+            if message.contains("[CRASH]") || message.contains("[ERR]") || message.contains("FAILED") {
                 toWrite = drainLogBufferLocked()
                 toWrite.append(line)
             } else {
@@ -249,6 +285,23 @@ enum LaunchDiagnostics {
         if !toWrite.isEmpty {
             writeLinesToDisk(toWrite)
         }
+    }
+
+    /// Returns the most recent in-memory diagnostic lines (falls back to disk log tail when Debug mode is enabled).
+    static func recentMemoryTail(maxLines: Int = 40) -> String {
+        lock.lock()
+        let memLines = Array(recentRing.suffix(maxLines))
+        let debugOn = enabled
+        lock.unlock()
+        if !memLines.isEmpty {
+            return memLines.joined(separator: "\n")
+        }
+        if debugOn {
+            let full = readLastLaunchLog(maxBytes: 16 * 1024)
+            let lines = full.components(separatedBy: .newlines).filter { !$0.isEmpty }
+            return lines.suffix(maxLines).joined(separator: "\n")
+        }
+        return ""
     }
 
     static func flushLog() {

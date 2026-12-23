@@ -34,6 +34,8 @@ struct PlayerContainerView: View {
     @State private var showInGameMenu = false
     @State private var showQuickMenu = false
     @State private var showDiagnosticsLog = false
+    @State private var showCompatibilityDoctor = false
+    @State private var doctorRuntimeError: String? = nil
     @AppStorage("lilas.appearanceMode") private var appearanceRaw: String = AppearanceMode.system.rawValue
     @AppStorage("lilas.player.aspectFill") private var aspectFillMode = false
     @AppStorage(MetalUpscaleMode.preferenceKey) private var upscaleModeRaw: String = MetalUpscaleMode.native.rawValue
@@ -80,6 +82,7 @@ struct PlayerContainerView: View {
               !showInGameMenu,
               !showQuickMenu,
               !showDiagnosticsLog,
+              !showCompatibilityDoctor,
               shinkiSession.activeModal == nil else {
             return false
         }
@@ -387,7 +390,15 @@ struct PlayerContainerView: View {
                     gamepad.releaseHeldInputs()
                 }
                 if !exiting && usesLiveShinkiCore {
-                    shinkiSession.setPaused(showing)
+                    shinkiSession.setPaused(showing || showCompatibilityDoctor)
+                }
+            }
+            .onChange(of: showCompatibilityDoctor) { _, showing in
+                if showing {
+                    gamepad.releaseHeldInputs()
+                }
+                if !exiting && usesLiveShinkiCore {
+                    shinkiSession.setPaused(showing || showInGameMenu)
                 }
             }
             #if targetEnvironment(simulator)
@@ -430,6 +441,16 @@ struct PlayerContainerView: View {
             }
             .sheet(isPresented: $showDiagnosticsLog, onDismiss: sheetClosed) {
                 LaunchDiagnosticsSheet()
+            }
+            .sheet(isPresented: $showCompatibilityDoctor, onDismiss: sheetClosed) {
+                CompatibilityDoctorSheet(
+                    game: Binding(
+                        get: { store.games.first(where: { $0.id == game.id }) ?? game },
+                        set: { store.updateGame($0) }
+                    ),
+                    store: store,
+                    runtimeError: doctorRuntimeError
+                )
             }
     }
 
@@ -531,9 +552,10 @@ struct PlayerContainerView: View {
         exiting = true
         gamepad.releaseHeldInputs()
         showQuickMenu = false
-        if showInGameMenu || showDiagnosticsLog {
+        if showInGameMenu || showDiagnosticsLog || showCompatibilityDoctor {
             showInGameMenu = false
             showDiagnosticsLog = false
+            showCompatibilityDoctor = false
         } else {
             dismiss()
         }
@@ -570,11 +592,19 @@ struct PlayerContainerView: View {
                     .foregroundStyle(.white.opacity(0.82))
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 320)
-                HStack(spacing: 12) {
-                    if debugEnabled {
-                        Button("查看日志") { showDiagnosticsLog = true }.buttonStyle(.bordered)
+                HStack(spacing: 10) {
+                    Button {
+                        LilaSHaptics.light()
+                        doctorRuntimeError = reason
+                        showCompatibilityDoctor = true
+                    } label: {
+                        Label(lang.t("兼容体检 / AI 提示词"), systemImage: "stethoscope")
                     }
-                    Button("返回游戏库") { requestExit() }
+                    .buttonStyle(.bordered)
+                    if debugEnabled {
+                        Button(lang.t("查看日志")) { showDiagnosticsLog = true }.buttonStyle(.bordered)
+                    }
+                    Button(lang.t("返回游戏库")) { requestExit() }
                         .buttonStyle(.borderedProminent)
                 }
             }
@@ -652,7 +682,9 @@ struct PlayerContainerView: View {
             let entry = game.entryFile.isEmpty ? "index.html" : game.entryFile
             TyranoWebPlayerView(
                 entryURL: rootURL.appendingPathComponent(entry),
-                readAccessRoot: rootURL
+                readAccessRoot: rootURL,
+                gameTitle: game.title,
+                engineId: game.engineId
             )
             .ignoresSafeArea()
         } else if let desc = bundledDescriptor, desc.isInstalled, let binURL = desc.binaryURL {
@@ -803,6 +835,15 @@ struct PlayerContainerView: View {
                 }
 
                 Section("快捷操作") {
+                    Button {
+                        doctorRuntimeError = nil
+                        showInGameMenu = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                            showCompatibilityDoctor = true
+                        }
+                    } label: {
+                        Label(lang.t("兼容体检 / AI 提示词"), systemImage: "stethoscope")
+                    }
                     if debugEnabled {
                         Button {
                             showInGameMenu = false

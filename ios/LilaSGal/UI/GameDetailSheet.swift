@@ -34,6 +34,7 @@ struct GameDetailSheet: View {
     @State private var pendingRestoreSnapshot: SaveSnapshotInfo?
     @State private var showDeleteAlert = false
     @State private var showCoverSearchSheet = false
+    @State private var showCompatibilityDoctor = false
     @State private var pickedPhotoItem: PhotosPickerItem? = nil
     @State private var exportSaveDoc: SaveArchiveDocument?
     @State private var exportSaveFilename = "AriaS-save.zip"
@@ -296,6 +297,37 @@ struct GameDetailSheet: View {
                             }
                         }
 
+                        // Compatibility Doctor & AI Repair Prompt Card (always visible)
+                        detailSectionCard(title: lang.t("兼容与排查")) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Button {
+                                    LilaSHaptics.light()
+                                    showCompatibilityDoctor = true
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "stethoscope")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(LilaSTheme.lilac)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(lang.t("运行兼容体检并生成 AI 修复提示词"))
+                                                .font(.subheadline.weight(.medium))
+                                                .foregroundStyle(.primary)
+                                            Text(lang.t("自动检测 PC 目录嵌套、补丁冲突、乱码编码与报错，并生成已脱敏的 AI 改包提示词。"))
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .multilineTextAlignment(.leading)
+                                        }
+                                        Spacer()
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("detail.compatibilityDoctor")
+                            }
+                        }
+
                         // [Codex 2026-12-14] 原识别报告常驻，技术细节随 Debug 显示。
                         if debugEnabled {
                             // Rust Core Detection Confidence & Signals
@@ -485,6 +517,9 @@ struct GameDetailSheet: View {
                         }
                     }
                 }
+            }
+            .sheet(isPresented: $showCompatibilityDoctor) {
+                CompatibilityDoctorSheet(game: $game, store: store, runtimeError: nil)
             }
         }
     }

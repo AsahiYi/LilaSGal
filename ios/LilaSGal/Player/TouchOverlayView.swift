@@ -40,6 +40,7 @@ private final class LocalGameSchemeHandler: NSObject, WKURLSchemeHandler {
                 .replacingOccurrences(of: "\\", with: "/")
                 .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             guard let fileURL = self.resolveSafeFile(relativePath: rawPath) else {
+                LaunchDiagnostics.log("[WARN][WebView] 404 Not Found: /\(rawPath)")
                 self.finish(taskID: taskID, task: urlSchemeTask, statusCode: 404, mime: "text/plain", headers: [:], data: Data())
                 return
             }
@@ -78,6 +79,7 @@ private final class LocalGameSchemeHandler: NSObject, WKURLSchemeHandler {
                     self.finish(taskID: taskID, task: urlSchemeTask, statusCode: 200, mime: mime, headers: headers, data: data)
                 }
             } catch {
+                LaunchDiagnostics.log("[ERR][WebView] 500 I/O error reading /\(rawPath): \(error.localizedDescription)")
                 self.finish(taskID: taskID, task: urlSchemeTask, statusCode: 500, mime: "text/plain", headers: [:], data: Data())
             }
         }
@@ -218,19 +220,83 @@ private final class LocalGameSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 }
 
-/// Mode C host view: isolated local-scheme WKWebView for TyranoScript, RPG Maker MV/MZ, and WebGAL.
+/// Mode C host view: isolated local-scheme WKWebView for TyranoScript, RPG Maker MV/MZ, and WebGAL,
+/// with full LaunchDiagnostics capture (session header, 404 asset misses, JS runtime errors, navigation failures).
 struct TyranoWebPlayerView: UIViewRepresentable {
     let entryURL: URL
     let readAccessRoot: URL
+    var gameTitle: String = ""
+    var engineId: String = "webview"
+
+    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+        private var errorCount = 0
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.name == "ariasDiag", let body = message.body as? String, !body.isEmpty else { return }
+            guard errorCount < 80 else { return }
+            errorCount += 1
+            LaunchDiagnostics.log("[ERR][WebView-JS] \(body)")
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            LaunchDiagnostics.log("[INFO][WebView] didFinish url=\(webView.url?.path ?? "(nil)") title=\(webView.title ?? "")")
+            LaunchDiagnostics.flushLog()
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            LaunchDiagnostics.log("[ERR][WebView] didFail navigation: \(error.localizedDescription)")
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            LaunchDiagnostics.log("[ERR][WebView] didFailProvisionalNavigation: \(error.localizedDescription)")
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            LaunchDiagnostics.log("[CRASH][WebView] WKWebView WebContent process terminated (likely iOS memory pressure)")
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> WKWebView {
+        LaunchDiagnostics.beginLaunchSession(
+            gameTitle: gameTitle.isEmpty ? readAccessRoot.lastPathComponent : gameTitle,
+            engineId: engineId,
+            frameworkName: "WKWebView",
+            gamePath: readAccessRoot.path
+        )
+
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         let handler = LocalGameSchemeHandler(rootURL: readAccessRoot)
         config.setURLSchemeHandler(handler, forURLScheme: LocalGameSchemeHandler.scheme)
 
+        let diagJS = """
+        (function(){
+          function send(msg){
+            try{ window.webkit.messageHandlers.ariasDiag.postMessage(String(msg).slice(0, 600)); }catch(e){}
+          }
+          window.addEventListener('error', function(e){
+            send('window.error: ' + (e.message || e) + ' @ ' + (e.filename || '') + ':' + (e.lineno || 0));
+          });
+          window.addEventListener('unhandledrejection', function(e){
+            send('unhandledrejection: ' + (e.reason && e.reason.stack ? e.reason.stack : e.reason));
+          });
+          var origErr = console.error;
+          console.error = function(){
+            try{ send('console.error: ' + Array.prototype.slice.call(arguments).join(' ')); }catch(e){}
+            if (origErr) return origErr.apply(console, arguments);
+          };
+        })();
+        """
+        config.userContentController.add(context.coordinator, name: "ariasDiag")
+        config.userContentController.addUserScript(
+            WKUserScript(source: diagJS, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+        )
+
         let webView = WKWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = context.coordinator
         webView.isOpaque = false
         webView.backgroundColor = .black
         webView.scrollView.isScrollEnabled = false
@@ -250,8 +316,10 @@ struct TyranoWebPlayerView: UIViewRepresentable {
         comps.host = LocalGameSchemeHandler.host
         comps.path = "/" + relPath
         if let schemeURL = comps.url {
+            LaunchDiagnostics.log("[INFO][WebView] Loading \(schemeURL.absoluteString)")
             webView.load(URLRequest(url: schemeURL))
         } else {
+            LaunchDiagnostics.log("[INFO][WebView] Loading fileURL \(entryURL.lastPathComponent)")
             webView.loadFileURL(entryURL, allowingReadAccessTo: readAccessRoot)
         }
         return webView
@@ -259,7 +327,9 @@ struct TyranoWebPlayerView: UIViewRepresentable {
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
-    static func dismantleUIView(_ uiView: WKWebView, coordinator: ()) {
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "ariasDiag")
+        uiView.navigationDelegate = nil
         uiView.stopLoading()
         uiView.loadHTMLString("", baseURL: nil)
     }

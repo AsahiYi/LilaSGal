@@ -98,22 +98,37 @@ private enum ShinkiCoreLoader {
     private static var logCounter: Int = 0
 
     private static let diagEmit: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<ShinkiEmuLogRecord>?) -> Void = { _, recordPtr in
-        // [Codex 2026-12-14] 原每条记录都解码。默认关闭时跳过系统日志和文件日志。
-        guard LaunchDiagnostics.isEnabled, let record = recordPtr?.pointee else { return }
+        // [Neon 20261223] Always capture ERROR/WARN into LaunchDiagnostics' always-on 120-line
+        // in-memory ring buffer (zero disk I/O when Debug is off) so Compatibility Doctor has
+        // real failure context; skip decoding verbose INFO records when Debug is disabled.
+        guard let record = recordPtr?.pointee else { return }
+        let debugOn = LaunchDiagnostics.isEnabled
+        let isErrOrWarn = (record.level == UInt32(ShinkiEmuLOG_ERROR) || record.level == UInt32(ShinkiEmuLOG_WARN))
+        guard debugOn || isErrOrWarn else { return }
         let msg = ShinkiCoreLoader.decodeBytes(record.message)
         if msg.isEmpty { return }
         let target = ShinkiCoreLoader.decodeBytes(record.target)
         let prefix = target.isEmpty ? "core" : target
         switch record.level {
         case UInt32(ShinkiEmuLOG_ERROR):
-            ShinkiCoreLoader.logger.error("[\(prefix, privacy: .public)] \(msg, privacy: .public)")
+            if debugOn { ShinkiCoreLoader.logger.error("[\(prefix, privacy: .public)] \(msg, privacy: .public)") }
             LaunchDiagnostics.log("[ERR][\(prefix)] \(msg)")
         case UInt32(ShinkiEmuLOG_WARN):
-            ShinkiCoreLoader.logger.warning("[\(prefix, privacy: .public)] \(msg, privacy: .public)")
+            if debugOn { ShinkiCoreLoader.logger.warning("[\(prefix, privacy: .public)] \(msg, privacy: .public)") }
             LaunchDiagnostics.log("[WARN][\(prefix)] \(msg)")
         default:
             ShinkiCoreLoader.logger.info("[\(prefix, privacy: .public)] \(msg, privacy: .public)")
-            let isImportant = msg.contains("SHINKI_EMU_") || msg.contains("KRKR_")
+            let isImportant = msg.contains("SHINKI_EMU_")
+                || msg.contains("ARIAS_ENGINE_")
+                || msg.contains("KRKR_")
+                || msg.contains("CRYSIRROR_")
+                || msg.contains("LEAF_")
+                || msg.contains("CMVS_")
+                || msg.contains("ARTEMIS_")
+                || msg.contains("SIGLUS_")
+                || msg.contains("ETHORNELL_")
+                || msg.contains("RFVP_")
+                || msg.contains("SENA_")
             let isShaderOrPathNoise = prefix.hasPrefix("naga")
                 || prefix.hasPrefix("wgpu")
                 || msg.contains("Rebuilding Auto Path Table")
@@ -124,7 +139,7 @@ private enum ShinkiCoreLoader {
             var shouldRecord = isImportant
             if !shouldRecord {
                 ShinkiCoreLoader.logLock.lock()
-                if ShinkiCoreLoader.logCounter < 1200 {
+                if ShinkiCoreLoader.logCounter < 2400 {
                     ShinkiCoreLoader.logCounter += 1
                     shouldRecord = true
                 }
@@ -778,7 +793,13 @@ final class ShinkiEngineSession: ObservableObject {
                    loadedCore.configFields.contains(where: { $0.id == "game_uuid" && $0.valueKind == UInt32(ShinkiEmuVALUE_STRING) }) {
                     matchedConfigPairs.append(("game_uuid", UInt32(ShinkiEmuVALUE_STRING), gameID.uuidString))
                 }
-                LaunchDiagnostics.log("Step 5/5 open() start configCount=\(matchedConfigPairs.count) drawable=\(initialWidth)x\(initialHeight)@\(scale)")
+                let cfgSummary = matchedConfigPairs.map { pair -> String in
+                    let val = pair.0.lowercased().contains("font")
+                        ? URL(fileURLWithPath: pair.2).lastPathComponent
+                        : pair.2
+                    return "\(pair.0)=\(val)"
+                }.joined(separator: ", ")
+                LaunchDiagnostics.log("Step 5/5 open() start configCount=\(matchedConfigPairs.count) [\(cfgSummary)] drawable=\(initialWidth)x\(initialHeight)@\(scale)")
 
                 let pathUTF8 = Array(gameRootURL.path.utf8)
                 var openResult = ShinkiEmuOpenResult()
